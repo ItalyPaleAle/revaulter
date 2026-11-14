@@ -14,7 +14,7 @@ Create the signing key before using the SSH agent:
 1. Open the Revaulter web UI and sign in.
 2. Open **Settings**.
 3. Go to **Signing keys**.
-4. Create or generate a signing key for the key label you want to use, for example `ssh-main`.  
+4. Create or generate a signing key for the key label you want to use, for example `ssh-main`. Use this key only with the SSH agent, since a signature you approve for something else could be used to log in to your SSH servers.  
    ![Screenshot of the Revaulter settings UI, inside the "Signing keys", showing the creation of a signing key called "ssh-main"](/docs/img/create-signing-key.webp)
 5. Publish the key.  
    Publishing is required for SSH agent use. It attaches an anchor-signed publication proof to the key, and the agent refuses to advertise a key that does not carry one.  
@@ -110,4 +110,6 @@ Then connect with:
 ssh prod
 ```
 
-Each authentication attempt creates a Revaulter signing request. Approve it in the browser to complete the SSH login.
+Each authentication attempt creates a Revaulter signing request, with a note such as `SSH auth as user` that names the user SSH logs in as. Approve it in the browser to complete the SSH login.
+
+The agent signs only SSH logins and [git signatures](/examples/signing-git-commits/). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.

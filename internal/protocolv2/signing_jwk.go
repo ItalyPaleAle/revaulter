@@ -139,19 +139,9 @@ func ParseECP256SigningJWK(raw []byte) (ECP256SigningJWK, error) {
 // ParseECP256SigningPEM parses a PEM-encoded PKIX public key and returns the raw uncompressed SEC1 encoding (0x04 || X || Y) if the key is on P-256
 // This encoding is what ecdh.P256().NewPublicKey consumes and is equivalent to the underlying bytes of an ecdh.PublicKey
 func ParseECP256SigningPEM(pemBytes []byte) ([]byte, error) {
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, errors.New("invalid PEM: no block found")
-	}
-
-	// We only support keys in PKIX format, which are in PEM blocks of type "PUBLIC KEY"
-	if block.Type != "PUBLIC KEY" {
-		return nil, fmt.Errorf("invalid PEM block type: %q", block.Type)
-	}
-
-	pk, err := x509.ParsePKIXPublicKey(block.Bytes)
+	pk, err := decodePublicKeyPEM(pemBytes)
 	if err != nil {
-		return nil, fmt.Errorf("invalid PKIX public key: %w", err)
+		return nil, err
 	}
 
 	// Accept only ECDSA/ECDH P-256 keys
@@ -276,19 +266,9 @@ func ParseEd25519SigningJWK(raw []byte) (Ed25519SigningJWK, error) {
 
 // ParseEd25519SigningPEM parses a PEM-encoded PKIX public key and returns the raw Ed25519 public key bytes
 func ParseEd25519SigningPEM(pemBytes []byte) ([]byte, error) {
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, errors.New("invalid PEM: no block found")
-	}
-
-	// We only support keys in PKIX format, which are in PEM blocks of type "PUBLIC KEY"
-	if block.Type != "PUBLIC KEY" {
-		return nil, fmt.Errorf("invalid PEM block type: %q", block.Type)
-	}
-
-	pk, err := x509.ParsePKIXPublicKey(block.Bytes)
+	pk, err := decodePublicKeyPEM(pemBytes)
 	if err != nil {
-		return nil, fmt.Errorf("invalid PKIX public key: %w", err)
+		return nil, err
 	}
 
 	// Accept only Ed25519 keys
@@ -301,4 +281,74 @@ func ParseEd25519SigningPEM(pemBytes []byte) ([]byte, error) {
 	}
 
 	return []byte(edPub), nil
+}
+
+// decodePublicKeyPEM decodes a PEM document that holds a single PKIX public key block and nothing else
+func decodePublicKeyPEM(pemBytes []byte) (any, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, errors.New("invalid PEM: no block found")
+	}
+
+	// We only support keys in PKIX format, which are in PEM blocks of type "PUBLIC KEY"
+	if block.Type != "PUBLIC KEY" {
+		return nil, fmt.Errorf("invalid PEM block type: %q", block.Type)
+	}
+
+	// pem.Decode skips anything before and after the block, so compare the input with a re-encoding of the block, ignoring whitespace
+	// This rejects headers, other blocks, and any other data around the block
+	reencoded := pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})
+	if !equalIgnoringWhitespace(pemBytes, reencoded) {
+		return nil, errors.New("invalid PEM: it must contain only the public key block, with no headers")
+	}
+
+	pk, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("invalid PKIX public key: %w", err)
+	}
+
+	return pk, nil
+}
+
+// EncodeSigningPublicKeyPEM encodes a signing public key as a PEM block holding the PKIX public key
+func EncodeSigningPublicKeyPEM(pub any) (string, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "", fmt.Errorf("failed to encode the public key: %w", err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), nil
+}
+
+// equalIgnoringWhitespace reports whether a and b are equal once ASCII whitespace is removed from both
+func equalIgnoringWhitespace(a, b []byte) bool {
+	var i, j int
+	for {
+		for i < len(a) && isASCIIWhitespace(a[i]) {
+			i++
+		}
+		for j < len(b) && isASCIIWhitespace(b[j]) {
+			j++
+		}
+
+		// Equal only if both run out at the same time
+		if i == len(a) || j == len(b) {
+			return i == len(a) && j == len(b)
+		}
+		if a[i] != b[j] {
+			return false
+		}
+		i++
+		j++
+	}
+}
+
+// isASCIIWhitespace reports whether c is an ASCII whitespace character
+func isASCIIWhitespace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	default:
+		return false
+	}
 }

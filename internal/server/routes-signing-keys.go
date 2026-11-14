@@ -36,34 +36,29 @@ func (req *v2SigningKeyCreateRequest) HasProof() bool {
 	return req.PublicationPayload != "" && req.PublicationSignatureEs384 != "" && req.PublicationSignatureMldsa87 != ""
 }
 
-func (req *v2SigningKeyCreateRequest) Validate() (kid string, canonicalJWK []byte, err error) {
+func (req *v2SigningKeyCreateRequest) Validate() (validatedSigningKey, error) {
 	if req.Algorithm == "" {
-		return "", nil, errors.New("missing algorithm")
+		return validatedSigningKey{}, errors.New("missing algorithm")
 	}
 
 	canonicalAlg, ok := protocolv2.NormalizeSigningAlgorithm(req.Algorithm)
 	if !ok {
-		return "", nil, fmt.Errorf("unsupported signing algorithm %q", req.Algorithm)
+		return validatedSigningKey{}, fmt.Errorf("unsupported signing algorithm %q", req.Algorithm)
 	}
 	req.Algorithm = canonicalAlg
 
 	if req.KeyLabel == "" {
-		return "", nil, errors.New("missing keyLabel")
+		return validatedSigningKey{}, errors.New("missing keyLabel")
 	}
 
 	// Normalize to the canonical (lowercase, restricted-charset) form so the row matches whatever the encrypt/decrypt/sign flow registered for the same label
 	canonicalKeyLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(req.KeyLabel)
 	if !ok {
-		return "", nil, fmt.Errorf("keyLabel must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
+		return validatedSigningKey{}, fmt.Errorf("keyLabel must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
 	}
 	req.KeyLabel = canonicalKeyLabel
 
-	kid, canonicalJWK, err = validateSigningJWKAndPEM(req.Algorithm, req.JWK, req.PEM)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return kid, canonicalJWK, nil
+	return validateSigningJWKAndPEM(req.Algorithm, req.JWK, req.PEM)
 }
 
 type v2SigningKeyItemResponse struct {
@@ -176,7 +171,7 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 		return
 	}
 
-	kid, canonicalJWK, err := req.Validate()
+	key, err := req.Validate()
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, err.Error()))
 		return
@@ -193,19 +188,19 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 		// If a proof was supplied, verify it against the authenticated user before any database write
 		// Verification covers signature, payload version, time, epoch, and field bindings
 		if req.HasProof() {
-			rErr := s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, req.Algorithm, req.KeyLabel, kid, req.PublicationPayload, req.PublicationSignatureEs384, req.PublicationSignatureMldsa87)
+			rErr := s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, req.Algorithm, req.KeyLabel, key.ID, req.PublicationPayload, req.PublicationSignatureEs384, req.PublicationSignatureMldsa87)
 			if rErr != nil {
 				return nil, NewResponseErrorf(http.StatusBadRequest, "publication proof rejected: %v", rErr)
 			}
 		}
 
 		rRec, rErr := tx.SigningKeyStore().Create(ctx, db.InsertSigningKeyInput{
-			ID:                          kid,
+			ID:                          key.ID,
 			UserID:                      userID,
 			Algorithm:                   req.Algorithm,
 			KeyLabel:                    req.KeyLabel,
-			JWK:                         string(canonicalJWK),
-			PEM:                         req.PEM,
+			JWK:                         string(key.JWK),
+			PEM:                         key.PEM,
 			Published:                   req.Published,
 			PublicationPayload:          req.PublicationPayload,
 			PublicationSignatureEs384:   req.PublicationSignatureEs384,
@@ -450,6 +445,10 @@ func (s *Server) RouteV2APISigningKeyDelete(c *gin.Context) {
 // The endpoint is unauthenticated and rate-limited; unknown IDs and formats return 404
 // A row only surfaces here when published=true AND a publication proof is stored, so unproven candidates and auto-stored rows stay hidden
 func (s *Server) RouteV2SigningKeyPublic(c *gin.Context) {
+	// Add a Content Security Policy that prevents running scripts
+	// Anyone can publish a key, and the response comes from the app's origin, so browsers must never run it as a page
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+
 	// Get the key ID and requested format (PEM or JWK) by looking at the last path of the URL
 	filename := c.Param("filename")
 	dot := strings.LastIndexByte(filename, '.')
@@ -609,95 +608,112 @@ func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.Au
 	return nil
 }
 
-// validateSigningJWKAndPEM parses the JWK and PEM representations of a signing public key, checks that they refer to the same key material, and returns the JWK thumbprint used as the canonical id along with a canonical re-serialization of the JWK
-func validateSigningJWKAndPEM(algorithm string, jwkBytes json.RawMessage, pemStr string) (kid string, canonical []byte, err error) {
+// validatedSigningKey is a signing public key checked by validateSigningJWKAndPEM, with both of its encodings in canonical form
+type validatedSigningKey struct {
+	// ID is the RFC 7638 JWK thumbprint, used as the canonical key ID
+	ID string
+	// JWK is the canonical re-serialization of the JWK
+	JWK []byte
+	// PEM is the public key re-encoded from the parsed key, so nothing the client sent besides the key is stored or served
+	PEM string
+}
+
+// validateSigningJWKAndPEM parses the JWK and PEM representations of a signing public key, checks that they refer to the same key material, and returns the key with its ID and canonical encodings
+func validateSigningJWKAndPEM(algorithm string, jwkBytes json.RawMessage, pemStr string) (validatedSigningKey, error) {
 	if len(jwkBytes) == 0 {
-		return "", nil, errors.New("missing jwk")
+		return validatedSigningKey{}, errors.New("missing jwk")
 	}
 	if pemStr == "" {
-		return "", nil, errors.New("missing pem")
+		return validatedSigningKey{}, errors.New("missing pem")
 	}
 
+	var (
+		thumbprint func() (string, error)
+		jwkValue   any
+		pub        any
+	)
 	switch algorithm {
 	case protocolv2.SigningAlgES256:
 		// Parse the key as JWK
-		jwk, parseErr := protocolv2.ParseECP256SigningJWK(jwkBytes)
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid jwk: %w", parseErr)
+		jwk, err := protocolv2.ParseECP256SigningJWK(jwkBytes)
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Parse the key as PEM
-		pemRaw, parseErr := protocolv2.ParseECP256SigningPEM([]byte(pemStr))
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid pem: %w", parseErr)
+		pemRaw, err := protocolv2.ParseECP256SigningPEM([]byte(pemStr))
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid pem: %w", err)
 		}
 
 		// Get the public key
 		// This also performs additional validations to ensure the JWK represents a valid ECDH key, on-curve
-		jwkPub, parseErr := jwk.ToECDHPublicKey()
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid jwk: %w", parseErr)
+		jwkPub, err := jwk.ToECDHPublicKey()
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Ensure the two keys are equal
 		if !bytes.Equal(jwkPub.Bytes(), pemRaw) {
-			return "", nil, errors.New("jwk and pem do not match")
+			return validatedSigningKey{}, errors.New("jwk and pem do not match")
 		}
 
-		// Compute the key ID
-		kid, parseErr = jwk.Thumbprint()
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("failed to compute thumbprint: %w", parseErr)
-		}
-
-		// Re-encode the JWK in a canonical format
-		canonical, parseErr = json.Marshal(jwk)
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("failed to canonicalize jwk: %w", parseErr)
-		}
-
-		return kid, canonical, nil
+		thumbprint = jwk.Thumbprint
+		jwkValue = jwk
+		pub = jwkPub
 
 	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgEd25519ph:
 		// Parse the key as JWK
-		jwk, parseErr := protocolv2.ParseEd25519SigningJWK(jwkBytes)
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid jwk: %w", parseErr)
+		jwk, err := protocolv2.ParseEd25519SigningJWK(jwkBytes)
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Parse the key as PEM
-		pemRaw, parseErr := protocolv2.ParseEd25519SigningPEM([]byte(pemStr))
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid pem: %w", parseErr)
+		pemRaw, err := protocolv2.ParseEd25519SigningPEM([]byte(pemStr))
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid pem: %w", err)
 		}
 
 		// Get the public key
 		// This also performs additional validations to ensure the JWK represents a valid key
-		jwkPub, parseErr := jwk.ToPublicKey()
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("invalid jwk: %w", parseErr)
+		jwkPub, err := jwk.ToPublicKey()
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Ensure the two keys are equal
 		if !bytes.Equal([]byte(jwkPub), pemRaw) {
-			return "", nil, errors.New("jwk and pem do not match")
+			return validatedSigningKey{}, errors.New("jwk and pem do not match")
 		}
 
-		// Compute the key ID
-		kid, parseErr = jwk.Thumbprint()
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("failed to compute thumbprint: %w", parseErr)
-		}
-
-		// Re-encode the JWK in a canonical format
-		canonical, parseErr = json.Marshal(jwk)
-		if parseErr != nil {
-			return "", nil, fmt.Errorf("failed to canonicalize jwk: %w", parseErr)
-		}
-
-		return kid, canonical, nil
+		thumbprint = jwk.Thumbprint
+		jwkValue = jwk
+		pub = jwkPub
 
 	default:
-		return "", nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+		return validatedSigningKey{}, fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
+
+	// Compute the key ID
+	kid, err := thumbprint()
+	if err != nil {
+		return validatedSigningKey{}, fmt.Errorf("failed to compute thumbprint: %w", err)
+	}
+
+	// Re-encode the JWK and the PEM in a canonical format
+	canonicalJWK, err := json.Marshal(jwkValue)
+	if err != nil {
+		return validatedSigningKey{}, fmt.Errorf("failed to canonicalize jwk: %w", err)
+	}
+	canonicalPEM, err := protocolv2.EncodeSigningPublicKeyPEM(pub)
+	if err != nil {
+		return validatedSigningKey{}, fmt.Errorf("failed to canonicalize pem: %w", err)
+	}
+
+	return validatedSigningKey{
+		ID:  kid,
+		JWK: canonicalJWK,
+		PEM: canonicalPEM,
+	}, nil
 }

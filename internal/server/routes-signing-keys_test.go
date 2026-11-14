@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -214,12 +215,15 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 	require.Equal(t, aliceAnchor.Es384JWKBody, jwkResp["anchorEs384PublicKey"])
 	require.Equal(t, aliceAnchor.Mldsa87PubBase64, jwkResp["anchorMldsa87PublicKey"])
 
-	// Unauthenticated PEM fetch returns the stored bytes verbatim as application/x-pem-file
+	// Unauthenticated PEM fetch returns the re-encoded key as application/x-pem-file, which for a canonical submission is the same bytes
+	// Browsers must never run it as a page, since anyone can publish a key on this origin
 	status, header, body = doGet(t, "/v2/signing-keys/"+km.ID+".pem")
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, "public, max-age=600", header.Get("Cache-Control"))
 	require.Contains(t, header.Get("Content-Type"), "application/x-pem-file")
-	require.Equal(t, km.PEM, string(body), "PEM must be byte-for-byte the submitted PEM")
+	require.Equal(t, "nosniff", header.Get("X-Content-Type-Options"))
+	require.Equal(t, "default-src 'none'; sandbox", header.Get("Content-Security-Policy"))
+	require.Equal(t, km.PEM, string(body))
 
 	// Unknown ids return 404 without leaking whether a user/label exists
 	status, _, _ = doGet(t, "/v2/signing-keys/"+"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"+".jwk")
@@ -405,6 +409,43 @@ func TestServerV2SigningKeyPublishValidatesInputs(t *testing.T) {
 	longLabel := strings.Repeat("a", 130)
 	status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES256, "keyLabel": longLabel, "jwk": km.JWKJSON, "pem": km.PEM})
 	require.Equal(t, http.StatusBadRequest, status)
+
+	// A PEM with anything besides the key block is rejected, since the server would otherwise publish those bytes from its own origin
+	for name, pemStr := range map[string]string{
+		"data before the block": "<html><script>alert(1)</script></html>\n" + km.PEM,
+		"data after the block":  km.PEM + "<html><script>alert(1)</script></html>\n",
+		"a second block":        km.PEM + other.PEM,
+		"headers":               strings.Replace(km.PEM, "-----\n", "-----\nComment: hello\n\n", 1),
+	} {
+		status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES256, "keyLabel": "k", "jwk": km.JWKJSON, "pem": pemStr})
+		require.Equal(t, http.StatusBadRequest, status, "PEM with %s must be rejected", name)
+	}
+}
+
+func TestValidateSigningJWKAndPEMReencodesPEM(t *testing.T) {
+	km := newSigningKeyMaterial(t)
+
+	// Whitespace differences are allowed, but the stored PEM is always the canonical encoding
+	submitted := "\r\n\n" + strings.ReplaceAll(km.PEM, "\n", "\r\n") + "\n\n"
+	key, err := validateSigningJWKAndPEM(protocolv2.SigningAlgES256, km.JWKJSON, submitted)
+	require.NoError(t, err)
+	require.Equal(t, km.ID, key.ID)
+	require.Equal(t, km.PEM, key.PEM)
+
+	// Same for Ed25519 keys
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edJWK, err := protocolv2.Ed25519SigningJWKFromPublicKey(pub)
+	require.NoError(t, err)
+	edJWKJSON, err := json.Marshal(edJWK)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
+
+	key, err = validateSigningJWKAndPEM(protocolv2.SigningAlgEd25519, edJWKJSON, strings.ReplaceAll(edPEM, "\n", "\r\n"))
+	require.NoError(t, err)
+	require.Equal(t, edPEM, key.PEM)
 }
 
 // TestServerV2SigningKeyAutoStoreOnSign exercises the full auto-store flow:

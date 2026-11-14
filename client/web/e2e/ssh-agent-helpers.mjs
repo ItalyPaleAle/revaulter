@@ -251,6 +251,19 @@ export function startSshCommand({ address, socketPath, user = 'playwright' }) {
     )
 }
 
+// Starts a git command in repoDir, isolated from the user's git configuration, with SSH_AUTH_SOCK pointing at the agent
+export function startGitCommand({ repoDir, args, socketPath }) {
+    return spawnCaptured('git', args, {
+        cwd: repoDir,
+        env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_NOSYSTEM: '1',
+            SSH_AUTH_SOCK: socketPath,
+        },
+    })
+}
+
 export async function stopProcess(run) {
     if (!run) {
         return

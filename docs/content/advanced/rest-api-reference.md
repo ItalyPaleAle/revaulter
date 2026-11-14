@@ -1078,7 +1078,7 @@ Create a new signing key for the current user. The `published` flag in the reque
 - `algorithm` is `ES256`, `Ed25519`, or `Ed25519ph`
 - `keyLabel` is 1-24 characters long and contains only letters, digits, and `_ . + -`. It's stored in lowercase
 - `jwk` is a valid public JWK for the algorithm: an EC P-256 key for `ES256`, or an OKP Ed25519 key for the others. JWKs with private key material (`d`), or with an invalid point, are rejected
-- `pem` parses as a valid PKIX `SubjectPublicKeyInfo`
+- `pem` holds a single `PUBLIC KEY` block with a valid PKIX `SubjectPublicKeyInfo`
 - The JWK and PEM describe the same public key (otherwise, the response is `400 Bad Request`)
 - When `published` is `true`, the publication proof is present and valid
 

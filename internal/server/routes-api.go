@@ -253,7 +253,7 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state string, userID string, rec actors.Request, pub *confirmPublicKey) {
 	// Validate the key
-	id, canonicalJWK, err := validateSigningJWKAndPEM(rec.Algorithm, pub.JWK, pub.PEM)
+	key, err := validateSigningJWKAndPEM(rec.Algorithm, pub.JWK, pub.PEM)
 	if err != nil {
 		log.WarnContext(c.Request.Context(), "Skipping auto-store of signing public key: invalid payload",
 			slog.String("state", state),
@@ -267,12 +267,12 @@ func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state str
 	// Once the user publishes a key, the slot is locked and this call is a silent no-op
 	sks := s.db.SigningKeyStore()
 	inserted, err := sks.AutoStoreUnpublished(c.Request.Context(), db.InsertSigningKeyInput{
-		ID:        id,
+		ID:        key.ID,
 		UserID:    userID,
 		Algorithm: rec.Algorithm,
 		KeyLabel:  rec.KeyLabel,
-		JWK:       string(canonicalJWK),
-		PEM:       pub.PEM,
+		JWK:       string(key.JWK),
+		PEM:       key.PEM,
 		Published: false,
 	})
 	if errors.Is(err, db.ErrSigningKeyAlreadyExists) {

@@ -45,8 +45,8 @@ func TestTrustStorePinnedUserIDs(t *testing.T) {
 			TrustStoreKey(testUserIDServer, "user-b"): {},
 			TrustStoreKey(testUserIDServer, "user-a"): {},
 			// Pins for other servers, including one whose address starts with this server's
-			TrustStoreKey("https://other.example.com", "user-c"):  {},
-			TrustStoreKey(testUserIDServer+"|extra", "user-d"):    {},
+			TrustStoreKey("https://other.example.com", "user-c"): {},
+			TrustStoreKey(testUserIDServer+"|extra", "user-d"):   {},
 			TrustStoreKey(testUserIDServer+".example", "user-e"): {},
 		},
 	}

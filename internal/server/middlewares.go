@@ -76,6 +76,11 @@ func validateTrustedRequestID(v string) bool {
 	return true
 }
 
+// MiddlewareNoSniff stops browsers from guessing a response's content type, so they never run a response as a page or a script unless its type says it is one
+func (s *Server) MiddlewareNoSniff(c *gin.Context) {
+	c.Header("X-Content-Type-Options", "nosniff")
+}
+
 // MiddlewareNoCache is a middleware that disables caching on clients and CDNs
 func (s *Server) MiddlewareNoCache(c *gin.Context) {
 	c.Header("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")

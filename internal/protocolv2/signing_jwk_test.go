@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -185,6 +186,80 @@ func TestParseECP256SigningPEMRejectsInvalid(t *testing.T) {
 	// We simulate a malformed PKIX body which is a cheaper check than generating an RSA key
 	_, err = ParseECP256SigningPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x01, 0x02}}))
 	require.Error(t, err)
+}
+
+func TestParseSigningPEMAllowsOnlyTheKeyBlock(t *testing.T) {
+	ecPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	ecSPKI, err := x509.MarshalPKIXPublicKey(ecPriv.PublicKey())
+	require.NoError(t, err)
+	ecPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecSPKI}))
+
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edSPKI, err := x509.MarshalPKIXPublicKey(edPub)
+	require.NoError(t, err)
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edSPKI}))
+
+	parsers := map[string]struct {
+		parse func([]byte) ([]byte, error)
+		pem   string
+	}{
+		"ES256":   {parse: ParseECP256SigningPEM, pem: ecPEM},
+		"Ed25519": {parse: ParseEd25519SigningPEM, pem: edPEM},
+	}
+	for name, p := range parsers {
+		t.Run(name, func(t *testing.T) {
+			// Whitespace and line endings may differ
+			_, err := p.parse([]byte("\r\n\n" + strings.ReplaceAll(p.pem, "\n", "\r\n") + "\n\n"))
+			require.NoError(t, err)
+
+			// pem.Decode skips all of these, so they must be rejected explicitly
+			rejected := map[string]string{
+				"data before the block":       "<html>\n" + p.pem,
+				"data after the block":        p.pem + "<html>",
+				"a second block":              p.pem + p.pem,
+				"a malformed block before it": "-----BEGIN PUBLIC KEY-----\n<html>\n" + p.pem,
+				"headers":                     strings.Replace(p.pem, "-----\n", "-----\nComment: hello\n\n", 1),
+			}
+			for what, input := range rejected {
+				_, err = p.parse([]byte(input))
+				require.ErrorContains(t, err, "must contain only the public key block", "PEM with %s", what)
+			}
+		})
+	}
+}
+
+func TestEqualIgnoringWhitespace(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{a: "", b: "", want: true},
+		{a: " \r\n\t", b: "", want: true},
+		{a: "abc", b: "abc", want: true},
+		{a: "a b\r\nc\n", b: "\nabc", want: true},
+		{a: "abc", b: "ab", want: false},
+		{a: "ab", b: "abc ", want: false},
+		{a: "abc", b: "abd", want: false},
+		{a: "a b", b: "ab", want: false},
+	}
+	for _, tc := range tests {
+		require.Equal(t, tc.want, equalIgnoringWhitespace([]byte(tc.a), []byte(tc.b)), "%q and %q", tc.a, tc.b)
+		require.Equal(t, tc.want, equalIgnoringWhitespace([]byte(tc.b), []byte(tc.a)), "%q and %q", tc.b, tc.a)
+	}
+}
+
+func TestEncodeSigningPublicKeyPEM(t *testing.T) {
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	encoded, err := EncodeSigningPublicKeyPEM(priv.PublicKey())
+	require.NoError(t, err)
+
+	raw, err := ParseECP256SigningPEM([]byte(encoded))
+	require.NoError(t, err)
+	require.Equal(t, priv.PublicKey().Bytes(), raw)
 }
 
 func TestEd25519SigningJWKFromPublicKeyRoundTrip(t *testing.T) {
