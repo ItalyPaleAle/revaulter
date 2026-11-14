@@ -33,8 +33,9 @@ type Request struct {
 	Tag            string
 	AdditionalData string
 
-	// OnSubmitted, when set, is invoked with the request's state right after the request has been accepted by the server, and before waiting for the user's approval
-	OnSubmitted func(state string)
+	// OnSubmitted, when set, is invoked right after the request has been accepted by the server, and before waiting for the user's approval
+	// It receives the request's state and its verification code, which the caller should show to the user
+	OnSubmitted func(state string, code protocolv2.VerificationCode)
 }
 
 // PendingRequest identifies a request that was submitted to the server and is waiting for the user's approval
@@ -44,6 +45,8 @@ type PendingRequest struct {
 	// ResultToken authenticates the calls that retrieve the request's result, with the ResultToken authentication scheme
 	// It's empty when the server doesn't issue result tokens, in which case the request credential is used instead
 	ResultToken string
+	// VerificationCode is the code the web client shows on the request, so the user can check that it's the one they made
+	VerificationCode protocolv2.VerificationCode
 }
 
 // Response is the result of an operation approved by the user
@@ -83,7 +86,7 @@ func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
 	}
 
 	if req.OnSubmitted != nil {
-		req.OnSubmitted(pending.State)
+		req.OnSubmitted(pending.State, pending.VerificationCode)
 	}
 
 	aad := BuildTransportAAD(pending.State, req.Operation, req.Algorithm)
@@ -111,6 +114,12 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		return nil, fmt.Errorf("failed to fetch user public keys: %w", err)
 	}
 
+	// The verification code travels inside the encrypted payload, so the server can't read it, nor put it on a request it made up
+	code, err := protocolv2.NewVerificationCode()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate verification code: %w", err)
+	}
+
 	// Build the inner payload (sensitive fields)
 	innerPayload := protocolv2.RequestPayloadInner{
 		Value:                   req.Value,
@@ -119,6 +128,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		AdditionalData:          req.AdditionalData,
 		ClientTransportEcdhKey:  kp.EcdhPublic,
 		ClientTransportMlkemKey: kp.MlkemPublic,
+		VerificationCode:        code,
 	}
 
 	// Build AAD from plaintext metadata
@@ -164,8 +174,9 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	}
 
 	return &PendingRequest{
-		State:       res.State,
-		ResultToken: res.ResultToken,
+		State:            res.State,
+		ResultToken:      res.ResultToken,
+		VerificationCode: code,
 	}, nil
 }
 

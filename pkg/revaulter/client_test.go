@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
@@ -108,6 +109,42 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, plaintext, dec.Plaintext)
 	require.Equal(t, "my-key", dec.KeyLabel)
+}
+
+func TestOnRequestSubmitted(t *testing.T) {
+	srv := clienttest.NewServer(t)
+
+	var submitted []SubmittedRequest
+	client, err := New(Options{
+		Server:       srv.URL,
+		RequestKey:   clienttest.RequestKey,
+		UserID:       clienttest.UserID,
+		HTTPClient:   srv.HTTPClient(),
+		NoTrustStore: true,
+		OnRequestSubmitted: func(req SubmittedRequest) {
+			submitted = append(submitted, req)
+		},
+	})
+	require.NoError(t, err)
+
+	enc, err := client.Encrypt(t.Context(), EncryptRequest{
+		KeyLabel:  "my-key",
+		Algorithm: AlgorithmA256GCM,
+		Plaintext: []byte("hello revaulter"),
+	})
+	require.NoError(t, err)
+
+	require.Len(t, submitted, 1)
+	assert.Equal(t, enc.State, submitted[0].State)
+	assert.Equal(t, "encrypt", submitted[0].Operation)
+	assert.Equal(t, "my-key", submitted[0].KeyLabel)
+
+	// The callback gets the code that travels in the encrypted payload, which is what the web interface shows
+	code := submitted[0].VerificationCode
+	require.NotEmpty(t, code)
+	assert.Equal(t, string(srv.LastVerificationCode()), string(code))
+	assert.NotEmpty(t, code.Emoji())
+	assert.NotEmpty(t, code.Text())
 }
 
 func TestEncryptWithOIDCTokenProvider(t *testing.T) {

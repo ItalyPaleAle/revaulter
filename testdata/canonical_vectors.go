@@ -91,6 +91,15 @@ type KeyLabelVector struct {
 	Canonical *string `json:"canonical"`
 }
 
+// VerificationCodeVector is a verification code and how it's displayed
+// Text and Emoji are nil when the code must be rejected
+type VerificationCodeVector struct {
+	Name  string  `json:"name"`
+	Input string  `json:"input"`
+	Text  *string `json:"text"`
+	Emoji *string `json:"emoji"`
+}
+
 // CanonicalVectors holds every byte string that the Go and TypeScript implementations must construct identically
 // The TypeScript suite in client/web/src/lib/canonical-vectors.test.ts reads the same JSON file, so a change on either side that is not mirrored in the other breaks both test suites rather than silently producing signatures the other cannot verify
 type CanonicalVectors struct {
@@ -103,6 +112,9 @@ type CanonicalVectors struct {
 	RequestEncAad         []RequestEncAadVector         `json:"requestEncAad"`
 	JwkThumbprint         []JwkThumbprintVector         `json:"jwkThumbprint"`
 	KeyLabel              []KeyLabelVector              `json:"keyLabel"`
+	VerificationCode      []VerificationCodeVector      `json:"verificationCode"`
+	// Every emoji a verification code can be displayed with, in order, separated by spaces
+	VerificationCodeEmojis string `json:"verificationCodeEmojis"`
 }
 
 // LoadCanonicalVectors parses the embedded shared test vectors

@@ -174,7 +174,7 @@ $effect(() => {
                         <LoadingSpinner size="1rem" />
                         Authenticating…
                     {:else}
-                        <Icon icon="key" title="Passkey" size="4" />
+                        <Icon icon="fingerprint" title="Passkey" size="4" />
                         Continue with passkey
                     {/if}
                 </Button>

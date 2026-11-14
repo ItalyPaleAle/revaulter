@@ -17,6 +17,8 @@ Each file is encrypted locally with its own random 256-bit key and saved in [JWE
 
 That key is never stored on disk in cleartext. Revaulter wraps it with the same `encrypt` operation the CLI uses, and the JWE-protected header stores the wrapped key along with the key label and algorithm needed to unwrap it. Opening the file sends a `decrypt` request to Revaulter, and once you approve it in the browser, the file's contents are decrypted locally.
 
+> Before approving, check that the request's verification code matches the one `revaulter-edit` prints, as described in [Verification codes](/cli/revaulter-cli/#verification-codes).
+
 Only the wrapped key is sent to Revaulter. The file's contents never leave your machine, so `revaulter-edit` works with larger files too.
 
 > Each encrypted file is encoded as JWE and includes this info in the protected header:

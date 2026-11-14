@@ -119,6 +119,37 @@ type Options struct {
 	// Default note displayed to the user alongside every request, which individual requests can override
 	// Notes are limited to MaxNoteLength characters
 	Note string
+
+	// Optional callback invoked after each request is submitted, while it waits for the user's approval
+	// Applications should show the request's verification code to the user, so they can check that it matches the one on the request in the web interface
+	OnRequestSubmitted func(req SubmittedRequest)
+}
+
+// SubmittedRequest describes a request that is waiting for the user's approval
+type SubmittedRequest struct {
+	// Identifier the server assigned to the request
+	State string
+	// Operation, such as "encrypt"
+	Operation string
+	// Logical label of the key the request is for
+	KeyLabel string
+	// Code shown on the request in the web interface
+	VerificationCode VerificationCode
+}
+
+// VerificationCode is a random code the client puts inside the end-to-end encrypted request
+// The web interface shows it on the request, as emojis or as text, so the user can check that the request they approve is the one the application made
+// The server can't read it, so it can't show it on a request it made up
+type VerificationCode string
+
+// Emoji returns the code as 3 emojis, separated by spaces, which is how the web interface shows it by default
+func (c VerificationCode) Emoji() string {
+	return protocolv2.VerificationCode(c).Emoji()
+}
+
+// Text returns the code as text, in two groups of 3 characters
+func (c VerificationCode) Text() string {
+	return protocolv2.VerificationCode(c).Text()
 }
 
 // MaxNoteLength is the maximum length of the note displayed to the user alongside a request
@@ -127,9 +158,10 @@ const MaxNoteLength = protocolv2.MaxNoteLength
 // Client is a client for a Revaulter server
 // Clients are safe for concurrent use by multiple goroutines
 type Client struct {
-	core    *clientcore.Client
-	timeout time.Duration
-	note    string
+	core        *clientcore.Client
+	timeout     time.Duration
+	note        string
+	onSubmitted func(req SubmittedRequest)
 }
 
 // New creates a new [Client] with the given options
@@ -176,9 +208,10 @@ func New(opts Options) (*Client, error) {
 	}
 
 	return &Client{
-		core:    core,
-		timeout: opts.Timeout,
-		note:    opts.Note,
+		core:        core,
+		timeout:     opts.Timeout,
+		note:        opts.Note,
+		onSubmitted: opts.OnRequestSubmitted,
 	}, nil
 }
 
@@ -240,6 +273,17 @@ func ensureWithinPayloadLimit(field string, sizeBytes int) error {
 
 // execute submits an operation and returns the raw payload the browser produced
 func (c *Client) execute(ctx context.Context, req clientcore.Request) (*clientcore.Response, error) {
+	if c.onSubmitted != nil {
+		req.OnSubmitted = func(state string, code protocolv2.VerificationCode) {
+			c.onSubmitted(SubmittedRequest{
+				State:            state,
+				Operation:        req.Operation,
+				KeyLabel:         req.KeyLabel,
+				VerificationCode: VerificationCode(code),
+			})
+		}
+	}
+
 	res, err := c.core.Execute(ctx, req)
 	if err != nil {
 		return nil, err

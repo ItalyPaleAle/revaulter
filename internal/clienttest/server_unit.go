@@ -71,6 +71,7 @@ type Server struct {
 	counter        int
 	pending        map[string]*pendingRequest
 	lastNote       string
+	lastCode       protocolv2.VerificationCode
 	lastAgent      string
 	lastResultAuth string
 }
@@ -209,6 +210,14 @@ func (f *Server) LastNote() string {
 	defer f.mu.Unlock()
 
 	return f.lastNote
+}
+
+// LastVerificationCode returns the verification code inside the encrypted payload of the most recent request
+func (f *Server) LastVerificationCode() protocolv2.VerificationCode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.lastCode
 }
 
 // LastUserAgent returns the User-Agent header of the most recent request
@@ -380,6 +389,7 @@ func (f *Server) handleCreate(w http.ResponseWriter, r *http.Request, operation 
 		ResultToken: resultToken,
 	}
 	f.lastNote = body.Note
+	f.lastCode = inner.VerificationCode
 	f.mu.Unlock()
 
 	writeJSON(w, protocolv2.RequestCreateResponse{State: state, Pending: true, ResultToken: resultToken})

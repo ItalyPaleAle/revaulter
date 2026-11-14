@@ -2,8 +2,10 @@
 package protocolv2_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
@@ -124,6 +126,41 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 				require.True(t, ok, "label %q must be accepted", tc.Input)
 				require.Equal(t, *tc.Canonical, got)
 			})
+		}
+	})
+
+	t.Run("verificationCode", func(t *testing.T) {
+		require.NotEmpty(t, v.VerificationCode)
+		for _, tc := range v.VerificationCode {
+			t.Run(tc.Name, func(t *testing.T) {
+				code, err := protocolv2.ParseVerificationCode(tc.Input)
+				if tc.Text == nil {
+					require.Error(t, err, "code %q must be rejected", tc.Input)
+					assert.Empty(t, protocolv2.VerificationCode(tc.Input).Text())
+					assert.Empty(t, protocolv2.VerificationCode(tc.Input).Emoji())
+					return
+				}
+				require.NoError(t, err, "code %q must be accepted", tc.Input)
+				assert.Equal(t, *tc.Text, code.Text())
+				assert.Equal(t, *tc.Emoji, code.Emoji())
+
+				// Displaying a code doesn't depend on its case
+				assert.Equal(t, *tc.Text, protocolv2.VerificationCode(tc.Input).Text())
+				assert.Equal(t, *tc.Emoji, protocolv2.VerificationCode(tc.Input).Emoji())
+			})
+		}
+	})
+
+	t.Run("verificationCodeEmojis", func(t *testing.T) {
+		emojis := strings.Split(v.VerificationCodeEmojis, " ")
+		require.Len(t, emojis, 64)
+
+		// The lowest 6 bits of a code pick its first emoji, so the codes from 0 to 63 go through the whole list
+		const alphabet = "0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
+		for i, want := range emojis {
+			code := protocolv2.VerificationCode("0000" + string(alphabet[i/len(alphabet)]) + string(alphabet[i%len(alphabet)]))
+			got, _, _ := strings.Cut(code.Emoji(), " ")
+			assert.Equal(t, want, got, "emoji %d", i)
 		}
 	})
 }

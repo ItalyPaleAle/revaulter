@@ -180,11 +180,15 @@ func TestServerV2RequestLifecycle(t *testing.T) {
 	require.NoError(t, json.NewDecoder(resList.Body).Decode(&list))
 	require.Len(t, list, 1)
 	require.Equal(t, state, list[0]["state"])
+	require.Equal(t, db.RequestorAuthRequestKey, list[0]["requestorAuth"])
+	require.NotContains(t, list[0], "oidcIssuer")
+	require.NotContains(t, list[0], "oidcSubject")
 
 	// Get request details
 	res, detail := doGetJSON(t, "/v2/api/request/"+state, sessionCookie)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, aliceUser.ID, detail["userId"])
+	require.Equal(t, db.RequestorAuthRequestKey, detail["requestorAuth"])
 	reqObj, ok := detail["encryptedRequest"].(map[string]any)
 	require.True(t, ok)
 	require.NotNil(t, reqObj["cliEphemeralPublicKey"])

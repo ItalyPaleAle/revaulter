@@ -203,7 +203,7 @@ test('new seeded request appears without reload after stream is connected', { ta
 })
 
 // A bulk action applies only to the requests listed when it is clicked: a request that arrives later must wait for its own decision
-// Seeded requests carry a dummy payload, so confirming them fails in the browser, but a bulk confirm still reaches the server for each item it touches
+// Seeded requests carry a payload encrypted to the user's keys, so a bulk confirm reaches the server for each item it touches
 for (const action of ['Confirm all', 'Decline all']) {
     test(`requests arriving after "${action}" stay pending`, { tag: '@requeststream' }, async ({ page, request }) => {
         const auth = await registerAndReachReady(page, 'Bulk Action User')
@@ -212,13 +212,15 @@ for (const action of ['Confirm all', 'Decline all']) {
             operation: 'encrypt',
             algorithm: 'A256GCM',
             requestor: '203.0.113.25',
+            payload: { value: Buffer.from('bulk').toString('base64url'), verificationCode: 'K7F3QX' },
         }
 
-        // Record every browser call that acts on the late request, by URL for fetching its details or by body for confirming or canceling it
+        // Record every browser call that confirms or cancels the late request
+        // Every card loads its request's details when it's shown, so those calls don't count
         const lateState = randomUUID()
         const lateCalls = []
         page.on('request', (req) => {
-            if (req.url().includes(lateState) || (req.postData() ?? '').includes(lateState)) {
+            if (req.method() === 'POST' && (req.postData() ?? '').includes(lateState)) {
                 lateCalls.push(`${req.method()} ${req.url()}`)
             }
         })
@@ -232,7 +234,7 @@ for (const action of ['Confirm all', 'Decline all']) {
 
             // Wait until the bulk action has reached the server for both listed requests
             const actsOn = (state) => (res) =>
-                res.url().includes(state) || (res.request().postData() ?? '').includes(state)
+                res.request().method() === 'POST' && (res.request().postData() ?? '').includes(state)
             const handled = Promise.all([
                 page.waitForResponse(actsOn(first.state)),
                 page.waitForResponse(actsOn(second.state)),
@@ -255,6 +257,123 @@ for (const action of ['Confirm all', 'Decline all']) {
         }
     })
 }
+
+test('a request shows its verification code, which switches between emojis and text', {
+    tag: '@requeststream',
+}, async ({ page, request }) => {
+    const auth = await registerAndReachReady(page, 'Verification Code User')
+    const seedData = {
+        userId: auth.session.userId,
+        operation: 'encrypt',
+        algorithm: 'A256GCM',
+        requestor: '203.0.113.30',
+        requestorAuth: 'requestKey',
+        payload: { value: Buffer.from('hello').toString('base64url'), verificationCode: 'k7f3qx' },
+    }
+    const savedFormat = () => page.evaluate(() => localStorage.getItem('revaulter-verification-code-format'))
+
+    try {
+        await waitForListStream(page)
+        await seedPendingRequest(request, { ...seedData, keyLabel: 'code-key-1' })
+
+        const first = page.locator('.operation-card').filter({ hasText: 'code-key-1' })
+        await expect(first.getByText('A256GCM')).toBeVisible()
+        await expect(first.getByText('via request key')).toBeVisible()
+        await expect(first.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+        // Emojis are shown by default, and clicking the code switches to text
+        const firstCode = first.getByRole('button', { name: /^Verification code/ })
+        await expect(firstCode).toHaveAccessibleName('Verification code 🐙 🐷 🔥, show as text')
+        await firstCode.click()
+        await expect(firstCode).toHaveAccessibleName('Verification code K7F 3QX, show as emoji')
+        await expect(firstCode).toHaveText('K7F 3QX')
+        expect(await savedFormat()).toBe('text')
+
+        // The choice applies to every request
+        await seedPendingRequest(request, { ...seedData, keyLabel: 'code-key-2' })
+        const secondCode = page
+            .locator('.operation-card')
+            .filter({ hasText: 'code-key-2' })
+            .getByRole('button', { name: /^Verification code/ })
+        await expect(secondCode).toHaveText('K7F 3QX')
+
+        await secondCode.click()
+        await expect(firstCode).toHaveAccessibleName('Verification code 🐙 🐷 🔥, show as text')
+        await expect(secondCode).toHaveAccessibleName('Verification code 🐙 🐷 🔥, show as text')
+        expect(await savedFormat()).toBe('emoji')
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('requests without a valid verification code say why', { tag: '@requeststream' }, async ({ page, request }) => {
+    const auth = await registerAndReachReady(page, 'Missing Code User')
+    const seedData = {
+        userId: auth.session.userId,
+        operation: 'encrypt',
+        algorithm: 'A256GCM',
+        requestor: '203.0.113.31',
+    }
+    const value = Buffer.from('hello').toString('base64url')
+
+    try {
+        await waitForListStream(page)
+        await seedPendingRequest(request, { ...seedData, keyLabel: 'no-code-key', payload: { value } })
+        await seedPendingRequest(request, {
+            ...seedData,
+            keyLabel: 'bad-code-key',
+            payload: { value, verificationCode: 'K7F3Q!' },
+        })
+        // Without a payload, the request carries one that can't be decrypted
+        await seedPendingRequest(request, { ...seedData, keyLabel: 'dummy-key' })
+
+        // Older clients don't send a code, so the request can still be confirmed
+        const noCode = page.locator('.operation-card').filter({ hasText: 'no-code-key' })
+        await expect(noCode.getByText('No verification code')).toBeVisible()
+        await expect(noCode.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+        const badCode = page.locator('.operation-card').filter({ hasText: 'bad-code-key' })
+        await expect(
+            badCode.getByText("This request has an invalid verification code, so it can't be approved.")
+        ).toBeVisible()
+        await expect(badCode.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+        await expect(badCode.getByRole('button', { name: 'Decline' })).toBeEnabled()
+
+        const dummy = page.locator('.operation-card').filter({ hasText: 'dummy-key' })
+        await expect(dummy.getByText("This request can't be decrypted, so it can't be approved.")).toBeVisible()
+        await expect(dummy.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+        await expect(dummy.getByRole('button', { name: 'Decline' })).toBeEnabled()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('OIDC requests show the subject and issuer of the token', { tag: '@requeststream' }, async ({ page, request }) => {
+    const auth = await registerAndReachReady(page, 'OIDC Request User')
+
+    try {
+        await waitForListStream(page)
+        await seedPendingRequest(request, {
+            userId: auth.session.userId,
+            operation: 'sign',
+            keyLabel: 'release',
+            algorithm: 'Ed25519',
+            requestor: '203.0.113.32',
+            requestorAuth: 'oidc',
+            oidcIssuer: 'https://token.actions.githubusercontent.com',
+            oidcSubject: 'repo:acme/app:ref:refs/tags/v3.1.0',
+            note: 'Release v3.1.0',
+        })
+
+        const card = page.locator('.operation-card').filter({ hasText: 'release' })
+        await expect(card.getByText('Ed25519')).toBeVisible()
+        await expect(card.getByText('via OIDC')).toBeVisible()
+        await expect(card.getByText('repo:acme/app:ref:refs/tags/v3.1.0')).toBeVisible()
+        await expect(card.getByText(/issued by\s+https:\/\/token\.actions\.githubusercontent\.com/)).toBeVisible()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
 
 test('regenerating the request key invalidates the old public key endpoint', async ({ page, request }) => {
     const auth = await registerAndReachReady(page, 'Request User')
@@ -316,6 +435,14 @@ test('cli sign round-trips and the signature verifies against the browser-derive
         })
 
         await expect(page.getByText('cli sign e2e')).toBeVisible()
+
+        // The card shows the same verification code as the CLI
+        const cliCode = await signRun.verificationCode
+        const code = page.getByRole('button', { name: /^Verification code/ })
+        await expect(code).toHaveAccessibleName(`Verification code ${cliCode.emoji}, show as text`)
+        await code.click()
+        await expect(code).toHaveText(cliCode.text)
+
         await page.getByRole('button', { name: 'Confirm' }).click()
 
         const confirmRequest = await confirmRequestPromise

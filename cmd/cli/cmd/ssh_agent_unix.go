@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/cliutil"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
@@ -388,8 +389,11 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		Timeout:   a.flags.GetTimeoutDuration(),
 		Note:      note,
 		Value:     value,
-		OnSubmitted: func(state string) {
-			a.log.Info("Waiting for browser confirmation", slog.String("state", state))
+		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
+			a.log.Info("Waiting for browser confirmation",
+				slog.String("state", state),
+				slog.String("verification_code", cliutil.FormatVerificationCode(code)),
+			)
 		},
 	})
 	if err != nil {

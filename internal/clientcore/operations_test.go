@@ -44,6 +44,7 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 	var createSeen atomic.Bool
 	var capturedClientTransportEcdhKey protocolv2.ECP256PublicJWK
 	var capturedClientTransportMlkemKey string
+	var capturedVerificationCode protocolv2.VerificationCode
 	state := "state-test-1"
 	plainResp := []byte(`{"ok":true,"value":"hello"}`)
 
@@ -182,6 +183,7 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 			}
 			capturedClientTransportEcdhKey = inner.ClientTransportEcdhKey
 			capturedClientTransportMlkemKey = inner.ClientTransportMlkemKey
+			capturedVerificationCode = inner.VerificationCode
 
 			w.Header().Set("Content-Type", "application/json")
 			err = json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
@@ -287,19 +289,26 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 	defer srv.Close()
 
 	var submittedState string
+	var submittedCode protocolv2.VerificationCode
 	client := newTestClient(t, srv, "request-key-123")
 	res, err := client.Execute(t.Context(), Request{
 		Operation: "encrypt",
 		KeyLabel:  "disk-key",
 		Algorithm: "A256GCM",
 		Value:     base64.RawURLEncoding.EncodeToString([]byte("hello")),
-		OnSubmitted: func(state string) {
+		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
 			submittedState = state
+			submittedCode = code
 		},
 	})
 	require.NoError(t, err)
 	require.Equal(t, state, res.State)
 	require.Equal(t, state, submittedState)
+
+	// The code shown to the user is the one inside the encrypted payload
+	_, err = protocolv2.ParseVerificationCode(string(submittedCode))
+	require.NoError(t, err)
+	require.Equal(t, submittedCode, capturedVerificationCode)
 	require.JSONEq(t, string(plainResp), string(res.Payload))
 	require.True(t, createSeen.Load())
 }

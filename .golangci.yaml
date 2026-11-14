@@ -2,6 +2,7 @@ version: "2"
 run:
   build-tags:
     - unit
+    - e2e
 output:
   formats:
     text:

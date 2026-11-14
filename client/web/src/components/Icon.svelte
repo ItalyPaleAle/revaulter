@@ -108,6 +108,12 @@ const { icon, title, size = '12' }: Props = $props()
             <path d="M12 9v4" />
             <path d="M12 17h.01" />
         </IconContainer>
+    {:else if icon == 'info'}
+        <IconContainer {title} {size}>
+            <circle cx="12" cy="12" r="10" />
+            <path d="M12 16v-4" />
+            <path d="M12 8h.01" />
+        </IconContainer>
     {:else if icon == 'shield'}
         <IconContainer {title} {size}>
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />

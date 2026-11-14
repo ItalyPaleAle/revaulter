@@ -167,6 +167,11 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		require.Equal(t, bob.ID, tokenUserID)
 		require.Nil(t, getTestRequest(t, srv, alice.ID, state))
 
+		// The request records the verified claims, so the web client can show who made it
+		assert.Equal(t, db.RequestorAuthOIDC, rec.RequestorAuth)
+		assert.Equal(t, iss.URL, rec.OIDCIssuer)
+		assert.Equal(t, subject, rec.OIDCSubject)
+
 		// The audit log records the method and the verified claims
 		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: bob.ID, EventType: db.AuditRequestCreate}, 10, "")
 		require.NoError(t, err)
@@ -234,6 +239,13 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		//nolint:bodyclose
 		res, body := doRequestCredentialJSON(t, client, http.MethodPost, "encrypt", "RequestKey "+alice.RequestKey, "", newTestCreateBody(t))
 		require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+
+		state, _ := body["state"].(string)
+		rec := getTestRequest(t, srv, alice.ID, state)
+		require.NotNil(t, rec)
+		assert.Equal(t, db.RequestorAuthRequestKey, rec.RequestorAuth)
+		assert.Empty(t, rec.OIDCIssuer)
+		assert.Empty(t, rec.OIDCSubject)
 	})
 
 	t.Run("rejects the request key when it's disabled", func(t *testing.T) {
@@ -296,6 +308,13 @@ func TestServerRequestOIDCLongClaims(t *testing.T) {
 	require.Less(t, len(jwtSubject), 300)
 	jwtID, _ := metadata["jwtId"].(string)
 	require.Less(t, len(jwtID), 300)
+
+	// The subject stored with the request is truncated too
+	state, _ := body["state"].(string)
+	rec := getTestRequest(t, srv, alice.ID, state)
+	require.NotNil(t, rec)
+	require.True(t, strings.HasPrefix(subject, strings.TrimSuffix(rec.OIDCSubject, "…")))
+	require.Less(t, len(rec.OIDCSubject), 300)
 }
 
 func TestServerRequestOIDCDatabaseError(t *testing.T) {

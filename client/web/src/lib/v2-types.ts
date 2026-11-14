@@ -33,6 +33,7 @@ export type V2RequestPayloadInner = {
     additionalData?: string
     clientTransportEcdhKey: EcP256PublicJwk
     clientTransportMlkemKey: string
+    verificationCode?: string
 }
 
 export type V2RequestEncEnvelope = {
@@ -44,6 +45,9 @@ export type V2RequestEncEnvelope = {
 
 export type V2Operation = 'encrypt' | 'decrypt' | 'sign'
 
+/** How the requester authenticated */
+export type V2RequestorAuth = 'requestKey' | 'oidc'
+
 export type V2PendingRequestItem = {
     state: string
     status: 'pending' | 'completed' | 'canceled' | 'expired' | 'removed'
@@ -52,6 +56,9 @@ export type V2PendingRequestItem = {
     keyLabel: string
     algorithm: string
     requestor?: string
+    requestorAuth?: V2RequestorAuth
+    oidcIssuer?: string
+    oidcSubject?: string
     date: number
     expiry: number
     note?: string
@@ -65,6 +72,9 @@ export type V2RequestDetail = {
     keyLabel: string
     algorithm: string
     requestor?: string
+    requestorAuth?: V2RequestorAuth
+    oidcIssuer?: string
+    oidcSubject?: string
     date: number
     expiry: number
     note?: string

@@ -133,3 +133,29 @@ make lint
 ## Git
 
 Do not stage or unstage changes unless the user explicitly asks you to.
+
+### Commit messages
+
+Write the subject line in the imperative mood, without a trailing period, following the conventional commit prefixes. For example:
+
+- `feat:` for new features
+- `fix:` for bug fixes
+- `fix(sec):` for security-related fixes
+- `refactor:` for refactorings
+- `docs:` for docs-only changes
+
+The prefix is followed by a lowercase summary
+
+When a commit does more than one thing, list the changes in the body as a numbered list, one line each, without trailing periods.
+Describe what changes for users, and leave out refactors and test-only changes.
+
+If the commit breaks something for users, end the body with a paragraph that starts with `**Breaking**:`, says what breaks, and what users need to do.
+
+```text
+fix(sec): harden ssh-agent and published PEM keys
+
+1. ssh-agent signs only SSH logins and git signatures for its key
+2. Backups are written with mode 0600
+
+**Breaking**: ssh-agent refuses to sign anything other than SSH logins and git signatures, and its --note is limited to 66 characters
+```

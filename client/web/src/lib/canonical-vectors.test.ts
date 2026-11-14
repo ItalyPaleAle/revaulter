@@ -19,6 +19,7 @@ import {
 import { buildRequestEncAAD, buildTransportAAD } from '$lib/crypto-symmetric'
 import { normalizeKeyLabel } from '$lib/key-label'
 import type { V2Operation, V2SigningJwk } from '$lib/v2-types'
+import { parseVerificationCode } from '$lib/verification-code'
 
 /**
  * Shared Go/TypeScript test vectors for every byte string both implementations must construct identically.
@@ -134,5 +135,40 @@ describe('shared canonical vectors', () => {
                 expect(normalizeKeyLabel(tc.input)).toBe(tc.canonical)
             })
         }
+    })
+
+    describe('verificationCode', () => {
+        it('has vectors', () => {
+            expect(vectors.verificationCode.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.verificationCode) {
+            it(tc.name, () => {
+                const code = parseVerificationCode(tc.input)
+                if (tc.text === null) {
+                    expect(code).toBeNull()
+                    return
+                }
+                expect(code?.text).toBe(tc.text)
+                expect(code?.emoji.join(' ')).toBe(tc.emoji)
+            })
+        }
+    })
+
+    describe('verificationCodeEmojis', () => {
+        it('lists every emoji in order', () => {
+            const emojis = vectors.verificationCodeEmojis.split(' ')
+            expect(emojis).toHaveLength(64)
+
+            // The lowest 6 bits of a code pick its first emoji, so the codes from 0 to 63 go through the whole list
+            const alphabet = '0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ'
+            const got = emojis.map(
+                (_: string, i: number) =>
+                    parseVerificationCode(
+                        `0000${alphabet[Math.floor(i / alphabet.length)]}${alphabet[i % alphabet.length]}`
+                    )?.emoji[0]
+            )
+            expect(got).toEqual(emojis)
+        })
     })
 })

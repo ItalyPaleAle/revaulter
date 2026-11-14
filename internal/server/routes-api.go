@@ -25,6 +25,9 @@ type v2APIRequestDetailResponse struct {
 	KeyLabel         string          `json:"keyLabel"`
 	Algorithm        string          `json:"algorithm"`
 	Requestor        string          `json:"requestor"`
+	RequestorAuth    string          `json:"requestorAuth,omitempty"`
+	OIDCIssuer       string          `json:"oidcIssuer,omitempty"`
+	OIDCSubject      string          `json:"oidcSubject,omitempty"`
 	Date             int64           `json:"date"`
 	Expiry           int64           `json:"expiry"`
 	Note             string          `json:"note"`
@@ -127,6 +130,9 @@ func (s *Server) RouteV2APIRequestGet(c *gin.Context) {
 		KeyLabel:         rec.KeyLabel,
 		Algorithm:        rec.Algorithm,
 		Requestor:        rec.RequestorIP,
+		RequestorAuth:    rec.RequestorAuth,
+		OIDCIssuer:       rec.OIDCIssuer,
+		OIDCSubject:      rec.OIDCSubject,
 		Date:             rec.CreatedAt.Unix(),
 		Expiry:           rec.ExpiresAt.Unix(),
 		Note:             rec.Note,

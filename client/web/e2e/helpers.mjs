@@ -427,11 +427,20 @@ export function startCLIRequest(args) {
 
     let stdout = ''
     let stderr = ''
+    // Resolves with the verification code the CLI prints after submitting the request, as emojis and as text
+    let resolveVerificationCode
+    const verificationCode = new Promise((resolve) => {
+        resolveVerificationCode = resolve
+    })
     child.stdout.on('data', (chunk) => {
         stdout += chunk.toString()
     })
     child.stderr.on('data', (chunk) => {
         stderr += chunk.toString()
+        const match = stderr.match(/^Verification code: (.+) \((.+)\)$/m)
+        if (match) {
+            resolveVerificationCode({ emoji: match[1], text: match[2] })
+        }
     })
 
     const done = new Promise((resolve, reject) => {
@@ -449,5 +458,5 @@ export function startCLIRequest(args) {
         })
     })
 
-    return { child, done }
+    return { child, done, verificationCode }
 }

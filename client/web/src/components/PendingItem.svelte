@@ -1,6 +1,6 @@
 <script lang="ts">
 import { formatDistanceStrict } from 'date-fns'
-import { untrack } from 'svelte'
+import { onMount, untrack } from 'svelte'
 
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
@@ -28,7 +28,15 @@ import {
 } from '$lib/crypto-symmetric'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import { v2Cancel, v2Confirm, v2GetRequest } from '$lib/v2-api'
-import type { V2PendingRequestItem, V2RequestDetail, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
+import type {
+    V2PendingRequestItem,
+    V2RequestDetail,
+    V2RequestPayloadInner,
+    V2ResponseEnvelope,
+    V2SigningJwk,
+} from '$lib/v2-types'
+import { parseVerificationCode, type VerificationCode } from '$lib/verification-code'
+import { verificationCodeFormat } from '$lib/verification-code-format.svelte'
 
 interface Props {
     bulkAction?: { id: number; action: 'confirm' | 'cancel' } | null
@@ -46,6 +54,8 @@ let working = $state(false)
 let localStatus = $state<string>('pending')
 let error = $state<string | null>(null)
 let detail = $state<V2RequestDetail | null>(null)
+let payload = $state<PayloadState>({ status: 'loading' })
+let payloadLoad: Promise<PayloadState> | null = null
 let removeTimer: ReturnType<typeof setTimeout> | null = null
 // A bulk action issued before this item was mounted targeted the requests listed at the time, so it must not apply to this one
 let handledBulkActionId = $state(untrack(() => bulkAction?.id ?? 0))
@@ -62,6 +72,16 @@ $effect(() => {
     localStatus = item.status
 })
 
+/**
+ * State of the request's encrypted payload, which is decrypted as soon as the request is shown, to display its verification code.
+ * A request whose payload can't be decrypted, or that carries an invalid code, can't be confirmed.
+ */
+type PayloadState =
+    | { status: 'loading' }
+    | { status: 'ready'; req: V2RequestDetail; input: V2RequestPayloadInner; code: VerificationCode | null }
+    | { status: 'invalid'; message: string }
+    | { status: 'error'; message: string }
+
 async function ensureDetail() {
     if (detail) {
         return detail
@@ -69,6 +89,61 @@ async function ensureDetail() {
     detail = await v2GetRequest(item.state)
     return detail
 }
+
+/** Loads the request and decrypts its payload, once */
+function loadPayload(): Promise<PayloadState> {
+    if (!payloadLoad) {
+        payloadLoad = decryptPayload().then((res) => {
+            payload = res
+            // Loading the request can fail because of the network, so it's tried again on the next confirmation
+            if (res.status === 'error') {
+                payloadLoad = null
+            }
+            return res
+        })
+    }
+    return payloadLoad
+}
+
+async function decryptPayload(): Promise<PayloadState> {
+    let req: V2RequestDetail
+    try {
+        req = await ensureDetail()
+    } catch (err) {
+        return { status: 'error', message: err instanceof Error ? err.message : String(err) }
+    }
+
+    let input: V2RequestPayloadInner
+    try {
+        input = await decryptRequestPayload({
+            userId: req.userId,
+            primaryKey,
+            cliEphemeralPublicKey: req.encryptedRequest.cliEphemeralPublicKey,
+            mlkemCiphertext: req.encryptedRequest.mlkemCiphertext,
+            nonce: req.encryptedRequest.nonce,
+            ciphertext: req.encryptedRequest.ciphertext,
+            aad: buildRequestEncAAD(req.algorithm, req.keyLabel, req.operation),
+        })
+    } catch {
+        return { status: 'invalid', message: "This request can't be decrypted, so it can't be approved." }
+    }
+
+    // Requests from older clients have no code
+    if (input.verificationCode === undefined || input.verificationCode === '') {
+        return { status: 'ready', req, input, code: null }
+    }
+
+    const code = typeof input.verificationCode === 'string' ? parseVerificationCode(input.verificationCode) : null
+    if (!code) {
+        return { status: 'invalid', message: "This request has an invalid verification code, so it can't be approved." }
+    }
+
+    return { status: 'ready', req, input, code }
+}
+
+onMount(() => {
+    void loadPayload()
+})
 
 async function doCancel() {
     if (working || (localStatus !== 'pending' && localStatus !== '_failed')) {
@@ -93,15 +168,23 @@ async function doCancel() {
 }
 
 async function doConfirm() {
-    if (confirmBlocked || working || (localStatus !== 'pending' && localStatus !== '_failed')) {
+    if (
+        confirmBlocked ||
+        working ||
+        payload.status === 'invalid' ||
+        (localStatus !== 'pending' && localStatus !== '_failed')
+    ) {
         return
     }
     error = null
     working = true
     localStatus = '_processing'
     try {
-        const req = await ensureDetail()
-        const { envelope, publicKey } = await buildResponseEnvelope(req)
+        const loaded = await loadPayload()
+        if (loaded.status !== 'ready') {
+            throw new Error(loaded.status === 'loading' ? 'The request is still loading' : loaded.message)
+        }
+        const { envelope, publicKey } = await buildResponseEnvelope(loaded.req, loaded.input)
         const res = await v2Confirm(item.state, envelope, publicKey)
         if (!res?.confirmed) {
             throw new Error('Confirm failed')
@@ -140,7 +223,8 @@ $effect(() => {
 })
 
 async function buildResponseEnvelope(
-    req: V2RequestDetail
+    req: V2RequestDetail,
+    input: V2RequestPayloadInner
 ): Promise<{ envelope: V2ResponseEnvelope; publicKey?: { jwk: V2SigningJwk; pem: string } }> {
     // Validate the algorithm against what the operation supports
     switch (req.operation) {
@@ -161,18 +245,7 @@ async function buildResponseEnvelope(
             throw new Error(`Unsupported operation: ${req.operation}`)
     }
 
-    // Decrypt the E2EE request payload using hybrid ECDH + ML-KEM
-    const requestEncAAD = buildRequestEncAAD(req.algorithm, req.keyLabel, req.operation)
-    const input = await decryptRequestPayload({
-        userId: req.userId,
-        primaryKey,
-        cliEphemeralPublicKey: req.encryptedRequest.cliEphemeralPublicKey,
-        mlkemCiphertext: req.encryptedRequest.mlkemCiphertext,
-        nonce: req.encryptedRequest.nonce,
-        ciphertext: req.encryptedRequest.ciphertext,
-        aad: requestEncAAD,
-    })
-
+    // The payload was decrypted with hybrid ECDH + ML-KEM when the request was shown
     const value = base64UrlToBytes(input.value)
     const aad = input.additionalData ? base64UrlToBytes(input.additionalData) : new Uint8Array()
 
@@ -383,6 +456,10 @@ function ageLabel(item: V2PendingRequestItem) {
 }
 
 let meta = $derived(OP_META[item.operation])
+let requestorAuthLabel = $derived(
+    item.requestorAuth === 'oidc' ? 'OIDC' : item.requestorAuth === 'requestKey' ? 'request key' : null
+)
+let showCodeAsEmoji = $derived(verificationCodeFormat.current === 'emoji')
 let confirmed = $derived(localStatus === 'confirmed')
 let canceled = $derived(localStatus === 'canceled')
 let terminal = $derived(confirmed || canceled)
@@ -395,6 +472,17 @@ $effect(() => {
     }
 })
 </script>
+
+{#snippet codeLabel()}
+    <span class="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+        Verification code
+        <Icon
+            icon="info"
+            title="Check that it matches the code shown where you made the request. The server can't see or change it."
+            size="3.5"
+        />
+    </span>
+{/snippet}
 
 <div
     class={`operation-card px-6 py-5 transition-colors ${confirmed ? 'operation-card-complete bg-emerald-50/60 dark:bg-emerald-950/20' : canceled ? 'operation-card-canceled bg-rose-50/60 dark:bg-rose-950/20' : ''} ${terminal ? 'opacity-70' : ''}`}
@@ -417,6 +505,8 @@ $effect(() => {
                 <span class={`text-[11px] font-semibold uppercase tracking-wider ${meta.colorClass}`}>{meta.label}</span>
                 <span class="text-neutral-300 dark:text-neutral-600">·</span>
                 <span class="mono text-[13px] font-medium text-neutral-900 dark:text-neutral-50">{item.keyLabel}</span>
+                <span class="text-neutral-300 dark:text-neutral-600">·</span>
+                <span class="mono text-[12px] text-neutral-500 dark:text-neutral-400">{item.algorithm}</span>
             </div>
 
             <!-- Requestor + note -->
@@ -424,11 +514,76 @@ $effect(() => {
                 {#if item.requestor}
                     from <span class="mono text-neutral-900 dark:text-neutral-100">{item.requestor}</span>
                 {/if}
+                {#if requestorAuthLabel}
+                    <span>via {requestorAuthLabel}</span>
+                {/if}
                 {#if item.note}
-                    {#if item.requestor}
+                    {#if item.requestor || requestorAuthLabel}
                         <span class="mx-1.5 text-neutral-300 dark:text-neutral-600">·</span>
                     {/if}
                     <span>{item.note}</span>
+                {/if}
+            </div>
+
+            <!-- Subject and issuer of the requester's OIDC token -->
+            {#if item.requestorAuth === 'oidc' && (item.oidcSubject || item.oidcIssuer)}
+                <div class="mt-0.5 text-[12px] leading-5 text-neutral-500 dark:text-neutral-400">
+                    {#if item.oidcSubject}
+                        <div class="mono break-all text-neutral-900 dark:text-neutral-100">{item.oidcSubject}</div>
+                    {/if}
+                    {#if item.oidcIssuer}
+                        <div>issued by <span class="mono break-all">{item.oidcIssuer}</span></div>
+                    {/if}
+                </div>
+            {/if}
+
+            <!-- Verification code -->
+            <div class="mt-3" data-testid="verification-code">
+                {#if payload.status === 'loading'}
+                    <div class="flex h-8 items-center gap-2">
+                        {@render codeLabel()}
+                        <span class="text-neutral-400 dark:text-neutral-500" aria-label="Loading">· · ·</span>
+                    </div>
+                {:else if payload.status === 'ready' && payload.code}
+                    <div class="flex h-8 items-center gap-2">
+                        {@render codeLabel()}
+                        <Button
+                            variant="unstyled"
+                            size="none"
+                            class="rounded-md px-1.5 py-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                            title={showCodeAsEmoji ? 'Show as text' : 'Show as emoji'}
+                            ariaLabel={`Verification code ${showCodeAsEmoji ? payload.code.emoji.join(' ') : payload.code.text}, ${showCodeAsEmoji ? 'show as text' : 'show as emoji'}`}
+                            onclick={() => verificationCodeFormat.toggle()}
+                        >
+                            {#if showCodeAsEmoji}
+                                <span class="flex gap-2 text-xl leading-7">
+                                    {#each payload.code.emoji as emoji, i (i)}
+                                        <span>{emoji}</span>
+                                    {/each}
+                                </span>
+                            {:else}
+                                <span class="mono text-base font-semibold leading-7 tracking-widest text-neutral-900 dark:text-neutral-50">{payload.code.text}</span>
+                            {/if}
+                        </Button>
+                    </div>
+                {:else if payload.status === 'ready'}
+                    <div class="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+                        <span class="mt-px shrink-0"><Icon icon="triangle-alert" title="" size="3.5" /></span>
+                        <div>
+                            <div class="font-medium">No verification code</div>
+                            <div>You can't check where this request came from. Older versions of revaulter-cli don't send a code.</div>
+                        </div>
+                    </div>
+                {:else if payload.status === 'invalid'}
+                    <div class="flex gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+                        <span class="mt-px shrink-0"><Icon icon="x-circle" title="" size="3.5" /></span>
+                        <div>{payload.message}</div>
+                    </div>
+                {:else}
+                    <div class="flex gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+                        <span class="mt-px shrink-0"><Icon icon="x-circle" title="" size="3.5" /></span>
+                        <div>Couldn't load this request: {payload.message}</div>
+                    </div>
                 {/if}
             </div>
 
@@ -478,7 +633,10 @@ $effect(() => {
                 <Button
                     variant="primary"
                     size="sm"
-                    disabled={confirmBlocked || working || (localStatus !== 'pending' && localStatus !== '_failed')}
+                    disabled={confirmBlocked ||
+                        working ||
+                        payload.status === 'invalid' ||
+                        (localStatus !== 'pending' && localStatus !== '_failed')}
                     onclick={doConfirm}
                 >
                     {#if working && localStatus === '_processing'}

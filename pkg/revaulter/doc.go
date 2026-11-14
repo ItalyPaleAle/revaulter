@@ -24,6 +24,11 @@ Every operation blocks until the user approves the request in their browser (or 
 		Plaintext: []byte("hello world"),
 	})
 
+# Verification codes
+
+Every request carries a random verification code inside its end-to-end encrypted payload, which the web interface shows on the request.
+Set [Options.OnRequestSubmitted] to show the code to the user too, so they can check that the request they approve is the one your application made: the server can't read the code, so it can't show it on a request it made up.
+
 # Anchor pinning
 
 Each user owns a hybrid (ES384 + ML-DSA-87) "anchor" key pair that signs the public keys the server advertises.

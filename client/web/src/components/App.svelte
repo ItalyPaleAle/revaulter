@@ -112,7 +112,8 @@ let settingsBusy = $state(false)
 let settingsError = $state<string | null>(null)
 let settingsSuccess = $state<string | null>(null)
 // Set while the user confirms a sensitive action with a passkey
-let passkeyConfirmOpen = $state(false)
+// Message of the passkey dialog, which is shown while the browser asks for a passkey
+let passkeyPrompt = $state<string | null>(null)
 const authErrorHelpHref = $derived(authError === signupMissingPrfError ? prfHelpHref : null)
 const settingsErrorHelpHref = $derived(settingsError === addPasskeyMissingPrfError ? prfHelpHref : null)
 let credentials = $state<V2CredentialItem[]>([])
@@ -331,6 +332,22 @@ function sessionLabel() {
     return session.displayName.trim() || session.userId
 }
 
+// Asks the user to sign in with a passkey, showing the passkey dialog while the browser asks for it
+async function signInWithPasskey() {
+    passkeyPrompt = 'Use your passkey to sign in.'
+    try {
+        const begin = await v2LoginBegin()
+        const assertion = await webauthnLoginWithPrf({
+            challenge: begin.challenge,
+            prfSalt: base64UrlToBytes(begin.basePrfSalt),
+            options: begin.options,
+        })
+        return { begin, assertion }
+    } finally {
+        passkeyPrompt = null
+    }
+}
+
 async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-required'> {
     primaryKey = null
     sessionAnchor = null
@@ -339,12 +356,7 @@ async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-requ
     loginWrappedAnchorKey = null
     loginWrappedKeyStale = false
 
-    const begin = await v2LoginBegin()
-    const assertion = await webauthnLoginWithPrf({
-        challenge: begin.challenge,
-        prfSalt: base64UrlToBytes(begin.basePrfSalt),
-        options: begin.options,
-    })
+    const { begin, assertion } = await signInWithPasskey()
     const finish = await v2LoginFinish({
         challengeId: begin.challengeId,
         credential: (assertion.raw as { credential?: unknown })?.credential ?? {
@@ -699,7 +711,7 @@ async function doLogout() {
 // Asks the user to confirm a sensitive action with a passkey
 // Returns the assertion to send with the request that performs the action, and the challenge it signed
 async function confirmWithPasskey(action: V2ReauthAction): Promise<{ reauth: V2ReauthAssertion; challenge: string }> {
-    passkeyConfirmOpen = true
+    passkeyPrompt = 'Use your passkey to confirm this change.'
     try {
         const begin = await v2ReauthBegin(action)
         const credential = await webauthnReauthenticate(begin.options)
@@ -708,7 +720,7 @@ async function confirmWithPasskey(action: V2ReauthAction): Promise<{ reauth: V2R
             challenge: begin.challenge,
         }
     } finally {
-        passkeyConfirmOpen = false
+        passkeyPrompt = null
     }
 }
 
@@ -1386,7 +1398,7 @@ function sortedItems() {
         />
     {/if}
 
-    {#if passkeyConfirmOpen}
-        <PasskeyConfirmModal />
+    {#if passkeyPrompt}
+        <PasskeyConfirmModal message={passkeyPrompt} />
     {/if}
 </div>

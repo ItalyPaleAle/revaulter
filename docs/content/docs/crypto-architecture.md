@@ -494,7 +494,7 @@ At a high level:
 1. Browser derives static request private keys from `primaryKey`
 2. CLI uses the corresponding server-stored public keys to build an end-to-end encrypted request payload
 3. Server stores and relays that ciphertext
-4. Browser decrypts the request locally after the user approves it
+4. Browser decrypts the request locally when it shows it, and performs the operation after the user approves it
 
 To encrypt a request, the CLI generates an ephemeral P-256 key pair and runs ECDH against the account's static ECDH public key.  
 It also encapsulates to the account's static ML-KEM-768 public key.  
@@ -516,6 +516,15 @@ For `sign`, the inner payload carries the bytes to sign, encoded as base64url:
 
 For ES256 and Ed25519ph the CLI hashes the message itself, so the browser only sees the digest.
 In every case, the server only sees the encrypted payload.
+
+### Verification codes
+
+The request public keys aren't secret, so anyone who has them, including the server, can create a request that looks like a real one.
+To tell them apart, the CLI generates a random verification code for every request, puts it inside the encrypted payload, and prints it.
+The web UI shows the same code on the request (as 3 emojis or as 6 characters).
+
+The server can't read the payload, so it can't show the right code on a request it made up.
+The note, the requester's IP, and the OIDC issuer and subject come from the server, so only the code shows that a request is the one you made.
 
 ## Response transport encryption path
 
@@ -586,6 +595,7 @@ Because both shared secrets feed the key derivation, an attacker has to break bo
 
 - The server cannot perform user cryptographic operations because it never has the unwrapped `primaryKey`
 - The server can't substitute its own request keys for an account's, because clients check that the public key bundle is signed by the anchor they pinned
+- The server can create requests of its own, but it can't show the requester's verification code on them, so approve a request only when its code matches the one shown by the requester
 - A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding or removing a trusted OIDC issuer all require a fresh passkey assertion with user verification
 - Registering a passkey and signing in require user verification (a PIN or biometric), so a stolen security key isn't enough to sign in
 - A passkey change or password change normally requires only re-wrapping, not re-encrypting application data

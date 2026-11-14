@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -20,12 +21,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/italypaleale/revaulter/internal/actors"
+	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/utils"
 )
 
-const e2eHeaderToken = "x-revaulter-e2e-token"
+const e2eHeaderToken = "x-revaulter-e2e-token" // #nosec G101 -- Header name
 
 type e2eOKResponse struct {
 	OK bool `json:"ok"`
@@ -94,15 +97,29 @@ type e2eSeedSessionRequest struct {
 }
 
 type e2eSeedRequestRequest struct {
-	UserID     string `json:"userId"`
-	Operation  string `json:"operation"`
-	KeyLabel   string `json:"keyLabel"`
-	Algorithm  string `json:"algorithm"`
-	Requestor  string `json:"requestor"`
-	Note       string `json:"note,omitempty"`
-	TimeoutSec int    `json:"timeoutSec,omitempty"`
-	State      string `json:"state,omitempty"`
-	Status     string `json:"status,omitempty"`
+	UserID        string `json:"userId"`
+	Operation     string `json:"operation"`
+	KeyLabel      string `json:"keyLabel"`
+	Algorithm     string `json:"algorithm"`
+	Requestor     string `json:"requestor"`
+	RequestorAuth string `json:"requestorAuth,omitempty"`
+	OIDCIssuer    string `json:"oidcIssuer,omitempty"`
+	OIDCSubject   string `json:"oidcSubject,omitempty"`
+	Note          string `json:"note,omitempty"`
+	TimeoutSec    int    `json:"timeoutSec,omitempty"`
+	State         string `json:"state,omitempty"`
+	Status        string `json:"status,omitempty"`
+	// When set, the request carries a payload encrypted to the user's request keys, as a client sends it
+	// Otherwise, it carries a dummy payload that the browser can't decrypt
+	Payload *e2eSeedRequestPayload `json:"payload,omitempty"`
+}
+
+type e2eSeedRequestPayload struct {
+	// Value of the operation, base64url-encoded
+	Value string `json:"value"`
+	// Verification code inside the payload
+	// It isn't validated, so tests can send invalid codes
+	VerificationCode string `json:"verificationCode,omitempty"`
 }
 
 func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
@@ -403,6 +420,63 @@ func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
 	})
 }
 
+// e2eEncryptRequestPayload encrypts a request payload to the user's request keys, like a client does, and returns the envelope as JSON
+func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedRequestRequest) (string, error) {
+	user, err := s.db.AuthStore().GetUserByID(ctx, req.UserID)
+	if err != nil {
+		return "", err
+	}
+	if user == nil || user.RequestEncEcdhPubkey == "" || user.RequestEncMlkemPubkey == "" {
+		return "", NewResponseError(http.StatusBadRequest, "The user has no request keys")
+	}
+
+	var ecdhJWK protocolv2.ECP256PublicJWK
+	err = json.Unmarshal([]byte(user.RequestEncEcdhPubkey), &ecdhJWK)
+	if err != nil {
+		return "", err
+	}
+	ecdhPub, err := ecdhJWK.ToECDHPublicKey()
+	if err != nil {
+		return "", err
+	}
+	mlkemBytes, err := utils.DecodeBase64String(user.RequestEncMlkemPubkey)
+	if err != nil {
+		return "", err
+	}
+	mlkemPub, err := mlkem.NewEncapsulationKey768(mlkemBytes)
+	if err != nil {
+		return "", err
+	}
+
+	kp, err := clientcore.NewTransportKeyPair()
+	if err != nil {
+		return "", err
+	}
+	inner := protocolv2.RequestPayloadInner{
+		Value:                   req.Payload.Value,
+		ClientTransportEcdhKey:  kp.EcdhPublic,
+		ClientTransportMlkemKey: kp.MlkemPublic,
+		VerificationCode:        protocolv2.VerificationCode(req.Payload.VerificationCode),
+	}
+	aad := clientcore.BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
+	cliEphPub, mlkemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(ecdhPub, mlkemPub, inner, aad)
+	if err != nil {
+		return "", err
+	}
+
+	env, err := json.Marshal(protocolv2.RequestEncEnvelope{
+		CliEphemeralPublicKey: cliEphPub,
+		MlkemCiphertext:       mlkemCiphertext,
+		Nonce:                 nonce,
+		Ciphertext:            ciphertext,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return string(env), nil
+}
+
 // RouteE2ESeedRequest is the handler for /__e2e__/seed-request
 func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 	// Read the request body and populate default values if unset
@@ -432,18 +506,28 @@ func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 	// Create the request in the user's actor, without an audit event
 	ctx := c.Request.Context()
 	now := time.Now().UTC()
-	encryptedRequest := `{"cliEphemeralPublicKey":{"kty":"EC","crv":"P-256","x":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"mlkemCiphertext":"dGVzdC1tbGtlbS1jaXBoZXJ0ZXh0","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQifQ}`
+	encryptedRequest := `{"cliEphemeralPublicKey":{"kty":"EC","crv":"P-256","x":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"mlkemCiphertext":"dGVzdC1tbGtlbS1jaXBoZXJ0ZXh0","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQ"}`
+	if req.Payload != nil {
+		encryptedRequest, err = s.e2eEncryptRequestPayload(ctx, req)
+		if err != nil {
+			AbortWithErrorJSON(c, err)
+			return
+		}
+	}
 	userActor := s.actors.User(req.UserID)
 	err = userActor.Create(ctx, actors.CreateRequestInput{
 		State: req.State,
 		Request: actors.Request{
-			Operation:   req.Operation,
-			KeyLabel:    req.KeyLabel,
-			Algorithm:   req.Algorithm,
-			RequestorIP: req.Requestor,
-			Note:        req.Note,
-			CreatedAt:   now,
-			ExpiresAt:   now.Add(time.Duration(req.TimeoutSec) * time.Second),
+			Operation:     req.Operation,
+			KeyLabel:      req.KeyLabel,
+			Algorithm:     req.Algorithm,
+			RequestorIP:   req.Requestor,
+			RequestorAuth: req.RequestorAuth,
+			OIDCIssuer:    req.OIDCIssuer,
+			OIDCSubject:   req.OIDCSubject,
+			Note:          req.Note,
+			CreatedAt:     now,
+			ExpiresAt:     now.Add(time.Duration(req.TimeoutSec) * time.Second),
 		},
 		EncryptedRequest: encryptedRequest,
 	})

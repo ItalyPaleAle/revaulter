@@ -1,7 +1,7 @@
 {
     "$comment": [
         "Shared test vectors for every byte string that the Go and TypeScript implementations must construct identically.",
-        "These cover the canonical bodies and domain-separated messages that anchor signatures are computed over, the AEAD additional authenticated data, RFC 7638 JWK thumbprints, and the canonical form of key labels, which every key derivation is bound to.",
+        "These cover the canonical bodies and domain-separated messages that anchor signatures are computed over, the AEAD additional authenticated data, RFC 7638 JWK thumbprints, the canonical form of key labels, which every key derivation is bound to, and how verification codes are displayed.",
         "A mismatch between the two implementations means signatures produced by the browser will not verify in Go (or vice versa), so both test suites read this file and assert against it:",
         "  - Go:         internal/protocolv2/canonical_vectors_test.go and internal/clientcore/canonical_vectors_test.go",
         "  - TypeScript: client/web/src/lib/canonical-vectors.test.ts",
@@ -200,5 +200,92 @@
             "input": "K",
             "canonical": null
         }
-    ]
+    ],
+    "verificationCode": [
+        {
+            "name": "uppercase code",
+            "input": "K7F3QX",
+            "text": "K7F 3QX",
+            "emoji": "🐙 🐷 🔥"
+        },
+        {
+            "name": "lowercase letters are uppercased",
+            "input": "k7f3qx",
+            "text": "K7F 3QX",
+            "emoji": "🐙 🐷 🔥"
+        },
+        {
+            "name": "lowest code",
+            "input": "000000",
+            "text": "000 000",
+            "emoji": "🐶 🐶 🐶"
+        },
+        {
+            "name": "highest code",
+            "input": "ZZZZZZ",
+            "text": "ZZZ ZZZ",
+            "emoji": "🥕 🍇 🍕"
+        },
+        {
+            "name": "mixed code",
+            "input": "9PN4A1",
+            "text": "9PN 4A1",
+            "emoji": "🍉 🍋 🍍"
+        },
+        {
+            "name": "letter O is read as 0",
+            "input": "K7F3QO",
+            "text": "K7F 3Q0",
+            "emoji": "🌊 🐮 🔥"
+        },
+        {
+            "name": "lowercase o is read as 0",
+            "input": "k7f3qo",
+            "text": "K7F 3Q0",
+            "emoji": "🌊 🐮 🔥"
+        },
+        {
+            "name": "empty code is rejected",
+            "input": "",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "short code is rejected",
+            "input": "K7F3Q",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "long code is rejected",
+            "input": "K7F3QX2",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "symbol is rejected",
+            "input": "K7F3Q!",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "space is rejected",
+            "input": "K7F 3Q",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "non-ASCII letter is rejected",
+            "input": "K7F3Qé",
+            "text": null,
+            "emoji": null
+        },
+        {
+            "name": "non-ASCII letter that uppercases to ASCII is rejected",
+            "input": "K7F3Qſ",
+            "text": null,
+            "emoji": null
+        }
+    ],
+    "verificationCodeEmojis": "🐶 🐱 🐰 🦊 🐻 🐼 🐨 🦁 🐮 🐷 🐸 🐵 🐧 🐢 🐙 🦋 🍎 🍋 🍌 🍉 🍇 🍓 🍒 🍍 🥕 🌽 🍄 🍕 🍔 🍩 🧀 🥐 🌵 🌲 🌻 🌹 🍀 🍁 🌙 ⭐ 🌈 🔥 💧 ⚡ 🌍 ⛄ 🌊 🌋 🎈 🎁 🔑 🔔 🎸 🥁 📚 🔨 ⚓ 🚗 🚲 🚀 ⛵ 🏠 ⏰ 💡"
 }

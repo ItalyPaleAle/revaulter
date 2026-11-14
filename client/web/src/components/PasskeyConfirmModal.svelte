@@ -3,8 +3,15 @@ import { onMount } from 'svelte'
 
 import Icon from '$components/Icon.svelte'
 
-// Shown on top of every other view, including the settings modal, while the user confirms an action with a passkey
+// Shown on top of every other view, including the settings modal, while the user signs in or confirms an action with a passkey
 // It has no controls: the user confirms or cancels in the browser's passkey prompt
+
+interface Props {
+    // Tells the user what the passkey is for
+    message: string
+}
+
+let { message }: Props = $props()
 
 let dialogElement: HTMLDivElement | undefined = $state()
 
@@ -44,8 +51,6 @@ onMount(() => {
         <div class="flex h-14 w-14 items-center justify-center rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
             <Icon icon="fingerprint" title="" size="7" />
         </div>
-        <p id="passkey-confirm-text" class="text-[15px] leading-6 text-neutral-700 dark:text-neutral-300">
-            Use your passkey to confirm this change.
-        </p>
+        <p id="passkey-confirm-text" class="text-[15px] leading-6 text-neutral-700 dark:text-neutral-300">{message}</p>
     </div>
 </section>

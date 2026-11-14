@@ -33,7 +33,7 @@ git signs through the agent in `SSH_AUTH_SOCK`, so run it in a shell where that 
 git commit -S -m "My signed commit"
 ```
 
-The request appears in the Revaulter web UI with the note `Git signature`. Approve it to finish the commit.
+The request appears in the Revaulter web UI with the note `Git signature`. Check that its verification code matches the one in the agent's log, then approve it to finish the commit.
 
 > Approve a `Git signature` request only when you're signing a commit or tag.
 

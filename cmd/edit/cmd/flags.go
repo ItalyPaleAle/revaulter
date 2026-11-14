@@ -136,6 +136,10 @@ func (f *commonFlags) newClient(log *slog.Logger) (*revaulter.Client, error) {
 		NoTrustStore:   f.NoTrustStore,
 		ConfirmAnchor:  terminalAnchorConfirmer(),
 		Timeout:        f.Timeout,
+		OnRequestSubmitted: func(req revaulter.SubmittedRequest) {
+			// Requests are only made before the editor starts, so printing the code doesn't draw over the file being edited
+			fmt.Fprintln(os.Stderr, "Verification code: "+cliutil.FormatVerificationCode(req.VerificationCode))
+		},
 	}
 
 	// The --request-key flag accepts both kinds of credentials: request keys never contain dots, so the two can be told apart

@@ -129,7 +129,7 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
 
 ### Inner payload
 
-The `encryptedPayload` field carries a JSON object encrypted end-to-end to the user's public keys, so the server can't read it. The browser decrypts and validates it after the user approves.
+The `encryptedPayload` field carries a JSON object encrypted end-to-end to the user's public keys, so the server can't read it. The browser decrypts it when it shows the request, and validates it after the user approves.
 
 The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` fields are base64url-encoded.
 
@@ -140,11 +140,14 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
   "tag": "<base64url>",
   "additionalData": "<base64url>",
   "clientTransportEcdhKey": { "kty": "EC", "crv": "P-256", "x": "<base64url>", "y": "<base64url>" },
-  "clientTransportMlkemKey": "<base64url>"
+  "clientTransportMlkemKey": "<base64url>",
+  "verificationCode": "K7F3QX"
 }
 ```
 
 `clientTransportEcdhKey` and `clientTransportMlkemKey` are required on every operation: they are the per-request ephemeral public keys the browser uses to encrypt the response back to the caller.
+
+`verificationCode` is a random code of 6 characters from `0-9` and `A-Z`, generated for every request. Codes are case-insensitive and the number zero and letter O are considered equivalent). The web UI shows it on the request, as 3 emojis or as text, and clients should show it to the user too, so they can check that the request they approve is theirs. Requests without it can still be approved, but the web UI warns about them. Requests with an invalid code can't be approved.
 
 **Encrypt-specific behavior:**
 
@@ -324,12 +327,15 @@ List pending requests for the authenticated user.
     "keyLabel": "boot-disk",
     "algorithm": "A256GCM",
     "requestor": "192.168.1.100",
+    "requestorAuth": "requestKey",
     "date": 1713200000,
     "expiry": 1713200300,
     "note": "boot unlock"
   }
 ]
 ```
+
+`requestorAuth` is how the client authenticated: `requestKey` or `oidc`. For `oidc`, the response also includes `oidcIssuer` and `oidcSubject`, from the client's token.
 
 **Streaming mode:** Set the `Accept` header to `application/x-ndjson` to receive an NDJSON stream. The server sends the initial list, followed by updates as requests arrive, are approved, or expire.
 
@@ -350,6 +356,7 @@ Get full details of a specific request, including the encrypted request envelope
   "keyLabel": "boot-disk",
   "algorithm": "A256GCM",
   "requestor": "192.168.1.100",
+  "requestorAuth": "requestKey",
   "date": 1713200000,
   "expiry": 1713200300,
   "note": "boot unlock",

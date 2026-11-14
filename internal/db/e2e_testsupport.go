@@ -6,6 +6,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -14,7 +15,7 @@ import (
 // This is only intended for deterministic test harness setup
 func (db *DB) ResetAllForTests(ctx context.Context) error {
 	if db == nil || db.DatabaseConn == nil {
-		return fmt.Errorf("db is not initialized")
+		return errors.New("db is not initialized")
 	}
 
 	_, err := ExecuteInTransaction(ctx, db, 30*time.Second, func(ctx context.Context, tx *DbTx) (struct{}, error) {
@@ -40,7 +41,7 @@ func (db *DB) ResetAllForTests(ctx context.Context) error {
 // GetRequestPayloadOwnerForTests returns the ID of the user who owns a request, or an empty string if the request has no payload row
 func (s *RequestPayloadStore) GetRequestPayloadOwnerForTests(ctx context.Context, state string) (string, error) {
 	if s == nil || s.db == nil {
-		return "", fmt.Errorf("request payload store is not initialized")
+		return "", errors.New("request payload store is not initialized")
 	}
 
 	var userID string

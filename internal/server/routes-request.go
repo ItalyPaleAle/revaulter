@@ -115,6 +115,7 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		}
 
 		// Store the request in the user's actor, which also writes the envelope and the audit log event, and notifies the list streams
+		requestorAuth, oidcIssuer, oidcSubject := requestorAuthFromCtx(c)
 		auditIn := s.auditInputFromContext(c, auditFields{
 			EventType:    db.AuditRequestCreate,
 			Outcome:      db.AuditOutcomeSuccess,
@@ -130,6 +131,9 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 				KeyLabel:        body.KeyLabel,
 				Algorithm:       body.Algorithm,
 				RequestorIP:     c.ClientIP(),
+				RequestorAuth:   requestorAuth,
+				OIDCIssuer:      oidcIssuer,
+				OIDCSubject:     oidcSubject,
 				Note:            body.Note,
 				CreatedAt:       now,
 				ExpiresAt:       now.Add(timeout),
@@ -505,4 +509,22 @@ func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 		PublicationSignatureEs384:   rec.PublicationSignatureEs384,
 		PublicationSignatureMldsa87: rec.PublicationSignatureMldsa87,
 	})
+}
+
+// requestorAuthFromCtx returns how the requester authenticated, and the issuer and subject of its OIDC token, if any
+func requestorAuthFromCtx(c *gin.Context) (method string, oidcIssuer string, oidcSubject string) {
+	switch getRequestAuthMethodFromCtx(c) {
+	case db.AuditAuthMethodRequestKey:
+		return db.RequestorAuthRequestKey, "", ""
+	case db.AuditAuthMethodRequestOIDC:
+		claims := getRequestJWTClaimsFromCtx(c)
+		if claims == nil {
+			return db.RequestorAuthOIDC, "", ""
+		}
+
+		// The claims come from the token and aren't length-limited, so they're truncated like in the audit log
+		return db.RequestorAuthOIDC, truncateAuditValue(claims.Issuer), truncateAuditValue(claims.Subject)
+	default:
+		return "", "", ""
+	}
 }

@@ -485,13 +485,25 @@ You can also pass the token in a file with `--request-key-file`. The CLI reads t
 
 See [Authenticating with OIDC tokens](/docs/oidc-authentication/) for how to set up the trusted issuers.
 
+## Verification codes
+
+After submitting a request, the CLI prints its verification code:
+
+```text
+Verification code: 🐙 🐷 🔥 (K7F 3QX)
+```
+
+The web UI shows the same code on the request, as emojis by default: click them to see the code as text. Approve a request only if the codes match. The server can't see the code, so a request it made up shows a different one.
+
+To print only one of the two, set the `REVAULTER_VERIFICATION_CODE` environment variable to `emoji` or `text`. The `ssh-agent` command logs the code of each request.
+
 ## How it works
 
 When you run `revaulter-cli encrypt`, `decrypt`, or `sign`, the CLI:
 
 1. Fetches the user's public encryption keys from the server
 2. Generates an ephemeral ECDH P-256 keypair and an ML-KEM-768 encapsulation
-3. Encrypts the request payload end-to-end to the user's public keys
+3. Encrypts the request payload end-to-end to the user's public keys, together with a random verification code
 4. Submits the encrypted request to the server
 5. Long-polls for the result, authenticating with the result token the server returned in step 4
 6. Decrypts the response envelope locally using its ephemeral private key

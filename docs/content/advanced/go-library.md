@@ -93,6 +93,21 @@ client, err := revaulter.New(revaulter.Options{
 
 `revaulter.AcceptAnchorOnFirstUse` pins whatever the server presents on the first connection, so it only protects later connections. If the trust store starts empty on every run, such as in an ephemeral container, use `AnchorFingerprint` instead.
 
+## Verification codes
+
+Every request carries a random verification code, which the web UI shows on the request. Show it to the user too, so they can check that the request they approve is the one your application made:
+
+```go
+client, err := revaulter.New(revaulter.Options{
+    Server:            "https://revaulter.example.com",
+    RequestKey:        requestKey,
+    AnchorFingerprint: anchorFingerprint,
+    OnRequestSubmitted: func(req revaulter.SubmittedRequest) {
+        fmt.Printf("Verification code: %s (%s)\n", req.VerificationCode.Emoji(), req.VerificationCode.Text())
+    },
+})
+```
+
 ## Encrypting and decrypting
 
 ```go
