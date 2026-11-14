@@ -8,6 +8,8 @@ import (
 	"crypto/sha512"
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -437,4 +439,86 @@ func TestOperationRespectsContext(t *testing.T) {
 // bigFromBytes converts a big-endian byte slice into a big.Int, for checking raw r||s signatures
 func bigFromBytes(b []byte) *big.Int {
 	return new(big.Int).SetBytes(b)
+}
+
+func TestAnchorFingerprint(t *testing.T) {
+	srv := clienttest.NewServer(t)
+
+	// The trust store must be neither read nor written, so point the default path at a file that is checked afterwards
+	trustStorePath := filepath.Join(t.TempDir(), "trust.json")
+	t.Setenv("TRUST_STORE_PATH", trustStorePath)
+
+	encrypt := func(t *testing.T, fingerprint string) error {
+		t.Helper()
+
+		// No UserID: the fingerprint protects against a server that answers for another user
+		client, err := New(Options{
+			Server:            srv.URL,
+			RequestKey:        clienttest.RequestKey,
+			HTTPClient:        srv.HTTPClient(),
+			AnchorFingerprint: fingerprint,
+		})
+		require.NoError(t, err)
+
+		_, err = client.Encrypt(t.Context(), EncryptRequest{
+			KeyLabel:  "my-key",
+			Algorithm: AlgorithmA256GCM,
+			Plaintext: []byte("hello"),
+		})
+		return err
+	}
+
+	t.Run("accepts the expected anchor, in the grouped format", func(t *testing.T) {
+		grouped := AnchorInfo{Fingerprint: srv.AnchorFingerprint()}.FormatFingerprint(0)
+		err := encrypt(t, grouped)
+		require.NoError(t, err)
+	})
+
+	t.Run("refuses a different anchor", func(t *testing.T) {
+		err := encrypt(t, strings.Repeat("a", 64))
+		require.ErrorContains(t, err, "fingerprint mismatch")
+	})
+
+	_, err := os.Stat(trustStorePath)
+	require.ErrorIs(t, err, os.ErrNotExist, "the trust store must not be written")
+}
+
+func TestAnchorFingerprintOptionValidation(t *testing.T) {
+	const fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	tests := []struct {
+		name    string
+		opts    Options
+		wantErr string
+	}{
+		{
+			name:    "invalid fingerprint",
+			opts:    Options{AnchorFingerprint: "abc"},
+			wantErr: "invalid property AnchorFingerprint",
+		},
+		{
+			name:    "with NoTrustStore",
+			opts:    Options{AnchorFingerprint: fp, NoTrustStore: true},
+			wantErr: "AnchorFingerprint and NoTrustStore are mutually exclusive",
+		},
+		{
+			name:    "with TrustStorePath",
+			opts:    Options{AnchorFingerprint: fp, TrustStorePath: "trust.json"},
+			wantErr: "AnchorFingerprint and TrustStorePath are mutually exclusive",
+		},
+		{
+			name:    "with ConfirmAnchor",
+			opts:    Options{AnchorFingerprint: fp, ConfirmAnchor: AcceptAnchorOnFirstUse},
+			wantErr: "AnchorFingerprint and ConfirmAnchor are mutually exclusive",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Server = "https://revaulter.example.com"
+			tc.opts.RequestKey = "key"
+			_, err := New(tc.opts)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }

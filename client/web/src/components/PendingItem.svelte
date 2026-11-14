@@ -32,13 +32,15 @@ import type { V2PendingRequestItem, V2RequestDetail, V2ResponseEnvelope, V2Signi
 
 interface Props {
     bulkAction?: { id: number; action: 'confirm' | 'cancel' } | null
+    // When set, the request can be declined but not confirmed
+    confirmBlocked?: boolean
     item: V2PendingRequestItem
     now: number
     primaryKey: Uint8Array
     onRemoved?: (state: string) => void
 }
 
-let { bulkAction = null, item, now, primaryKey, onRemoved }: Props = $props()
+let { bulkAction = null, confirmBlocked = false, item, now, primaryKey, onRemoved }: Props = $props()
 
 let working = $state(false)
 let localStatus = $state<string>('pending')
@@ -91,7 +93,7 @@ async function doCancel() {
 }
 
 async function doConfirm() {
-    if (working || (localStatus !== 'pending' && localStatus !== '_failed')) {
+    if (confirmBlocked || working || (localStatus !== 'pending' && localStatus !== '_failed')) {
         return
     }
     error = null
@@ -476,7 +478,7 @@ $effect(() => {
                 <Button
                     variant="primary"
                     size="sm"
-                    disabled={working || (localStatus !== 'pending' && localStatus !== '_failed')}
+                    disabled={confirmBlocked || working || (localStatus !== 'pending' && localStatus !== '_failed')}
                     onclick={doConfirm}
                 >
                     {#if working && localStatus === '_processing'}

@@ -1947,3 +1947,57 @@ func TestVerifySignupPubkeyBundle(t *testing.T) {
 		require.ErrorContains(t, vErr, "unsupported pubkeyBundleVersion")
 	})
 }
+
+// The web client checks the bundle the CLI receives against the keys it derives from the passkey, so /v2/auth/pubkey-bundle must return exactly what /v2/request/pubkey returns
+func TestServerV2AuthPubkeyBundle(t *testing.T) {
+	setTestConfig(t, "v2-auth-pubkey-bundle.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	sessionCookie, user := seedV2SessionCookie(t, srv, "user-pubkey-bundle", "Pubkey Bundle")
+	anchor := seedV2AnchorForUser(t, srv, user.ID)
+
+	doGet := func(t *testing.T, path string, prepare func(req *http.Request)) (int, []byte) {
+		t.Helper()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), nil)
+		require.NoError(t, err)
+		prepare(req)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+
+		return res.StatusCode, body
+	}
+
+	status, sessionBody := doGet(t, "/v2/auth/pubkey-bundle", func(req *http.Request) {
+		req.AddCookie(sessionCookie)
+	})
+	require.Equal(t, http.StatusOK, status)
+
+	var resp v2RequestPubkeyResponse
+	err := json.Unmarshal(sessionBody, &resp)
+	require.NoError(t, err)
+	require.Equal(t, user.ID, resp.UserID)
+	require.JSONEq(t, user.RequestEncEcdhPubkey, string(resp.EcdhP256))
+	require.Equal(t, user.RequestEncMlkemPubkey, resp.Mlkem768)
+	require.Equal(t, anchor.Es384JWKBody, resp.AnchorEs384PublicKey)
+	require.Equal(t, anchor.Mldsa87PubBase64, resp.AnchorMldsa87PublicKey)
+
+	// The response must match what the CLI receives
+	status, requestBody := doGet(t, "/v2/request/pubkey", func(req *http.Request) {
+		req.Header.Set("Authorization", "Bearer "+user.RequestKey)
+	})
+	require.Equal(t, http.StatusOK, status)
+	require.JSONEq(t, string(requestBody), string(sessionBody))
+
+	// A session is required
+	status, _ = doGet(t, "/v2/auth/pubkey-bundle", func(_ *http.Request) {})
+	require.Equal(t, http.StatusUnauthorized, status)
+}

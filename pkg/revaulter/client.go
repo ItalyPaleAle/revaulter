@@ -43,6 +43,7 @@ type AnchorConfirmFunc func(anchor AnchorInfo) (bool, error)
 // AcceptAnchorOnFirstUse is an [AnchorConfirmFunc] that accepts any anchor presented on first contact
 // It makes pinning fully automatic, at the cost of trusting the network on the very first connection to a server - every subsequent connection is still verified against the pin
 // Applications that can involve a human in the decision should present [AnchorInfo.Fingerprint] to the user instead
+// Applications that know the user's anchor fingerprint should set [Options.AnchorFingerprint] instead, which never trusts the network
 func AcceptAnchorOnFirstUse(_ AnchorInfo) (bool, error) {
 	return true, nil
 }
@@ -85,6 +86,12 @@ type Options struct {
 	// When nil, the client does not emit any log
 	Logger *slog.Logger
 
+	// Expected fingerprint of the user's anchor, as shown in the Revaulter web interface under Settings → User
+	// It can be in the grouped format shown there
+	// When set, the client checks the server's anchor against it on every connection, and doesn't read or write the trust store, so it works without a writable home directory
+	// This is the recommended option for non-interactive applications
+	// It's mutually exclusive with TrustStorePath, NoTrustStore, and ConfirmAnchor
+	AnchorFingerprint string
 	// Path to the anchor trust store, which is shared with revaulter-cli
 	// Defaults to the value of the TRUST_STORE_PATH environment variable, or "revaulter-cli/trust.json" inside the user's config directory
 	TrustStorePath string
@@ -150,6 +157,7 @@ func New(opts Options) (*Client, error) {
 		NoH2C:             opts.NoH2C,
 		UserAgent:         userAgent,
 		Logger:            opts.Logger,
+		AnchorFingerprint: opts.AnchorFingerprint,
 		TrustStorePath:    opts.TrustStorePath,
 		NoTrustStore:      opts.NoTrustStore,
 		ConfirmAnchor:     confirmAnchor,

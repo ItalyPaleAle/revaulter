@@ -102,6 +102,12 @@ const { icon, title, size = '12' }: Props = $props()
             <path d="M3 12a9 9 0 0 0 15.5 6.36L21 16" />
             <path d="M16 16h5v5" />
         </IconContainer>
+    {:else if icon == 'triangle-alert'}
+        <IconContainer {title} {size}>
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+            <path d="M12 9v4" />
+            <path d="M12 17h.01" />
+        </IconContainer>
     {:else if icon == 'shield'}
         <IconContainer {title} {size}>
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />

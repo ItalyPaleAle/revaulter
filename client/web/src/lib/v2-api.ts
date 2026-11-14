@@ -9,6 +9,7 @@ import type {
     V2LoginBeginResponse,
     V2LoginFinishResponse,
     V2PendingRequestItem,
+    V2PubkeyBundle,
     V2PublishedSigningKey,
     V2RegisterBeginResponse,
     V2RequestAuthMethods,
@@ -149,6 +150,12 @@ export async function v2DeleteRequestOIDCIssuer(id: string) {
 /** Returns the current authenticated session, if any */
 export async function v2Session() {
     const res = await Request<V2SessionResponse>('/v2/auth/session')
+    return res.data
+}
+
+/** Returns the public key bundle the server presents to the CLI for the signed-in user */
+export async function v2PubkeyBundle() {
+    const res = await Request<V2PubkeyBundle>('/v2/auth/pubkey-bundle')
     return res.data
 }
 

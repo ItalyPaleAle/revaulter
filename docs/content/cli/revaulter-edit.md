@@ -177,14 +177,15 @@ Two volumes matter:
 - The directory holding the files to work on, so the container can read and write them.
 - A volume for the trust store, at `/data`. Anchor pins are saved there. Without it, every run is a first contact: each command asks to pin the anchor again, and fails when there's no terminal to ask on.
 
-Pin the server's anchor once, into a volume that later runs reuse:
+Pin your anchor once, into a volume that later runs reuse, with the values shown in the web UI under **Settings → User**:
 
 ```bash
-docker run --rm -it \
+docker run --rm \
   -v revaulter-trust:/data \
   ghcr.io/italypaleale/revaulter-cli:2 trust \
   --server https://revaulter.example.com \
-  --request-key "$REQUEST_KEY"
+  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --fingerprint 3f9a...e41c
 ```
 
 Then read and write files. These commands need no terminal, so they work in scripts:

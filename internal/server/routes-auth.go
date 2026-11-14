@@ -805,6 +805,29 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 	})
 }
 
+// RouteV2AuthPubkeyBundle is the handler for GET /v2/auth/pubkey-bundle
+// It returns the same anchor-signed public key bundle that the CLI fetches from /v2/request/pubkey, so the web client can check it against the keys it derives from the user's passkey
+func (s *Server) RouteV2AuthPubkeyBundle(c *gin.Context) {
+	userID := c.GetString(contextKeyUserID)
+	if userID == "" {
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
+	}
+
+	// Load the user, making sure it's in active status
+	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+	if user == nil || user.Status != "active" {
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
+	}
+
+	sendPubkeyBundle(c, user)
+}
+
 // RouteV2AuthLogout is the handler for POST /v2/auth/logout
 // Note that the logout sends cookies to clear existing sessions, but doesn't invalidate issued session tokens
 // This is acceptable since most session tokens have a very short lifetime anyways

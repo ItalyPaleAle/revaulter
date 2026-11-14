@@ -26,11 +26,15 @@ Every operation blocks until the user approves the request in their browser (or 
 # Anchor pinning
 
 Each user owns a hybrid (ES384 + ML-DSA-87) "anchor" key pair that signs the public keys the server advertises.
-Clients pin the anchor on first contact (the same Trust On First Use, or TOFU, model used by SSH for host keys) and refuse to proceed if it ever changes.
-Pins are stored in a trust store shared with revaulter-cli, so a server pinned with "revaulter-cli trust" is already trusted by this package.
+Clients check that the server presents the user's anchor, and refuse to proceed otherwise.
 
+The simplest option is [Options.AnchorFingerprint], set to the fingerprint shown in the Revaulter web interface under Settings → User.
+The client then checks the server's anchor against it on every connection, without using a trust store.
+
+Otherwise, clients pin the anchor on first contact (the same Trust On First Use, or TOFU, model used by SSH for host keys) and refuse to proceed if it ever changes.
+Pins are stored in a trust store shared with revaulter-cli, so an anchor pinned with "revaulter-cli trust" is already trusted by this package.
 Because pinning an anchor is a security decision, [Client] fails closed the first time it contacts a server unless [Options.ConfirmAnchor] is set.
-Applications that can prompt a human should implement that callback, while non-interactive applications should either pin the anchor ahead of time with revaulter-cli, or opt into [AcceptAnchorOnFirstUse].
+Applications that can prompt a human should implement that callback; [AcceptAnchorOnFirstUse] pins whatever the server presents first, so it only protects later connections.
 
 [Revaulter]: https://github.com/italypaleale/revaulter
 */

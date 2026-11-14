@@ -19,7 +19,7 @@ REVAULTER_SERVER="https://revaulter.example.com"
 REVAULTER_REQUEST_KEY="AbCdEf0123456789GhIj"
 ```
 
-Pin the server's anchor keys in a local trust store so the boot script can run non-interactively:
+Pin your anchor in a local trust store so the boot script can run non-interactively. Copy the `revaulter-cli trust` command shown in the web UI under **Settings → User**, and add the trust store path and the request key, which makes the CLI check the server's keys right away:
 
 ```bash
 # Ensure the directory exists
@@ -28,6 +28,8 @@ chmod 0700 /etc/revaulter/cli
 
 revaulter-cli trust \
   --server "$REVAULTER_SERVER" \
+  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --fingerprint 3f9a...e41c \
   --trust-store /etc/revaulter/cli/trust.json \
   --request-key "$REVAULTER_REQUEST_KEY"
 ```

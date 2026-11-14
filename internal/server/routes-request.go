@@ -200,6 +200,11 @@ func (s *Server) RouteV2RequestPubkey(c *gin.Context) {
 		return
 	}
 
+	sendPubkeyBundle(c, user)
+}
+
+// sendPubkeyBundle sends the user's request public keys and the anchor-signed bundle that binds them to the anchor
+func sendPubkeyBundle(c *gin.Context, user *db.User) {
 	if user.RequestEncEcdhPubkey == "" || user.RequestEncMlkemPubkey == "" {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "User has not configured request encryption key"))
 		return

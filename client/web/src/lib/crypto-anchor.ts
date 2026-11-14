@@ -354,6 +354,69 @@ export function canonicalPubkeyBundleMessage(body: string): Uint8Array {
     return new TextEncoder().encode(PUBKEY_BUNDLE_PREFIX + body)
 }
 
+// Legacy v1 shape of the pubkey-bundle payload, mirrored from pkg/protocolv2.PubkeyBundlePayload
+// Accounts created by older releases have a bundle signed over it, always with wrappedKeyEpoch=1
+export type PubkeyBundlePayloadV1 = Omit<PubkeyBundlePayload, 'v'>
+
+/**
+ * Serialize the legacy v1 pubkey-bundle payload as ordered `key=value` lines separated by `\n`, with no trailing newline
+ * The web client never signs it anymore, but verifies it on accounts created by older releases
+ */
+export function pubkeyBundlePayloadV1CanonicalBody(payload: PubkeyBundlePayloadV1): string {
+    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayload canonical body
+    // The epoch is always 1 in v1 bundles, mirroring pkg/protocolv2.PubkeyBundleWrappedKeyEpoch
+    return [
+        `userId=${payload.userId}`,
+        `requestEncEcdhPubkey=${payload.requestEncEcdhPubkey}`,
+        `requestEncMlkemPubkey=${payload.requestEncMlkemPubkey}`,
+        `anchorEs384Crv=${payload.anchorEs384Crv}`,
+        `anchorEs384Kty=${payload.anchorEs384Kty}`,
+        `anchorEs384X=${payload.anchorEs384X}`,
+        `anchorEs384Y=${payload.anchorEs384Y}`,
+        `anchorMldsa87PublicKey=${payload.anchorMldsa87PublicKey}`,
+        'wrappedKeyEpoch=1',
+    ].join('\n')
+}
+
+/**
+ * Verify a hybrid signature with the anchor's public keys
+ * Returns true only if both the ES384 and the ML-DSA-87 signatures are valid
+ */
+export async function verifyHybridSignature(
+    anchorPublicKeys: { es384PublicKeyJwk: EcP384PublicJwk; mldsa87PublicKey: Uint8Array },
+    msg: Uint8Array,
+    sigEs384: string,
+    sigMldsa87: string
+): Promise<boolean> {
+    let esSig: Uint8Array
+    let mlSig: Uint8Array
+    try {
+        esSig = base64UrlToBytes(sigEs384)
+        mlSig = base64UrlToBytes(sigMldsa87)
+    } catch {
+        return false
+    }
+    if (esSig.length !== ES384_SIG_SIZE || mlSig.length !== MLDSA87_SIG_SIZE) {
+        return false
+    }
+
+    // WebCrypto ECDSA signatures are raw r||s, which is the format the anchor uses
+    const { kty, crv, x, y } = anchorPublicKeys.es384PublicKeyJwk
+    const esKey = await crypto.subtle.importKey(
+        'jwk',
+        { kty, crv, x, y },
+        { name: 'ECDSA', namedCurve: 'P-384' },
+        false,
+        ['verify']
+    )
+    const esValid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-384' }, esKey, asBuf(esSig), asBuf(msg))
+    if (!esValid) {
+        return false
+    }
+
+    return ml_dsa87.verify(mlSig, msg, anchorPublicKeys.mldsa87PublicKey)
+}
+
 /**
  * Hybrid-sign a credential-attestation payload. Both legs MUST succeed; verifiers
  * reject the signature unless both ES384 and ML-DSA-87 check out.

@@ -44,7 +44,8 @@ type Config struct {
 	// Exactly one of RequestKey, OIDCToken, and OIDCTokenProvider must be set, and OIDCTokenProvider requires UserID
 	OIDCTokenProvider func(ctx context.Context) string
 	// ID of the user the requests are for
-	// It's required with OIDC tokens, and optional with RequestKey; when set, the server checks that it matches the user the credential belongs to
+	// It's required with OIDC tokens, and optional with RequestKey
+	// When set, the server checks that it matches the user the credential belongs to
 	UserID string
 
 	// Optional pre-configured HTTP client
@@ -62,6 +63,10 @@ type Config struct {
 	// Optional logger
 	Logger *slog.Logger
 
+	// Expected fingerprint of the user's anchor
+	// When set, the server's anchor is checked against it on every connection and the trust store isn't used at all
+	// It's mutually exclusive with TrustStorePath, NoTrustStore, and ConfirmAnchor
+	AnchorFingerprint string
 	// Path to the anchor trust store, defaulting to DefaultTrustStorePath
 	TrustStorePath string
 	// Disable anchor pinning and all signature verification that depends on it
@@ -78,9 +83,10 @@ type Client struct {
 	httpClient    *http.Client
 	log           *slog.Logger
 
-	trustStorePath string
-	noTrustStore   bool
-	confirmAnchor  ConfirmAnchorFunc
+	anchorFingerprint string
+	trustStorePath    string
+	noTrustStore      bool
+	confirmAnchor     ConfirmAnchorFunc
 }
 
 // NewClient creates a new Client
@@ -91,6 +97,11 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	authorization, err := credentialAuthorization(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	anchorFingerprint, err := expectedAnchorFingerprint(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -112,15 +123,41 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	return &Client{
-		server:         server,
-		authorization:  authorization,
-		userID:         cfg.UserID,
-		httpClient:     httpClient,
-		log:            log,
-		trustStorePath: cfg.TrustStorePath,
-		noTrustStore:   cfg.NoTrustStore,
-		confirmAnchor:  cfg.ConfirmAnchor,
+		server:            server,
+		authorization:     authorization,
+		userID:            cfg.UserID,
+		httpClient:        httpClient,
+		log:               log,
+		anchorFingerprint: anchorFingerprint,
+		trustStorePath:    cfg.TrustStorePath,
+		noTrustStore:      cfg.NoTrustStore,
+		confirmAnchor:     cfg.ConfirmAnchor,
 	}, nil
+}
+
+// expectedAnchorFingerprint validates the AnchorFingerprint property and returns it in its canonical form
+// It returns an empty string when the property isn't set
+func expectedAnchorFingerprint(cfg Config) (string, error) {
+	if cfg.AnchorFingerprint == "" {
+		return "", nil
+	}
+
+	// The fingerprint replaces the trust store, so the options that configure it don't apply
+	switch {
+	case cfg.NoTrustStore:
+		return "", errors.New("properties AnchorFingerprint and NoTrustStore are mutually exclusive")
+	case cfg.TrustStorePath != "":
+		return "", errors.New("properties AnchorFingerprint and TrustStorePath are mutually exclusive")
+	case cfg.ConfirmAnchor != nil:
+		return "", errors.New("properties AnchorFingerprint and ConfirmAnchor are mutually exclusive")
+	}
+
+	fp, err := NormalizeAnchorFingerprint(cfg.AnchorFingerprint)
+	if err != nil {
+		return "", fmt.Errorf("invalid property AnchorFingerprint: %w", err)
+	}
+
+	return fp, nil
 }
 
 // Server returns the address of the server the client is configured to use

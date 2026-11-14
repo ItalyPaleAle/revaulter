@@ -9,6 +9,7 @@ import {
     listSshAgentKeys,
     missingCommands,
     runCLITrust,
+    runCLITrustCommand,
     startLocalSshServer,
     startSshAgent,
     startSshCommand,
@@ -45,12 +46,19 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
         // Publish from the stored-keys row: its accessible name is unambiguous
         await page.getByRole('button', { name: 'Publish key' }).click()
         await expect(page.getByText(`Signing key "${keyLabel}" published.`)).toBeVisible()
+
+        // Copy the command that pins the anchor fingerprint from the User tab
+        // It's shown only once the browser has checked the keys the server stores against the passkey
+        await page.locator('nav button', { hasText: 'User' }).click()
+        const trustCommand = await page.getByTestId('cli-trust-command').textContent()
+        expect(trustCommand).toContain(`--user-id ${auth.session.userId}`)
         await page.getByRole('button', { name: 'Close settings' }).click()
         await waitForListStream(page)
 
-        // Trust the anchor key locally
-        await runCLITrust({
-            requestKey: auth.session.requestKey,
+        // Trust the anchor key locally with the copied command
+        // It pins the fingerprint without connecting, and the agent checks the server's anchor against it when it starts
+        await runCLITrustCommand({
+            command: trustCommand,
             trustStorePath,
         })
 

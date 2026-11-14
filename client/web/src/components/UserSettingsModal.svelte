@@ -9,6 +9,7 @@ import RequestAuthTab from '$components/RequestAuthTab.svelte'
 import SigningKeysTab from '$components/SigningKeysTab.svelte'
 import TextField from '$components/TextField.svelte'
 
+import { type StoredKeysCheck, trustCommand } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
     V2CredentialItem,
@@ -27,6 +28,8 @@ interface Props {
     requestOidcEnabled: boolean
     requestOidcIssuers: V2RequestOIDCIssuer[]
     anchorFingerprint: string
+    storedKeysCheck: StoredKeysCheck
+    onRetryStoredKeysCheck: () => Promise<void>
     allowedIpsText: string
     hasPassword: boolean
     credentials: V2CredentialItem[]
@@ -68,6 +71,8 @@ let {
     requestOidcEnabled,
     requestOidcIssuers,
     anchorFingerprint,
+    storedKeysCheck,
+    onRetryStoredKeysCheck,
     allowedIpsText,
     hasPassword,
     credentials,
@@ -110,6 +115,23 @@ let renamingCredentialId = $state<string | null>(null)
 let renameValue = $state('')
 let addPasskeyName = $state('')
 let showAddPasskey = $state(false)
+
+// The command is built from values the browser can vouch for: the address it loaded the app from, the user ID that unlocked the keys, and the fingerprint of the unwrapped anchor
+let cliTrustCommand = $derived(anchorFingerprint ? trustCommand(window.location.origin, userId, anchorFingerprint) : '')
+let trustCommandCopied = $state(false)
+let trustCommandCopiedTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyTrustCommand() {
+    await navigator.clipboard.writeText(cliTrustCommand)
+    trustCommandCopied = true
+    if (trustCommandCopiedTimer) {
+        clearTimeout(trustCommandCopiedTimer)
+    }
+    trustCommandCopiedTimer = setTimeout(() => {
+        trustCommandCopied = false
+        trustCommandCopiedTimer = null
+    }, 2000)
+}
 
 let dialogElement: HTMLElement | undefined = $state()
 let closeButton: HTMLButtonElement | undefined = $state()
@@ -371,19 +393,56 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
                         <div class="mono text-sm text-neutral-600 dark:text-neutral-400">{userId}</div>
                     </div>
 
-                    {#if anchorFingerprint}
-                        <!-- Anchor fingerprint -->
-                        <div class="space-y-2">
-                            <div class="flex items-center gap-1.5 text-sm font-medium text-neutral-900 dark:text-neutral-50">
-                                <Icon icon="fingerprint" title="Anchor fingerprint" size="4" />
-                                Anchor fingerprint
-                            </div>
-                            <pre class="mono rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-100 whitespace-pre inline-block">{formatFingerprint(anchorFingerprint)}</pre>
-                            <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                                Verify this matches the fingerprint shown by the CLI on first contact
-                            </p>
+                    <!-- Anchor fingerprint -->
+                    <div class="space-y-2">
+                        <div class="flex items-center gap-1.5 text-sm font-medium text-neutral-900 dark:text-neutral-50">
+                            <Icon icon="fingerprint" title="Anchor fingerprint" size="4" />
+                            Anchor fingerprint
                         </div>
-                    {/if}
+                        {#if anchorFingerprint}
+                            <pre class="mono rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-100 whitespace-pre inline-block">{formatFingerprint(anchorFingerprint)}</pre>
+                        {/if}
+                        {#if storedKeysCheck.status === 'ok' && cliTrustCommand}
+                            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint, instead of trusting whatever it presents on first contact.
+                            </p>
+                            <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 md:max-w-1/2 dark:border-neutral-800 dark:bg-neutral-950/40">
+                                <code class="mono min-w-0 flex-1 wrap-break-word px-3 py-2 text-xs leading-5 text-neutral-900 dark:text-neutral-100" data-testid="cli-trust-command">{cliTrustCommand}</code>
+                                <Button
+                                    variant="unstyled"
+                                    size="none"
+                                    class="shrink-0 self-stretch rounded-none rounded-r-lg border-l border-neutral-200 px-2.5 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
+                                    ariaLabel="Copy command to clipboard"
+                                    onclick={() => void copyTrustCommand()}
+                                >
+                                    {#if trustCommandCopied}
+                                        <Icon icon="check" title="Copied" size="4" />
+                                    {:else}
+                                        <Icon icon="copy" title="Copy to clipboard" size="4" />
+                                    {/if}
+                                </Button>
+                            </div>
+                            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                                If the CLI asks you to confirm a fingerprint, check that it matches this one.
+                            </p>
+                        {:else if storedKeysCheck.status === 'mismatch'}
+                            <p class="text-xs text-rose-700 dark:text-rose-300">
+                                The keys the server stores for your account don't match the keys from your passkey, so the command to trust your account in the CLI isn't shown.
+                            </p>
+                        {:else if storedKeysCheck.status === 'error'}
+                            <div class="flex flex-wrap items-center gap-2">
+                                <p class="text-xs text-amber-800 dark:text-amber-300">
+                                    The keys the server stores for your account couldn't be checked: {storedKeysCheck.message}
+                                </p>
+                                <Button variant="secondary" size="sm" onclick={() => void onRetryStoredKeysCheck()}>
+                                    <Icon icon="refresh-cw" title="" size="3.5" />
+                                    Retry
+                                </Button>
+                            </div>
+                        {:else}
+                            <p class="text-xs text-neutral-500 dark:text-neutral-400">Checking the keys the server stores for your account…</p>
+                        {/if}
+                    </div>
                 </div>
             {:else if activeTab === 'request-auth'}
                 <RequestAuthTab

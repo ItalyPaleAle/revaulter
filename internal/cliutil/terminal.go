@@ -32,6 +32,7 @@ func IsInteractiveTerminal() bool {
 func AnchorPrompt(server string, fingerprint string) (bool, error) {
 	fmt.Fprintf(os.Stderr, "First contact with %s.\n", server)
 	fmt.Fprintf(os.Stderr, "Anchor fingerprint:\n%s\n", clientcore.FormatFingerprint(fingerprint, 2))
+	fmt.Fprintf(os.Stderr, "Check that it matches the fingerprint shown in the web UI under Settings → User.\n")
 	fmt.Fprint(os.Stderr, "Pin this anchor? [y/N]: ")
 
 	line, err := stdinReader.ReadString('\n')

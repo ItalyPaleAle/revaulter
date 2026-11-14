@@ -113,6 +113,19 @@ export async function runCLITrust({ requestKey, trustStorePath, server = default
     return trustRun.done
 }
 
+// Runs the trust command the web UI shows under Settings → User, as a user would paste it
+export async function runCLITrustCommand({ command, trustStorePath }) {
+    const [binary, subcommand, ...args] = command.trim().split(/\s+/)
+    if (binary !== 'revaulter-cli' || subcommand !== 'trust') {
+        throw new Error(`Unexpected trust command: ${command}`)
+    }
+
+    const trustRun = spawnCaptured('go', ['run', './cmd/cli', 'trust', ...args, '--trust-store', trustStorePath], {
+        env: goEnv(),
+    })
+    return trustRun.done
+}
+
 export async function startSshAgent({ keyLabel, requestKey, socketPath, trustStorePath, server = defaultServerURL }) {
     const agentRun = spawnCaptured(
         'go',

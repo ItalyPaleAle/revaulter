@@ -201,7 +201,7 @@ Get the user's public encryption keys, along with the hybrid anchor public keys 
 
 `wrappedKeyEpoch` is kept for older CLIs that verify version-1 bundles: it's the epoch included in version-1 signatures, which is always `1`. It doesn't track the user's current wrapped key epoch, which increases on password changes.
 
-Returns `412 Precondition Failed` if the user has not completed signup (no encryption keys configured).
+Returns `409 Conflict` if the user has not completed signup (no encryption keys configured).
 
 ---
 
@@ -576,6 +576,16 @@ Get the current session information. Requires an authenticated session.
   "ttl": 280
 }
 ```
+
+`anchorFingerprint` is computed by the server from the anchor public keys it stores. Clients shouldn't show it to users as the fingerprint to compare: the web UI computes its own from the anchor it unwraps with the passkey.
+
+#### `GET /v2/auth/pubkey-bundle`
+
+Get the public key bundle that [`GET /v2/request/pubkey`](#get-v2requestpubkey) returns to clients, authenticating with the session instead of a request credential. Requires an authenticated session.
+
+The web UI calls it after every unlock to check that the keys the server stores match the keys derived from the passkey.
+
+**Response:** `200 OK`, with the same body as `GET /v2/request/pubkey`.
 
 #### `POST /v2/auth/logout`
 

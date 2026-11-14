@@ -317,10 +317,13 @@ The anchor signs:
 Each signed message starts with a fixed prefix (`revaulter/v2/pubkey-bundle\n`, `revaulter/v2/cred-attest\n`, or `revaulter/v2/signing-key-publication\n`), so a signature made for one purpose can't be used for another.
 
 The server verifies each of these signatures when it receives it.  
-Clients such as `revaulter-cli`, `revaulter-edit`, and the Go library pin the anchor the first time they connect to a server.  
-Before encrypting each request, they check that the public key bundle is signed by the pinned anchor, so a server can't swap in request keys of its own.
+Clients such as `revaulter-cli`, `revaulter-edit`, and the Go library pin the anchor, either from the fingerprint shown in the web UI or the first time they connect to a server.  
+Before encrypting each request, they check that the public key bundle is signed by the pinned anchor, so a server can't swap in request keys of its own.  
+They also record the request public keys, which never change, and refuse to proceed if the pinned anchor later signs different ones.
 
-The anchor fingerprint that users compare when pinning is the hex-encoded SHA-256 of the ES384 public key (as an uncompressed point) followed by the ML-DSA-87 public key.
+The anchor fingerprint is the hex-encoded SHA-256 of the ES384 public key (as an uncompressed point) followed by the ML-DSA-87 public key.  
+The web UI computes the fingerprint it shows from the anchor it unwraps with your passkey, so a server can't make it show the fingerprint of an anchor of its own.  
+After every unlock, the web UI also checks that the public key bundle the server presents to clients matches the keys derived from your passkey, and disables approvals if it doesn't.
 
 ## Signup flow
 

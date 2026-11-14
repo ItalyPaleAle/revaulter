@@ -24,14 +24,15 @@ Each binary also has a [CycloneDX](https://cyclonedx.org) SBOM listing the depen
 
 ### Docker
 
-Mount a volume at `/data` to keep the trust store between runs. Pin the server's anchor once, with `-it` so the CLI can ask for confirmation:
+Mount a volume at `/data` to keep the trust store between runs. Pin your anchor once, with the values shown in the web UI under **Settings → User**:
 
 ```bash
-docker run --rm -it \
+docker run --rm \
   -v revaulter-trust:/data \
   ghcr.io/italypaleale/revaulter-cli:2 trust \
   --server https://revaulter.example.com \
-  --request-key AbCdEf0123456789GhIj
+  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --fingerprint 3f9a...e41c
 ```
 
 Every later command reuses that pin:
@@ -286,45 +287,51 @@ revaulter-cli sign \
 
 ### `trust`
 
-Pin a Revaulter server's anchor public keys in the local trust store using TOFU (Trust On First Use).
+Pin your account's anchor public keys in the local trust store.
 
 ```bash
 revaulter-cli trust [flags]
 ```
 
-The CLI fetches the server's hybrid anchor bundle (ES384 + ML-DSA-87), verifies its signatures, and pins the anchor fingerprint. Subsequent commands (`encrypt`, `decrypt`, `sign`, `ssh-agent`) verify the pinned anchor and refuse to proceed if it changes unexpectedly. If the anchor is already pinned and matches, the command verifies it and exits successfully.
+Commands that talk to the server (`encrypt`, `decrypt`, `sign`, `ssh-agent`) check that the server presents the pinned anchor, and refuse to proceed if it changes unexpectedly. This stops a compromised server from swapping in keys of its own.
 
-Run this once when first connecting to a server. In interactive use, the CLI shows the fingerprint and asks for confirmation. For non-interactive use, pass `--yes` to accept the key without checking the fingerprint.
+Run this once per account and machine. The recommended way is to copy the command shown in the web UI under **Settings → User**, which passes your anchor fingerprint with `--fingerprint`. The CLI pins that fingerprint without connecting to the server, and checks the server against it the next time it connects. Add `--request-key` to check the server right away.
+
+Without `--fingerprint`, the CLI fetches the anchor from the server and pins it on first use (TOFU). In interactive use it shows the fingerprint and asks you to confirm it matches the one in the web UI. `--yes` pins it without asking, which trusts the server on first contact.
+
+If the anchor is already pinned and matches, the command exits successfully. If a different anchor is pinned, `--fingerprint` fails unless you also pass `--replace`.
 
 The default trust store path is `<user-config-dir>/revaulter-cli/trust.json` (e.g. `~/.config/revaulter-cli/trust.json` on Linux). Override it with the `TRUST_STORE_PATH` environment variable or the `--trust-store` flag.
 
 | Flag | Short | Required | Description |
 | --- | --- | --- | --- |
 | `--server` | `-s` | Yes | Address of the Revaulter server |
-| `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key used to authenticate with the server, or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
-| `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--fingerprint` | | No | Anchor fingerprint to pin, as shown in the web UI under **Settings → User**. Requires `--user-id`. Mutually exclusive with `--yes` |
+| `--replace` | | No | Replace a different anchor that's already pinned for the user. Requires `--fingerprint` |
+| `--request-key` | `-k` | Unless `--fingerprint` is set | Per-user request key used to authenticate with the server, or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
+| `--request-key-file` | | Unless `--fingerprint` is set | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
+| `--user-id` | | With `--fingerprint` or OIDC tokens | ID of the user, as shown in the web UI. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--trust-store` | | No | Path to the anchor trust store file (defaults to `<user-config-dir>/revaulter-cli/trust.json`) |
-| `--yes` | `-y` | No | Accept the anchor fingerprint without prompting (for non-interactive use) |
+| `--yes` | `-y` | No | Pin the server's anchor without prompting, trusting the server on first contact |
 | `--insecure` | | No | Skip TLS certificate validation |
 | `--no-h2c` | | No | Do not attempt HTTP/2 Cleartext when not using TLS |
 | `--verbose` | `-V` | No | Show debug-level logs |
 
-**Example (interactive, asks for confirmation):**
+**Example (fingerprint copied from the web UI):**
+
+```bash
+revaulter-cli trust \
+  --server https://revaulter.example.com \
+  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --fingerprint 3f9a...e41c
+```
+
+**Example (TOFU, asks for confirmation):**
 
 ```bash
 revaulter-cli trust \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj
-```
-
-**Example (non-interactive, pins without asking):**
-
-```bash
-revaulter-cli trust \
-  --server https://revaulter.example.com \
-  --request-key AbCdEf0123456789GhIj \
-  --yes
 ```
 
 > The `encrypt`, `decrypt`, `sign`, and `ssh-agent` commands also accept `--trust-store` to point at a non-default trust store, and `--no-trust-store` to skip anchor verification entirely (equivalent to SSH's `StrictHostKeyChecking=no`).
@@ -341,7 +348,7 @@ revaulter-cli ssh-agent [flags]
 
 The agent listens on a Unix socket. SSH clients with `SSH_AUTH_SOCK` pointing at the socket send each signing request through Revaulter, where the key holder approves it in the browser with a passkey. The private key never leaves the browser: the server stores only public keys, and the agent receives only signatures. The signing key for `--key-label` must already be published: create and publish it in the web UI under **Settings → Signing keys**.
 
-> Pin the server anchor with `revaulter-cli trust` before running the agent, especially in non-interactive environments.
+> Pin your anchor with `revaulter-cli trust` before running the agent, especially in non-interactive environments.
 
 For a full setup walkthrough (including installing the public key in `authorized_keys`), see [Authenticate to SSH servers](/examples/authenticate-to-ssh-servers/).
 

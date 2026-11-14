@@ -66,7 +66,7 @@ func (c *Client) TrustStorePath() (string, error) {
 	return ResolveTrustStorePath(c.trustStorePath)
 }
 
-// verifyAndPinResponse checks the anchor bundle in resp against the trust store, pinning it on first contact
+// verifyAndPinResponse checks the anchor bundle in resp against the expected fingerprint, or against the trust store, pinning it on first contact
 // It returns nil when anchor pinning is disabled
 func (c *Client) verifyAndPinResponse(resp *PubkeyResponse) (*PinnedAnchor, error) {
 	if c.noTrustStore {
@@ -74,30 +74,17 @@ func (c *Client) verifyAndPinResponse(resp *PubkeyResponse) (*PinnedAnchor, erro
 		return nil, nil
 	}
 
-	path, err := c.TrustStorePath()
+	var err error
+	if c.anchorFingerprint != "" {
+		err = c.verifyExpectedFingerprint(resp)
+	} else {
+		err = c.verifyWithTrustStore(resp)
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	ts, err := LoadTrustStore(path)
-	if err != nil {
-		return nil, err
-	}
-
-	pinned, err := VerifyAndPinAnchor(c.server, resp, ts, c.confirmAnchor)
-	if err != nil {
-		return nil, fmt.Errorf("anchor trust check failed: %w", err)
-	}
-
-	if pinned {
-		err = SaveTrustStore(path, ts)
-		if err != nil {
-			return nil, fmt.Errorf("save trust store: %w", err)
-		}
-		c.log.Info("Pinned anchor on first contact", slog.String("trust_store", path))
-	}
-
-	// Re-parse from the wire values, which VerifyAndPinAnchor has just confirmed byte-for-byte against the pinned entry
+	// Re-parse from the wire values, which have just been confirmed against the pinned anchor
 	es384Pub, mldsa87PubBytes, err := ParseAnchorPubkeysFromWire(resp.AnchorEs384PublicKey, resp.AnchorMldsa87PublicKey)
 	if err != nil {
 		return nil, fmt.Errorf("invalid anchor public key: %w", err)
@@ -108,6 +95,55 @@ func (c *Client) verifyAndPinResponse(resp *PubkeyResponse) (*PinnedAnchor, erro
 		Es384Pub:        es384Pub,
 		Mldsa87PubBytes: mldsa87PubBytes,
 	}, nil
+}
+
+// verifyExpectedFingerprint checks the anchor bundle in resp against the fingerprint the client is configured with
+// The pin only lives in memory, so nothing is read from or written to disk
+func (c *Client) verifyExpectedFingerprint(resp *PubkeyResponse) error {
+	ts := &TrustStore{
+		Entries: make(map[string]TrustStoreEntry, 1),
+	}
+	_, err := ts.PinFingerprint(c.server, resp.UserID, c.anchorFingerprint, false)
+	if err != nil {
+		return err
+	}
+
+	// Without a confirmer, an anchor that doesn't match the fingerprint is refused
+	_, err = VerifyAndPinAnchor(c.server, resp, ts, nil)
+	if err != nil {
+		return fmt.Errorf("anchor check against the expected fingerprint failed: %w", err)
+	}
+
+	return nil
+}
+
+// verifyWithTrustStore checks the anchor bundle in resp against the trust store, pinning it on first contact
+func (c *Client) verifyWithTrustStore(resp *PubkeyResponse) error {
+	path, err := c.TrustStorePath()
+	if err != nil {
+		return err
+	}
+
+	ts, err := LoadTrustStore(path)
+	if err != nil {
+		return err
+	}
+
+	changed, err := VerifyAndPinAnchor(c.server, resp, ts, c.confirmAnchor)
+	if err != nil {
+		return fmt.Errorf("anchor trust check failed: %w", err)
+	}
+
+	if changed {
+		err = SaveTrustStore(path, ts)
+		if err != nil {
+			return fmt.Errorf("save trust store: %w", err)
+		}
+
+		c.log.Info("Saved the anchor pin to the trust store", slog.String("trust_store", path))
+	}
+
+	return nil
 }
 
 // VerifyAnchorTrust fetches the server's anchor bundle and checks it against the trust store, pinning it on first contact
@@ -172,8 +208,9 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 }
 
 // VerifyAndPinAnchor validates the hybrid anchor bundle in resp, verifies both signatures, then checks or pins the anchor in ts
-// Returns pinned=true when the anchor was newly pinned (the caller must save the trust store in that case)
-func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, confirm ConfirmAnchorFunc) (pinned bool, err error) {
+// It also checks the request public keys against the ones recorded with the pin, recording them if the pin doesn't have them yet
+// Returns changed=true when the trust store was modified (the caller must save it in that case)
+func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, confirm ConfirmAnchorFunc) (changed bool, err error) {
 	if len(resp.AnchorEs384PublicKey) == 0 || resp.AnchorMldsa87PublicKey == "" ||
 		resp.PubkeyBundleSignatureEs384 == "" || resp.PubkeyBundleSignatureMldsa87 == "" {
 		return false, errors.New("server did not return a hybrid anchor bundle; refusing to proceed (use --no-trust-store to override)")
@@ -243,12 +280,23 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 		return false, fmt.Errorf("pubkey bundle signature verification failed: %w", err)
 	}
 
-	return ts.CheckOrPinAnchor(
+	anchorChanged, err := ts.CheckOrPinAnchor(
 		server, resp.UserID,
 		es384Pub, resp.AnchorEs384PublicKey,
 		resp.AnchorMldsa87PublicKey, mldsa87PubBytes,
 		confirm,
 	)
+	if err != nil {
+		return false, err
+	}
+
+	// The bundle signature verified above covers these exact strings
+	keysChanged, err := ts.checkOrRecordRequestKeys(server, resp.UserID, requestKeysHash(string(resp.EcdhP256), resp.Mlkem768))
+	if err != nil {
+		return false, err
+	}
+
+	return anchorChanged || keysChanged, nil
 }
 
 // ParseAnchorPubkeysFromWire decodes the client-facing wire form of the hybrid anchor

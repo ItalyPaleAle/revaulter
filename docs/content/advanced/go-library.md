@@ -61,9 +61,21 @@ defer cancel()
 
 ## Anchor pinning
 
-Each user has a hybrid (ES384 + ML-DSA-87) anchor key pair that signs the public keys the server advertises. Clients pin the anchor on first contact (the same Trust On First Use model as SSH host keys) and refuse to proceed if it ever changes. Pins are saved in the trust store shared with `revaulter-cli`, so a server pinned with `revaulter-cli trust` is already trusted by the library.
+Each user has a hybrid (ES384 + ML-DSA-87) anchor key pair that signs the public keys the server advertises. The client checks that the server presents the user's anchor, and refuses to proceed otherwise, so a compromised server can't swap in keys of its own.
 
-Because pinning an anchor is a security decision, the library never pins one on its own. Applications that can ask the user for input should implement the `ConfirmAnchor` callback:
+The simplest way is to give the client the anchor fingerprint shown in the web UI under **Settings → User**:
+
+```go
+client, err := revaulter.New(revaulter.Options{
+    Server:            "https://revaulter.example.com",
+    RequestKey:        requestKey,
+    AnchorFingerprint: anchorFingerprint,
+})
+```
+
+With `AnchorFingerprint` set, the client checks the server's anchor against it on every connection and doesn't use a trust store, so it also works in containers and other environments without a writable home directory.
+
+Without it, the client pins the anchor in the trust store shared with `revaulter-cli`, so an anchor pinned with `revaulter-cli trust` is already trusted by the library. Because pinning an anchor on first contact is a security decision, the library never does it on its own. Applications that can ask the user for input should implement the `ConfirmAnchor` callback:
 
 ```go
 client, err := revaulter.New(revaulter.Options{
@@ -71,13 +83,13 @@ client, err := revaulter.New(revaulter.Options{
     RequestKey: requestKey,
     ConfirmAnchor: func(anchor revaulter.AnchorInfo) (bool, error) {
         fmt.Printf("First contact with %s\nFingerprint:\n%s\n", anchor.Server, anchor.FormatFingerprint(2))
-        // Ask the user, and return true to pin the anchor
+        // Ask the user to compare it with the fingerprint in the web UI, and return true to pin the anchor
         return promptUser()
     },
 })
 ```
 
-Non-interactive applications should either pin the anchor ahead of time with `revaulter-cli trust`, or opt into `revaulter.AcceptAnchorOnFirstUse`, which pins whatever the server presents on the first connection.
+`revaulter.AcceptAnchorOnFirstUse` pins whatever the server presents on the first connection, so it only protects later connections.
 
 ## Encrypting and decrypting
 

@@ -23,6 +23,7 @@ import {
 import {
     type AnchorKeyPair,
     anchorEs384JwkToString,
+    anchorFingerprint,
     anchorMldsa87PubToString,
     generateAnchorKeyPair,
     PUBKEY_BUNDLE_VERSION,
@@ -36,6 +37,7 @@ import {
 } from '$lib/crypto-anchor'
 import { KEY_LABEL_RULES, normalizeKeyLabel } from '$lib/key-label'
 import { ResponseNotOkError } from '$lib/request'
+import { findStoredKeyMismatches, type StoredKeysCheck } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import {
     v2AddCredentialBegin,
@@ -52,6 +54,7 @@ import {
     v2LoginBegin,
     v2LoginFinish,
     v2Logout,
+    v2PubkeyBundle,
     v2RegenerateRequestKey,
     v2RegisterBegin,
     v2RegisterFinish,
@@ -120,6 +123,13 @@ let loginWrappedAnchorKey = $state<string | null>(null)
 // Public key (SPKI, base64url) of a freshly-registered credential
 // Held briefly until the matching finalize step consumes it
 let pendingCredentialPublicKeyHash = $state<string | null>(null)
+// Anchor fingerprint computed from the anchor unwrapped with the passkey, never taken from the server
+let localAnchorFingerprint = $state('')
+// Result of checking the keys the server stores against the ones derived from the passkey
+// Approvals stay disabled until it's ok
+let storedKeysCheck = $state<StoredKeysCheck>({ status: 'idle' })
+// Incremented when a check starts or the session ends, so a check that finishes late doesn't overwrite newer state
+let storedKeysCheckRun = 0
 
 let items = $state<Record<string, V2PendingRequestItem>>({})
 let listConnected = $state(false)
@@ -217,6 +227,9 @@ function clearLocalAuthState() {
     settingsError = null
     settingsSuccess = null
     signingKeys = []
+    storedKeysCheckRun++
+    localAnchorFingerprint = ''
+    storedKeysCheck = { status: 'idle' }
 }
 
 function enterReadyView() {
@@ -229,6 +242,57 @@ function enterReadyView() {
     startListStream()
     void doLoadCredentials()
     void doLoadSigningKeys()
+    void checkStoredKeys()
+}
+
+// Checks that the keys the server stores, which it presents to the CLI, are the ones derived from the passkey
+// A server or database that swapped them could read the requests that the CLI encrypts
+async function checkStoredKeys() {
+    storedKeysCheckRun++
+    const run = storedKeysCheckRun
+    const userId = session?.userId
+    const serverFingerprint = session?.anchorFingerprint
+    const pk = primaryKey
+    const anchor = sessionAnchor
+
+    localAnchorFingerprint = ''
+    if (!userId || !pk) {
+        storedKeysCheck = { status: 'error', message: 'Your keys are not unlocked' }
+        return
+    }
+    if (!anchor) {
+        // Every passkey stores a wrapped anchor, so a missing one means the server's data was changed
+        storedKeysCheck = { status: 'mismatch', problems: ['anchor key wrapped for this passkey'] }
+        return
+    }
+
+    storedKeysCheck = { status: 'checking' }
+    try {
+        const fingerprint = await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey)
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        localAnchorFingerprint = fingerprint
+
+        const bundle = await v2PubkeyBundle()
+        const problems = await findStoredKeyMismatches({
+            userId,
+            primaryKey: pk,
+            anchor,
+            bundle,
+            serverFingerprint,
+            localFingerprint: fingerprint,
+        })
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        storedKeysCheck = problems.length === 0 ? { status: 'ok' } : { status: 'mismatch', problems }
+    } catch (err) {
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        storedKeysCheck = { status: 'error', message: err instanceof Error ? err.message : String(err) }
+    }
 }
 
 function openSignIn() {
@@ -1213,7 +1277,9 @@ function sortedItems() {
             requestKeyEnabled={session?.requestKeyEnabled ?? true}
             requestOidcEnabled={session?.requestOidcEnabled ?? false}
             requestOidcIssuers={session?.requestOidcIssuers ?? []}
-            anchorFingerprint={session?.anchorFingerprint ?? ''}
+            anchorFingerprint={localAnchorFingerprint}
+            {storedKeysCheck}
+            onRetryStoredKeysCheck={checkStoredKeys}
             sessionLabel={sessionLabel()}
             settingsBusy={settingsBusy}
             settingsError={settingsError}

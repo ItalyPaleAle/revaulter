@@ -164,6 +164,19 @@ export type V2AuthSessionInfo = {
     ttl: number
 }
 
+/** The public key bundle the server presents to the CLI, signed by the user's anchor */
+export type V2PubkeyBundle = {
+    userId: string
+    ecdhP256: EcP256PublicJwk
+    mlkem768: string
+    anchorEs384PublicKey: string
+    anchorMldsa87PublicKey: string
+    // Absent or 1 on accounts created before bundles were versioned
+    pubkeyBundleVersion?: number
+    pubkeyBundleSignatureEs384: string
+    pubkeyBundleSignatureMldsa87: string
+}
+
 export type V2LoginBeginResponse = {
     challengeId: string
     challenge: string

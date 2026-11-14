@@ -11,9 +11,11 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hkdf"
+	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -54,6 +56,10 @@ type Server struct {
 	// Static request-encryption keys of the simulated user
 	ecdhPriv *ecdh.PrivateKey
 	mlkemDK  *mlkem.DecapsulationKey768
+
+	// Hybrid anchor of the simulated user, and the pubkey bundle it signed
+	anchorFingerprint string
+	pubkeyBundle      map[string]any
 
 	// Key material the simulated browser holds
 	contentKey []byte
@@ -115,7 +121,70 @@ func NewServer(t *testing.T) *Server {
 	f.URL = f.srv.URL
 	t.Cleanup(f.srv.Close)
 
+	f.signPubkeyBundle()
+
 	return f
+}
+
+// signPubkeyBundle creates the user's hybrid anchor, and signs the bundle of request public keys with it, like the browser does at signup
+func (f *Server) signPubkeyBundle() {
+	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(f.t, err)
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(f.t, err)
+
+	esJWK, err := protocolv2.ECP384PublicJWKFromECDSA(&esPriv.PublicKey)
+	require.NoError(f.t, err)
+	mlPubBytes := mlPriv.PublicKey().Bytes()
+	mlPubB64 := base64.RawURLEncoding.EncodeToString(mlPubBytes)
+
+	f.anchorFingerprint, err = protocolv2.AnchorFingerprint(&esPriv.PublicKey, mlPubBytes)
+	require.NoError(f.t, err)
+
+	ecdhJWK, err := protocolv2.ECP256PublicJWKFromECDH(f.ecdhPriv.PublicKey())
+	require.NoError(f.t, err)
+	ecdhJSON, err := json.Marshal(ecdhJWK)
+	require.NoError(f.t, err)
+	mlkemB64 := base64.RawURLEncoding.EncodeToString(f.mlkemDK.EncapsulationKey().Bytes())
+
+	msg := protocolv2.CanonicalPubkeyBundleMessageV2(&protocolv2.PubkeyBundlePayloadV2{
+		UserID:                 UserID,
+		RequestEncEcdhPubkey:   string(ecdhJSON),
+		RequestEncMlkemPubkey:  mlkemB64,
+		AnchorEs384Crv:         esJWK.Crv,
+		AnchorEs384Kty:         esJWK.Kty,
+		AnchorEs384X:           esJWK.X,
+		AnchorEs384Y:           esJWK.Y,
+		AnchorMldsa87PublicKey: mlPubB64,
+		V:                      protocolv2.PubkeyBundleVersion2,
+	})
+
+	// The ES384 signature is the raw r||s encoding
+	digest := sha512.Sum384(msg)
+	r, s, err := ecdsa.Sign(rand.Reader, esPriv, digest[:])
+	require.NoError(f.t, err)
+	esSig := make([]byte, protocolv2.ES384SignatureSize)
+	r.FillBytes(esSig[:protocolv2.ES384SignatureSize/2])
+	s.FillBytes(esSig[protocolv2.ES384SignatureSize/2:])
+
+	mlSig, err := mlPriv.Sign(rand.Reader, msg, nil)
+	require.NoError(f.t, err)
+
+	f.pubkeyBundle = map[string]any{
+		"userId":                       UserID,
+		"ecdhP256":                     json.RawMessage(ecdhJSON),
+		"mlkem768":                     mlkemB64,
+		"anchorEs384PublicKey":         esJWK.CanonicalBody(),
+		"anchorMldsa87PublicKey":       mlPubB64,
+		"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion2,
+		"pubkeyBundleSignatureEs384":   base64.RawURLEncoding.EncodeToString(esSig),
+		"pubkeyBundleSignatureMldsa87": base64.RawURLEncoding.EncodeToString(mlSig),
+	}
+}
+
+// AnchorFingerprint returns the fingerprint of the simulated user's anchor, as the web interface shows it
+func (f *Server) AnchorFingerprint() string {
+	return f.anchorFingerprint
 }
 
 // HTTPClient returns an HTTP client that can reach the server
@@ -210,16 +279,7 @@ func (f *Server) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Server) handlePubkey(w http.ResponseWriter) {
-	jwk, err := protocolv2.ECP256PublicJWKFromECDH(f.ecdhPriv.PublicKey())
-	require.NoError(f.t, err)
-	ecdhJSON, err := json.Marshal(jwk)
-	require.NoError(f.t, err)
-
-	writeJSON(w, map[string]any{
-		"userId":   UserID,
-		"ecdhP256": json.RawMessage(ecdhJSON),
-		"mlkem768": base64.RawURLEncoding.EncodeToString(f.mlkemDK.EncapsulationKey().Bytes()),
-	})
+	writeJSON(w, f.pubkeyBundle)
 }
 
 func (f *Server) handleSigningPubkey(w http.ResponseWriter, r *http.Request) {

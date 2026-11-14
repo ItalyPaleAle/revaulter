@@ -20,15 +20,15 @@ Create the signing key before using the SSH agent:
    Publishing is required for SSH agent use. It attaches an anchor-signed publication proof to the key, and the agent refuses to advertise a key that does not carry one.  
    Without that proof the agent has no way to tell your key apart from one the server made up, and a substituted key copied into `authorized_keys` would authorize whoever controls it.
 
-## 2. Trust the server anchor
+## 2. Trust your anchor
 
-Run `revaulter-cli trust` once from a terminal. This pins the server's anchor keys locally, so the CLI and SSH agent can detect unexpected key changes later.
+In the web UI, open **Settings → User**, and copy the `revaulter-cli trust` command shown under **Anchor fingerprint**. Run it once. It pins your anchor fingerprint locally, so the CLI and SSH agent refuse to work with a server that presents keys that aren't yours.
 
 ```sh
-# For non-interactive setups, such as scripts, add the `--yes` flag
 revaulter-cli trust \
   --server https://revaulter.example.com \
-  --request-key "$REVAULTER_REQUEST_KEY"
+  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --fingerprint 3f9a...e41c
 ```
 
 ## 3. Start the SSH agent

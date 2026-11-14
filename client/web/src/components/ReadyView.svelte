@@ -5,6 +5,7 @@ import Logo from '$components/Logo.svelte'
 import PendingItem from '$components/PendingItem.svelte'
 import UserSettingsModal from '$components/UserSettingsModal.svelte'
 
+import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
     V2CredentialItem,
@@ -40,6 +41,7 @@ interface Props {
     onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
     onRemoveItem: (state: string) => void
     onRemovePassword: () => Promise<void>
+    onRetryStoredKeysCheck: () => Promise<void>
     onRenamePasskey: (id: string, name: string) => Promise<void>
     onUnpublishSigningKey: (id: string) => Promise<void>
     onUpdateAllowedIps: () => Promise<void>
@@ -52,6 +54,7 @@ interface Props {
     requestOidcEnabled: boolean
     requestOidcIssuers: V2RequestOIDCIssuer[]
     anchorFingerprint: string
+    storedKeysCheck: StoredKeysCheck
     sessionLabel: string
     settingsBusy: boolean
     settingsError: string | null
@@ -81,6 +84,7 @@ let {
     onDeleteRequestOIDCIssuer,
     onRemoveItem,
     onRemovePassword,
+    onRetryStoredKeysCheck,
     onRenamePasskey,
     onUnpublishSigningKey,
     onUpdateAllowedIps,
@@ -93,6 +97,7 @@ let {
     requestOidcEnabled,
     requestOidcIssuers,
     anchorFingerprint,
+    storedKeysCheck,
     sessionLabel,
     settingsBusy,
     settingsError,
@@ -107,6 +112,9 @@ let settingsButton: HTMLButtonElement | undefined = $state()
 let bulkAction = $state<{ id: number; action: 'confirm' | 'cancel' } | null>(null)
 let now = $state(Date.now())
 let bulkActionId = 0
+
+// Approvals stay disabled until the keys the server stores are confirmed to be the ones derived from the passkey
+let confirmBlocked = $derived(storedKeysCheck.status !== 'ok')
 
 $effect(() => {
     const id = setInterval(() => {
@@ -198,6 +206,28 @@ function rejectAll() {
         </div>
     {/if}
 
+    {#if storedKeysCheck.status === 'mismatch'}
+        <div role="alert" class="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+            <div class="mb-1 flex items-center gap-1.5 font-medium">
+                <Icon icon="triangle-alert" title="" size="4" />
+                Approvals are disabled
+            </div>
+            <p>
+                The keys the server stores for your account don't match the keys from your passkey ({storedKeysCheck.problems.join(', ')}).
+                Someone with access to the server may have changed them to read your requests.
+                Don't trust this server in the CLI until you find out why.
+            </p>
+        </div>
+    {:else if storedKeysCheck.status === 'error'}
+        <div role="alert" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>Approvals are paused because the keys the server stores for your account couldn't be checked: {storedKeysCheck.message}</span>
+            <Button variant="secondary" size="sm" onclick={() => void onRetryStoredKeysCheck()}>
+                <Icon icon="refresh-cw" title="" size="3.5" />
+                Retry
+            </Button>
+        </div>
+    {/if}
+
     <!-- Message list -->
     {#if pendingItems.length === 0}
         <div class="rounded-xl border border-dashed border-neutral-300 bg-white px-6 py-20 text-center dark:border-neutral-700 dark:bg-neutral-900">
@@ -229,7 +259,7 @@ function rejectAll() {
                         {pendingItems.length} pending approvals
                     </div>
                     <div class="flex items-center gap-2">
-                        <Button variant="primary" size="sm" onclick={approveAll}>
+                        <Button variant="primary" size="sm" disabled={confirmBlocked} onclick={approveAll}>
                             <Icon icon="check" title="" size="3.5" />
                             Confirm all
                         </Button>
@@ -245,6 +275,7 @@ function rejectAll() {
                     <div class={idx === 0 ? '' : 'border-t border-neutral-200 dark:border-neutral-800'}>
                         <PendingItem
                             {bulkAction}
+                            {confirmBlocked}
                             {item}
                             {now}
                             {primaryKey}
@@ -265,6 +296,8 @@ function rejectAll() {
             {requestOidcEnabled}
             {requestOidcIssuers}
             {anchorFingerprint}
+            {storedKeysCheck}
+            {onRetryStoredKeysCheck}
             {allowedIpsText}
             {hasPassword}
             {credentials}
