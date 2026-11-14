@@ -449,20 +449,23 @@ func TestServerRequestAuthorizationSchemes(t *testing.T) {
 }
 
 func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
-	setTestConfig(t, "v2-oidc-settings.db")
+	setTestConfig(t, "v2-oidc-settings.db", testWebAuthnConfig())
 	srv := newTestServer(t, nil, nil, nil)
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	cookie, alice := seedV2SessionCookie(t, srv, "user-alice", "Alice")
+	passkeyUser := seedV2PasskeyUser(t, srv, "user-alice", "Alice")
+	cookie, alice := passkeyUser.cookie, passkeyUser.user
 
 	// Add an issuer
+	reauth, _ := passkeyUser.confirm(t, client, reauthActionAddRequestOIDCIssuer)
 	//nolint:bodyclose
 	res, body := doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/add", cookie, map[string]any{
 		"displayName": "Release workflow",
 		"issuer":      "https://token.actions.githubusercontent.com",
 		"audience":    testOIDCAudience,
 		"subject":     "repo:example/app:ref:refs/tags/*",
+		"reauth":      reauth,
 	})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	issuers, _ := body["requestOidcIssuers"].([]any)
@@ -487,8 +490,9 @@ func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
 	}
 
 	// Enable OIDC tokens and disable the request key
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionRequestAuthMethods)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": false, "requestOidcEnabled": true})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": false, "requestOidcEnabled": true, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	require.Equal(t, false, body["requestKeyEnabled"])
 	require.Equal(t, true, body["requestOidcEnabled"])
@@ -507,23 +511,26 @@ func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
 	require.Len(t, info.RequestOIDCIssuers, 1)
 
 	// Disabling OIDC tokens keeps the trusted issuers
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionRequestAuthMethods)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": true, "requestOidcEnabled": false})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": true, "requestOidcEnabled": false, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	user, err = srv.db.AuthStore().GetUserByID(t.Context(), alice.ID)
 	require.NoError(t, err)
 	require.Len(t, user.RequestOIDC, 1)
 
 	// Delete the issuer
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionDeleteRequestOIDCIssuer)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	issuers, _ = body["requestOidcIssuers"].([]any)
 	require.NotNil(t, issuers)
 	require.Empty(t, issuers)
 
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionDeleteRequestOIDCIssuer)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID, "reauth": reauth})
 	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
 
 	// Every change is audited

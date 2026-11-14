@@ -53,9 +53,9 @@ Event types are named `<area>.<verb>`, with both parts in `snake_case`. Revaulte
 | `auth.request_auth_methods_change` | User enables or disables the static request key or OIDC tokens. Metadata: `{requestKeyEnabled, requestOidcEnabled}` |
 | `auth.request_oidc_issuer_add` | User adds a trusted OIDC issuer. Metadata: `{issuerId, issuer, audience, subject, discovery}`, with long values truncated |
 | `auth.request_oidc_issuer_delete` | User removes a trusted OIDC issuer. Metadata: same as `auth.request_oidc_issuer_add` |
-| `auth.allowed_ips_change` | User updates the list of allowed IPs. Metadata: `{old_count, new_count}` |
+| `auth.allowed_ips_change` | User updates the list of allowed IPs. Metadata: `{oldCount, newCount}` |
 | `auth.display_name_change` | User updates their display name |
-| `auth.wrapped_key_update` | The wrapped primary key and anchor key change. Metadata: `{advance_epoch}` (true when the change is a password change) |
+| `auth.wrapped_key_update` | The wrapped primary key and anchor key change. Metadata: `{advanceEpoch}` (true when the change is a password change) |
 | `auth.credential_add_finish` | New passkey registered |
 | `auth.credential_rename` | Passkey renamed |
 | `auth.credential_delete` | Passkey deleted |

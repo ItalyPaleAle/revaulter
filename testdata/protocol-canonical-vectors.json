@@ -67,6 +67,23 @@
             "message": "revaulter/v2/signing-key-publication\nuserId=user-vec-1\nalgorithm=ES256\nkeyLabel=vectors+label\nkeyId=oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1"
         }
     ],
+    "wrappedKeyUpdate": [
+        {
+            "name": "wrapped key update after a password change",
+            "wrappedPrimaryKey": "eyJ2IjoxLCJwYXNzd29yZFJlcXVpcmVkIjpmYWxzZSwibm9uY2UiOiJBQUFBQUFBQUFBQUFBQUFBIiwiY2lwaGVydGV4dCI6IkFBQUEifQ",
+            "wrappedAnchorKey": "Y2lwaGVydGV4dD1BQUFBCm5vbmNlPUFBQUFBQUFBQUFBQUFBQUEKdj0x",
+            "payload": {
+                "userId": "user-vec-1",
+                "credentialId": "cred-vec-1",
+                "wrappedPrimaryKeyHash": "9W4iJOFj08NwhtKD1p_wI-UbfXsy5MjhSonwtMkBX20",
+                "wrappedAnchorKeyHash": "lLGkMFoSwqJYBJdkeUTBtWMfw2_0tPi0aVNiXisjzxo",
+                "challenge": "dmVjdG9ycy1jaGFsbGVuZ2UtMzItYnl0ZXMtLS0tLS0",
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\ncredentialId=cred-vec-1\nwrappedPrimaryKeyHash=9W4iJOFj08NwhtKD1p_wI-UbfXsy5MjhSonwtMkBX20\nwrappedAnchorKeyHash=lLGkMFoSwqJYBJdkeUTBtWMfw2_0tPi0aVNiXisjzxo\nchallenge=dmVjdG9ycy1jaGFsbGVuZ2UtMzItYnl0ZXMtLS0tLS0\nv=1",
+            "message": "revaulter/v2/wrapped-key-update\nuserId=user-vec-1\ncredentialId=cred-vec-1\nwrappedPrimaryKeyHash=9W4iJOFj08NwhtKD1p_wI-UbfXsy5MjhSonwtMkBX20\nwrappedAnchorKeyHash=lLGkMFoSwqJYBJdkeUTBtWMfw2_0tPi0aVNiXisjzxo\nchallenge=dmVjdG9ycy1jaGFsbGVuZ2UtMzItYnl0ZXMtLS0tLS0\nv=1"
+        }
+    ],
     "transportAad": [
         {
             "name": "sign operation",

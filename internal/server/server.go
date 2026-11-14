@@ -331,6 +331,7 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2AuthGroup.GET("/session", sessionReadyMw, s.RouteV2AuthSession)
 	v2AuthGroup.GET("/pubkey-bundle", sessionReadyMw, s.RouteV2AuthPubkeyBundle)
 	v2AuthGroup.POST("/finalize-signup", sessionMw, s.RouteV2AuthFinalizeSignup)
+	v2AuthGroup.POST("/reauth/begin", sessionReadyMw, s.RouteV2AuthReauthBegin)
 	v2AuthGroup.POST("/allowed-ips", sessionReadyMw, s.RouteV2AuthAllowedIPs)
 	v2AuthGroup.POST("/regenerate-request-key", sessionReadyMw, s.RouteV2AuthRequestKeyRegenerate)
 	v2AuthGroup.POST("/request-auth-methods", sessionReadyMw, s.RouteV2AuthRequestAuthMethods)

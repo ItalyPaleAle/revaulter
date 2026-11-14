@@ -135,6 +135,7 @@ var (
 	ErrInvalidCIDR            = errors.New("invalid CIDR")
 	ErrWrappedKeyEpochChanged = errors.New("wrapped key epoch changed")
 	ErrWrappedKeyTooLarge     = errors.New("wrapped key is too large")
+	ErrWrappedKeyEmpty        = errors.New("wrapped key is empty")
 )
 
 func NewAuthStore(db adapter.Querier, kind BackendKind) (*AuthStore, error) {
@@ -543,6 +544,13 @@ func (s *AuthStore) UpdateDisplayName(ctx context.Context, userID string, displa
 // UpdateCredentialWrappedKey updates the wrapped primary key and wrapped anchor key associated with a single credential
 // The credential must belong to the given user
 func (s *AuthStore) UpdateCredentialWrappedKey(ctx context.Context, credentialID string, userID string, wrappedPrimaryKey string, wrappedAnchorKey string) error {
+	// An empty wrapper would leave the passkey unable to unlock the user's keys
+	if wrappedPrimaryKey == "" {
+		return fmt.Errorf("wrappedPrimaryKey: %w", ErrWrappedKeyEmpty)
+	}
+	if wrappedAnchorKey == "" {
+		return fmt.Errorf("wrappedAnchorKey: %w", ErrWrappedKeyEmpty)
+	}
 	if len(wrappedPrimaryKey) > 512 {
 		return fmt.Errorf("wrappedPrimaryKey: %w", ErrWrappedKeyTooLarge)
 	}

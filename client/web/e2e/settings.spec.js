@@ -79,6 +79,42 @@ test('settings panel opens and request key can be regenerated', async ({ page })
     }
 })
 
+test('a dialog asks for the passkey on top of the settings while a change is confirmed', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettingsTab(page, 'Request auth')
+
+        // Hold the start of the confirmation, so the dialog stays open until the test releases it
+        let releaseConfirmation = () => {}
+        const confirmationReleased = new Promise((resolve) => {
+            releaseConfirmation = resolve
+        })
+        await page.route('**/v2/auth/reauth/begin', async (route) => {
+            await confirmationReleased
+            await route.continue()
+        })
+
+        await page.getByRole('button', { name: 'Regenerate Regenerate' }).click()
+        await page.getByRole('button', { name: 'Yes, regenerate' }).click()
+
+        const confirmDialog = page.getByRole('dialog', { name: 'Use your passkey to confirm this change.' })
+        await expect(confirmDialog).toBeVisible()
+        await expect(confirmDialog).toBeFocused()
+
+        // Escape doesn't reach the settings modal underneath
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+
+        releaseConfirmation()
+        await expect(page.getByText('Request key regenerated.')).toBeVisible()
+        await expect(confirmDialog).toBeHidden()
+    } finally {
+        await page.unroute('**/v2/auth/reauth/begin')
+        await auth.passkey.dispose()
+    }
+})
+
 test('request auth tab enables OIDC tokens and the request key independently', async ({ page, request }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 

@@ -240,6 +240,29 @@ export type V2AuditEventsResponse = {
     nextCursor: string
 }
 
+/** Sensitive actions that must be confirmed with a fresh passkey assertion */
+export type V2ReauthAction =
+    | 'update-wrapped-key'
+    | 'delete-credential'
+    | 'allowed-ips'
+    | 'regenerate-request-key'
+    | 'request-auth-methods'
+    | 'add-request-oidc-issuer'
+    | 'delete-request-oidc-issuer'
+
+export type V2ReauthBeginResponse = {
+    challengeId: string
+    challenge: string
+    expiresAt: number
+    options: unknown
+}
+
+/** Passkey assertion that confirms a sensitive action, sent with the request that performs it */
+export type V2ReauthAssertion = {
+    challengeId: string
+    credential: unknown
+}
+
 export type V2AddCredentialBeginResponse = {
     challengeId: string
     challenge: string

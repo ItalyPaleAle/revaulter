@@ -6,6 +6,7 @@ import {
     anchorFingerprint,
     anchorMldsa87PubToString,
     attestationPayloadCanonicalBody,
+    canonicalWrappedKeyUpdateMessage,
     generateAnchorKeyPair,
     PUBKEY_BUNDLE_VERSION,
     type PubkeyBundlePayload,
@@ -19,8 +20,13 @@ import {
     signingKeyPublicationPayloadCanonicalBody,
     signPubkeyBundleHybrid,
     signSigningKeyPublicationHybrid,
+    signWrappedKeyUpdateHybrid,
     unwrapAnchorKey,
+    verifyHybridSignature,
+    WRAPPED_KEY_UPDATE_VERSION,
     wrapAnchorKey,
+    wrappedKeyHash,
+    wrappedKeyUpdatePayloadCanonicalBody,
 } from '$lib/crypto-anchor'
 import { bytesToBase64Url } from '$lib/utils'
 
@@ -204,6 +210,43 @@ describe('hybrid attestation signatures', () => {
             'v=1',
         ].join('\n')
         expect(signingKeyPublicationPayloadCanonicalBody(payload)).toBe(expected)
+    })
+})
+
+describe('wrapped key update signatures', () => {
+    it('signs the payload the server rebuilds from the wrappers and the challenge', async () => {
+        const kp = await generateAnchorKeyPair()
+        const params = {
+            userId: 'u-1',
+            credentialId: 'cred-1',
+            wrappedPrimaryKey: 'wrapped-primary-key',
+            wrappedAnchorKey: 'wrapped-anchor-key',
+            challenge: 'Y2hhbGxlbmdl',
+        }
+        const sig = await signWrappedKeyUpdateHybrid(kp, params)
+
+        const payload = {
+            userId: params.userId,
+            credentialId: params.credentialId,
+            wrappedPrimaryKeyHash: await wrappedKeyHash(params.wrappedPrimaryKey),
+            wrappedAnchorKeyHash: await wrappedKeyHash(params.wrappedAnchorKey),
+            challenge: params.challenge,
+            v: WRAPPED_KEY_UPDATE_VERSION,
+        }
+        const publicKeys = { es384PublicKeyJwk: kp.es384.publicKeyJwk, mldsa87PublicKey: kp.mldsa87.publicKey }
+        const msg = canonicalWrappedKeyUpdateMessage(wrappedKeyUpdatePayloadCanonicalBody(payload))
+        expect(await verifyHybridSignature(publicKeys, msg, sig.sigEs384, sig.sigMldsa87)).toBe(true)
+
+        // A different challenge is a different message
+        const otherMsg = canonicalWrappedKeyUpdateMessage(
+            wrappedKeyUpdatePayloadCanonicalBody({ ...payload, challenge: 'b3RoZXI' })
+        )
+        expect(await verifyHybridSignature(publicKeys, otherMsg, sig.sigEs384, sig.sigMldsa87)).toBe(false)
+    })
+
+    it('hashes wrapped keys as unpadded base64url SHA-256', async () => {
+        // Must match pkg/protocolv2/wrapped-key-update_test.go::TestWrappedKeyHash
+        expect(await wrappedKeyHash('abc')).toBe('ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0')
     })
 })
 

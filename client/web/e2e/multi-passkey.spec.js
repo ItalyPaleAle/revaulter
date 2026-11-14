@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import {
     addPasskeyThroughSettings,
     createPasskeyManager,
+    openSettingsTab,
     readSession,
     registerWithManager,
     resetBrowserState,
@@ -203,6 +204,47 @@ test('changing the password on one passkey leaves the other on the old password 
         expect(firstSession.userId).toBe(secondSession.userId)
         const decrypted = await runDecryptThroughUI(page, firstSession.requestKey, encrypted, 'pk1-new-password')
         expect(decrypted.decodedValue).toBe('hello world')
+    } finally {
+        await manager.dispose()
+    }
+})
+
+test('changing the password and deleting a passkey are confirmed with a passkey', async ({ page }) => {
+    const manager = await createPasskeyManager(page)
+
+    try {
+        await registerWithManager(page, manager, 'Multi Passkey Confirmations')
+        await skipPasswordSetup(page)
+
+        // Record the actions the passkey confirmations are started for
+        const confirmedActions = []
+        page.on('request', (request) => {
+            if (request.url().includes('/v2/auth/reauth/begin')) {
+                confirmedActions.push(request.postDataJSON().action)
+            }
+        })
+
+        // Setting a password is confirmed with the passkey the user signed in with
+        await setPasswordThroughSettings(page, 'hunter2')
+
+        // The password change advanced the wrapped key epoch, which the new passkey's attestation must sign
+        const secondId = await manager.addAuthenticator({ active: false })
+        await manager.setActive(secondId)
+        await addPasskeyThroughSettings(page, manager, 'Second Passkey')
+
+        // Delete the new passkey, confirming with it
+        await openSettingsTab(page, 'Passkeys')
+        // The innermost element holding both the name and the button is the passkey's row
+        const secondRow = page
+            .locator('div', { has: page.getByText('Second Passkey', { exact: true }) })
+            .filter({ has: page.getByRole('button', { name: 'Delete passkey' }) })
+            .last()
+        await secondRow.getByRole('button', { name: 'Delete passkey' }).click()
+        await expect(page.getByText('Passkey deleted.')).toBeVisible()
+        await expect(page.getByText('Second Passkey')).toBeHidden()
+        await expect(page.getByRole('button', { name: 'Delete passkey' })).toHaveCount(1)
+
+        expect(confirmedActions).toEqual(['update-wrapped-key', 'delete-credential'])
     } finally {
         await manager.dispose()
     }

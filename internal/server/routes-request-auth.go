@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,9 +18,10 @@ import (
 )
 
 type v2AuthRequestAuthMethodsRequest struct {
-	// Null values are unchanged
-	RequestKeyEnabled  *bool `json:"requestKeyEnabled"`
-	RequestOIDCEnabled *bool `json:"requestOidcEnabled"`
+	// Both are required
+	RequestKeyEnabled  *bool              `json:"requestKeyEnabled"`
+	RequestOIDCEnabled *bool              `json:"requestOidcEnabled"`
+	Reauth             *v2ReauthAssertion `json:"reauth"`
 }
 
 type v2AuthRequestAuthMethodsResponse struct {
@@ -31,15 +31,17 @@ type v2AuthRequestAuthMethodsResponse struct {
 }
 
 type v2AuthAddRequestOIDCIssuerRequest struct {
-	DisplayName string `json:"displayName"`
-	Issuer      string `json:"issuer"`
-	Audience    string `json:"audience"`
-	Subject     string `json:"subject"`
-	JWKSURL     string `json:"jwksUrl"`
+	DisplayName string             `json:"displayName"`
+	Issuer      string             `json:"issuer"`
+	Audience    string             `json:"audience"`
+	Subject     string             `json:"subject"`
+	JWKSURL     string             `json:"jwksUrl"`
+	Reauth      *v2ReauthAssertion `json:"reauth"`
 }
 
 type v2AuthDeleteRequestOIDCIssuerRequest struct {
-	ID string `json:"id"`
+	ID     string             `json:"id"`
+	Reauth *v2ReauthAssertion `json:"reauth"`
 }
 
 type v2AuthRequestOIDCIssuersResponse struct {
@@ -74,9 +76,21 @@ func (s *Server) RouteV2AuthRequestAuthMethods(c *gin.Context) {
 		OIDC:       *req.RequestOIDCEnabled,
 	}
 
+	// Require a re-auth
+	reauth, err := s.verifyReauth(c, userID, reauthActionRequestAuthMethods, req.Reauth)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
 	// Update the methods and write the audit row atomically
 	_, err = db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
-		rErr := tx.AuthStore().UpdateRequestAuthMethods(ctx, userID, methods)
+		rErr := reauth.record(ctx, tx)
+		if rErr != nil {
+			return struct{}{}, rErr
+		}
+
+		rErr = tx.AuthStore().UpdateRequestAuthMethods(ctx, userID, methods)
 		if rErr != nil {
 			return struct{}{}, rErr
 		}
@@ -87,7 +101,7 @@ func (s *Server) RouteV2AuthRequestAuthMethods(c *gin.Context) {
 			AuthMethod:   db.AuditAuthMethodSession,
 			ActorUserID:  userID,
 			TargetUserID: userID,
-			Metadata: jsonMetadata(map[string]any{
+			Metadata: reauth.auditMetadata(map[string]any{
 				"requestKeyEnabled":  methods.RequestKey,
 				"requestOidcEnabled": methods.OIDC,
 			}),
@@ -153,12 +167,24 @@ func (s *Server) RouteV2AuthAddRequestOIDCIssuer(c *gin.Context) {
 		return
 	}
 
+	// Require a re-auth
+	reauth, err := s.verifyReauth(c, userID, reauthActionAddRequestOIDCIssuer, req.Reauth)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
 	// Store the issuer and write the audit row atomically
 	type addResult struct {
 		added *db.RequestOIDCIssuer
 		list  []db.RequestOIDCIssuer
 	}
 	res, err := db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (addResult, error) {
+		rErr := reauth.record(ctx, tx)
+		if rErr != nil {
+			return addResult{}, rErr
+		}
+
 		added, list, rErr := tx.AuthStore().AddRequestOIDCIssuer(ctx, userID, db.AddRequestOIDCIssuerInput{
 			DisplayName: displayName,
 			Issuer:      cfg.Issuer,
@@ -176,7 +202,7 @@ func (s *Server) RouteV2AuthAddRequestOIDCIssuer(c *gin.Context) {
 			AuthMethod:   db.AuditAuthMethodSession,
 			ActorUserID:  userID,
 			TargetUserID: userID,
-			Metadata:     requestOIDCIssuerAuditMetadata(added),
+			Metadata:     reauth.auditMetadata(requestOIDCIssuerAuditFields(added)),
 		})
 		if rErr != nil {
 			return addResult{}, rErr
@@ -226,8 +252,20 @@ func (s *Server) RouteV2AuthDeleteRequestOIDCIssuer(c *gin.Context) {
 		return
 	}
 
+	// Require a re-auth
+	reauth, err := s.verifyReauth(c, userID, reauthActionDeleteRequestOIDCIssuer, req.Reauth)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
 	// Delete and write the audit row atomically
 	list, err := db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) ([]db.RequestOIDCIssuer, error) {
+		rErr := reauth.record(ctx, tx)
+		if rErr != nil {
+			return nil, rErr
+		}
+
 		deleted, updated, rErr := tx.AuthStore().DeleteRequestOIDCIssuer(ctx, userID, req.ID)
 		if rErr != nil {
 			return nil, rErr
@@ -239,7 +277,7 @@ func (s *Server) RouteV2AuthDeleteRequestOIDCIssuer(c *gin.Context) {
 			AuthMethod:   db.AuditAuthMethodSession,
 			ActorUserID:  userID,
 			TargetUserID: userID,
-			Metadata:     requestOIDCIssuerAuditMetadata(deleted),
+			Metadata:     reauth.auditMetadata(requestOIDCIssuerAuditFields(deleted)),
 		})
 		if rErr != nil {
 			return nil, rErr
@@ -267,16 +305,16 @@ func (s *Server) RouteV2AuthDeleteRequestOIDCIssuer(c *gin.Context) {
 	})
 }
 
-// requestOIDCIssuerAuditMetadata builds the metadata payload for the trusted issuer audit events
-func requestOIDCIssuerAuditMetadata(rec *db.RequestOIDCIssuer) json.RawMessage {
-	return jsonMetadata(map[string]any{
+// requestOIDCIssuerAuditFields builds the metadata for the trusted issuer audit events
+func requestOIDCIssuerAuditFields(rec *db.RequestOIDCIssuer) map[string]any {
+	return map[string]any{
 		"issuerId": rec.ID,
 		"issuer":   truncateAuditValue(rec.Issuer),
 		"audience": truncateAuditValue(rec.Audience),
 		"subject":  truncateAuditValue(rec.Subject),
 		// The JWKS URL can be long, so only record whether it's set
 		"discovery": rec.JWKSURL == "",
-	})
+	}
 }
 
 func validateRequestOIDCIssuerDisplayName(name string) error {

@@ -72,6 +72,22 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 		}
 	})
 
+	t.Run("wrappedKeyUpdate", func(t *testing.T) {
+		require.NotEmpty(t, v.WrappedKeyUpdate)
+		for _, tc := range v.WrappedKeyUpdate {
+			t.Run(tc.Name, func(t *testing.T) {
+				require.Equal(t, tc.Payload.WrappedPrimaryKeyHash, protocolv2.WrappedKeyHash(tc.WrappedPrimaryKey))
+				require.Equal(t, tc.Payload.WrappedAnchorKeyHash, protocolv2.WrappedKeyHash(tc.WrappedAnchorKey))
+				require.Equal(t, tc.CanonicalBody, tc.Payload.CanonicalBody())
+				require.Equal(t, tc.Message, string(protocolv2.CanonicalWrappedKeyUpdateMessage(&tc.Payload)))
+
+				parsed, err := protocolv2.ParseWrappedKeyUpdatePayload(tc.CanonicalBody)
+				require.NoError(t, err)
+				require.Equal(t, tc.Payload, parsed)
+			})
+		}
+	})
+
 	t.Run("jwkThumbprint", func(t *testing.T) {
 		require.NotEmpty(t, v.JwkThumbprint)
 		for _, tc := range v.JwkThumbprint {
@@ -116,4 +132,5 @@ func TestCanonicalVectorsPrefixesAreStable(t *testing.T) {
 	require.Equal(t, "revaulter/v2/cred-attest\n", protocolv2.CredAttestPrefix)
 	require.Equal(t, "revaulter/v2/pubkey-bundle\n", protocolv2.PubkeyBundlePrefix)
 	require.Equal(t, "revaulter/v2/signing-key-publication\n", protocolv2.SigningKeyPublicationPrefix)
+	require.Equal(t, "revaulter/v2/wrapped-key-update\n", protocolv2.WrappedKeyUpdatePrefix)
 }

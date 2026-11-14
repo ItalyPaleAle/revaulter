@@ -333,7 +333,12 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 		return
 	}
 	if signup != nil && signup.Phase == actors.SignupPhaseRegistered {
-		s.e2eSendSession(c, newSignupSessionToken(signup, config.Get().SessionTimeout))
+		var credentialID string
+		if signup.Credential != nil {
+			credentialID = signup.Credential.ID
+		}
+
+		s.e2eSendSession(c, newSignupSessionToken(signup, credentialID, config.Get().SessionTimeout))
 		return
 	}
 
@@ -363,7 +368,7 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 	}
 
 	// Create a new session token
-	sess, err := newAuthSessionToken(user, config.Get().SessionTimeout)
+	sess, err := newAuthSessionToken(user, "e2e-cred-"+req.UserID, config.Get().SessionTimeout)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return

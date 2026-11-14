@@ -22,6 +22,8 @@ const (
 	sessionClaimDisplayName = "displayName"
 	sessionClaimReady       = "ready"
 	sessionClaimSignupID    = "signupId"
+	// #nosec G101 -- This is the name of a claim, not a credential
+	sessionClaimCredentialID = "credentialId"
 
 	// sessionClockSkew is the tolerance applied when validating session tokens' timestamps
 	sessionClockSkew = 2 * time.Minute
@@ -35,33 +37,39 @@ type authSessionToken struct {
 	// ID of the signup, for users that haven't finalized their signup yet
 	// These users aren't in the database until then, and the revaulter.signup actor with this ID holds their registration
 	SignupID string
+	// ID of the passkey the user signed in with
+	// Sessions issued by older versions don't have it
+	CredentialID string
 }
 
-func newAuthSessionToken(user *db.User, ttl time.Duration) (*authSessionToken, error) {
+// newAuthSessionToken returns a session token for a user, who signed in with the passkey with the given ID
+func newAuthSessionToken(user *db.User, credentialID string, ttl time.Duration) (*authSessionToken, error) {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
 
 	return &authSessionToken{
-		UserID:      user.ID,
-		DisplayName: user.DisplayName,
-		Ready:       user.Ready,
-		ExpiresAt:   time.Now().UTC().Add(ttl),
+		UserID:       user.ID,
+		DisplayName:  user.DisplayName,
+		Ready:        user.Ready,
+		CredentialID: credentialID,
+		ExpiresAt:    time.Now().UTC().Add(ttl),
 	}, nil
 }
 
-// newSignupSessionToken returns a session token for a user that hasn't finalized their signup yet
-func newSignupSessionToken(signup *actors.Signup, ttl time.Duration) *authSessionToken {
+// newSignupSessionToken returns a session token for a user that hasn't finalized their signup yet, who signed in with the passkey with the given ID
+func newSignupSessionToken(signup *actors.Signup, credentialID string, ttl time.Duration) *authSessionToken {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
 
 	return &authSessionToken{
-		UserID:      signup.UserID,
-		DisplayName: signup.DisplayName,
-		Ready:       false,
-		SignupID:    signup.WebAuthnUserID,
-		ExpiresAt:   time.Now().UTC().Add(ttl),
+		UserID:       signup.UserID,
+		DisplayName:  signup.DisplayName,
+		Ready:        false,
+		SignupID:     signup.WebAuthnUserID,
+		CredentialID: credentialID,
+		ExpiresAt:    time.Now().UTC().Add(ttl),
 	}
 }
 
@@ -75,6 +83,9 @@ func signAuthSessionToken(sess *authSessionToken) (string, error) {
 		Claim(sessionClaimReady, sess.Ready)
 	if sess.SignupID != "" {
 		builder = builder.Claim(sessionClaimSignupID, sess.SignupID)
+	}
+	if sess.CredentialID != "" {
+		builder = builder.Claim(sessionClaimCredentialID, sess.CredentialID)
 	}
 	tok, err := builder.Build()
 	if err != nil {
@@ -123,17 +134,27 @@ func parseAuthSessionToken(token string) (*authSessionToken, error) {
 		}
 	}
 
+	// Sessions issued by older versions don't have the credential ID
+	var credentialID string
+	if parsed.Has(sessionClaimCredentialID) {
+		credentialID, err = jwt.Get[string](parsed, sessionClaimCredentialID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	expiresAt, ok := parsed.Expiration()
 	if !ok {
 		return nil, errors.New("session token missing expiration")
 	}
 
 	return &authSessionToken{
-		UserID:      userID,
-		DisplayName: displayName,
-		Ready:       ready,
-		SignupID:    signupID,
-		ExpiresAt:   expiresAt,
+		UserID:       userID,
+		DisplayName:  displayName,
+		Ready:        ready,
+		SignupID:     signupID,
+		CredentialID: credentialID,
+		ExpiresAt:    expiresAt,
 	}, nil
 }
 

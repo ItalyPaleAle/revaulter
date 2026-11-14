@@ -1050,6 +1050,15 @@ func setTestConfig(t *testing.T, dbName string, overrides ...map[string]any) {
 func seedV2SessionCookie(t *testing.T, srv *Server, userID string, displayName string) (*http.Cookie, *db.User) {
 	t.Helper()
 
+	user := seedV2User(t, srv, userID, displayName, "cred-"+userID, `{}`, 1)
+	return testSessionCookie(t, user, "cred-"+userID), user
+}
+
+// seedV2User creates a ready user with one passkey, whose WebAuthn user handle is "webauthn-<userID>"
+// publicKey is the stored WebAuthn credential, encoded as JSON
+func seedV2User(t *testing.T, srv *Server, userID string, displayName string, credentialID string, publicKey string, signCount int64) *db.User {
+	t.Helper()
+
 	user, _ := db.ExecuteInTransaction(t.Context(), srv.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (*db.User, error) {
 		as := tx.AuthStore()
 
@@ -1057,9 +1066,9 @@ func seedV2SessionCookie(t *testing.T, srv *Server, userID string, displayName s
 			UserID:         userID,
 			DisplayName:    displayName,
 			WebAuthnUserID: base64.RawURLEncoding.EncodeToString([]byte("webauthn-" + userID)),
-			CredentialID:   "cred-" + userID,
-			PublicKey:      `{}`,
-			SignCount:      1,
+			CredentialID:   credentialID,
+			PublicKey:      publicKey,
+			SignCount:      signCount,
 			SessionTTL:     config.Get().SessionTimeout,
 		})
 		require.NoError(t, err)
@@ -1074,7 +1083,8 @@ func seedV2SessionCookie(t *testing.T, srv *Server, userID string, displayName s
 			ctx,
 			db.FinalizeSignupInput{
 				UserID:                userID,
-				WrappedPrimaryKey:     "test-wrapped-primary-key",
+				WrappedPrimaryKey:     testValidWrappedPrimaryKeyEnvelope(t),
+				WrappedAnchorKey:      testValidWrappedAnchorEnvelope(t),
 				RequestEncEcdhPubkey:  string(requestEncJWKJSON),
 				RequestEncMlkemPubkey: base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-pubkey")),
 				// Use legacy version
@@ -1090,7 +1100,15 @@ func seedV2SessionCookie(t *testing.T, srv *Server, userID string, displayName s
 		return user, nil
 	})
 
-	signed, err := newAuthSessionToken(user, config.Get().SessionTimeout)
+	return user
+}
+
+// testSessionCookie returns the cookie of a session for the user, who signed in with the passkey with the given ID
+// An empty credential ID stands for a session issued by an older version, which doesn't record it
+func testSessionCookie(t *testing.T, user *db.User, credentialID string) *http.Cookie {
+	t.Helper()
+
+	signed, err := newAuthSessionToken(user, credentialID, config.Get().SessionTimeout)
 	require.NoError(t, err)
 	token, err := signAuthSessionToken(signed)
 	require.NoError(t, err)
@@ -1100,7 +1118,7 @@ func seedV2SessionCookie(t *testing.T, srv *Server, userID string, displayName s
 		Name:  sessionCookieNameSecure,
 		Value: token,
 		Path:  "/",
-	}, user
+	}
 }
 
 // seedTestRequest creates a pending request for the user directly in the user's actor, without an audit event
@@ -1398,6 +1416,25 @@ func (w mockWebhook) SendWebhook(_ context.Context, data webhook.MessageProvider
 	return nil
 }
 
+// testValidWrappedPrimaryKeyEnvelope returns a syntactically valid wrapped primary key envelope, without a password, for tests
+// The ciphertext is not a real AES-GCM output: these tests exercise route-level structural validation, not decryption
+func testValidWrappedPrimaryKeyEnvelope(t *testing.T) string {
+	t.Helper()
+
+	nonce := make([]byte, 12)
+	_, err := rand.Read(nonce)
+	require.NoError(t, err)
+
+	body, err := json.Marshal(map[string]any{
+		"v":                1,
+		"passwordRequired": false,
+		"nonce":            base64.RawURLEncoding.EncodeToString(nonce),
+		"ciphertext":       base64.RawURLEncoding.EncodeToString(make([]byte, 48)),
+	})
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(body)
+}
+
 // testValidWrappedAnchorEnvelope returns a syntactically valid wrapped-anchor envelope for tests
 // The envelope is the one enforced by validateWrappedAnchorEnvelope: alphabetical newline `key=value` lines wrapped in base64url
 // The ciphertext is not a real AES-GCM output: these tests exercise route-level structural validation, not decryption
@@ -1496,86 +1533,8 @@ func TestServerV2UpdateDisplayName(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, res.StatusCode)
 }
 
-func TestServerV2UpdateWrappedKey(t *testing.T) {
-	setTestConfig(t, "v2-wrapped-key.db")
-
-	srv := newTestServer(t, nil, nil, nil)
-	require.NotNil(t, srv)
-	as := srv.db.AuthStore()
-
-	startTestServer(t, srv)
-	client := clientForListener(srv.appListener)
-
-	doPostJSON := func(t *testing.T, path string, body any, cookies ...*http.Cookie) (*http.Response, map[string]any) {
-		t.Helper()
-		b, err := json.Marshal(body)
-		require.NoError(t, err)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), bytes.NewReader(b))
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		for _, c := range cookies {
-			if c != nil {
-				req.AddCookie(c)
-			}
-		}
-		res, err := client.Do(req)
-		require.NoError(t, err)
-		defer func() {
-			_, _ = io.Copy(io.Discard, res.Body)
-			res.Body.Close()
-		}()
-		var out map[string]any
-		_ = json.NewDecoder(res.Body).Decode(&out)
-		return res, out
-	}
-
-	sessionCookie, _ := seedV2SessionCookie(t, srv, "user-alice", "Alice")
-
-	// The wrapped primary key lives on the credential that authenticated the session, so the route requires its credential_id
-	const credentialID = "cred-user-alice"
-
-	// The update route validates the wrapped-anchor envelope structurally, so tests must send something that passes validation
-	validAnchor := testValidWrappedAnchorEnvelope(t)
-
-	// Successful update
-	res, body := doPostJSON(t, "/v2/auth/update-wrapped-key", map[string]any{"credentialId": credentialID, "wrappedPrimaryKey": "new-key-blob", "wrappedAnchorKey": validAnchor, "advanceEpoch": true}, sessionCookie)
-	defer func() {
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-	}()
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, true, body["ok"])
-	user, err := as.GetUserByID(t.Context(), "user-alice")
-	require.NoError(t, err)
-	require.EqualValues(t, 2, user.WrappedKeyEpoch)
-
-	// Empty string is valid
-	res, body = doPostJSON(t, "/v2/auth/update-wrapped-key", map[string]any{"credentialId": credentialID, "wrappedPrimaryKey": "", "wrappedAnchorKey": ""}, sessionCookie)
-	defer func() {
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-	}()
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	require.Equal(t, true, body["ok"])
-	user, err = as.GetUserByID(t.Context(), "user-alice")
-	require.NoError(t, err)
-	require.EqualValues(t, 2, user.WrappedKeyEpoch)
-
-	// Starting an add-credential WebAuthn ceremony must block concurrent password changes
-	_, err = srv.actors.BeginChallenge(t.Context(), actors.ChallengeKindAddCredential, "user-alice", time.Now().Add(5*time.Minute), nil)
-	require.NoError(t, err)
-
-	res, body = doPostJSON(t, "/v2/auth/update-wrapped-key", map[string]any{"credentialId": credentialID, "wrappedPrimaryKey": "blocked-while-pending", "wrappedAnchorKey": validAnchor, "advanceEpoch": true}, sessionCookie)
-	defer func() {
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-	}()
-	require.Equal(t, http.StatusConflict, res.StatusCode)
-	require.Contains(t, body["error"], "passkey registration is in progress")
-}
-
 func TestServerV2CredentialLifecycle(t *testing.T) {
-	setTestConfig(t, "v2-cred-lifecycle.db")
+	setTestConfig(t, "v2-cred-lifecycle.db", testWebAuthnConfig())
 
 	srv := newTestServer(t, nil, nil, nil)
 	require.NotNil(t, srv)
@@ -1626,7 +1585,8 @@ func TestServerV2CredentialLifecycle(t *testing.T) {
 		return res, out
 	}
 
-	sessionCookie, _ := seedV2SessionCookie(t, srv, "user-alice", "Alice")
+	alice := seedV2PasskeyUser(t, srv, "user-alice", "Alice")
+	sessionCookie := alice.cookie
 
 	// Add-credential registration options for existing users must include a non-empty WebAuthn user name
 	// Some hardware authenticator paths reject creation requests that synced passkey providers accept more leniently
@@ -1680,8 +1640,17 @@ func TestServerV2CredentialLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, "My Passkey", creds[0]["displayName"])
 
-	// Delete last credential — should fail with 409
+	// Deleting requires a passkey confirmation
 	res2, _ = doPostJSON(t, "/v2/auth/credentials/delete", map[string]any{"id": credID}, sessionCookie)
+	defer func() {
+		_, _ = io.Copy(io.Discard, res.Body)
+		res2.Body.Close()
+	}()
+	require.Equal(t, http.StatusForbidden, res2.StatusCode)
+
+	// Delete last credential — should fail with 409
+	reauth, _ := alice.confirm(t, client, reauthActionDeleteCredential)
+	res2, _ = doPostJSON(t, "/v2/auth/credentials/delete", map[string]any{"id": credID, "reauth": reauth}, sessionCookie)
 	defer func() {
 		_, _ = io.Copy(io.Discard, res.Body)
 		res2.Body.Close()
@@ -1689,7 +1658,8 @@ func TestServerV2CredentialLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusConflict, res2.StatusCode)
 
 	// Delete nonexistent credential — 404
-	res2, _ = doPostJSON(t, "/v2/auth/credentials/delete", map[string]any{"id": "nonexistent"}, sessionCookie)
+	reauth, _ = alice.confirm(t, client, reauthActionDeleteCredential)
+	res2, _ = doPostJSON(t, "/v2/auth/credentials/delete", map[string]any{"id": "nonexistent", "reauth": reauth}, sessionCookie)
 	defer func() {
 		_, _ = io.Copy(io.Discard, res.Body)
 		res2.Body.Close()

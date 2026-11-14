@@ -313,8 +313,9 @@ The anchor signs:
 - The public key bundle: the account's static request public keys (ECDH and ML-KEM), together with the anchor public keys
 - An attestation for each passkey, covering the credential ID and a hash of the credential's public key
 - Signing key publications, which tie a published signing key ID to the account
+- Updates of a passkey's wrapped keys, such as after a password change, covering hashes of the new wrapped blobs
 
-Each signed message starts with a fixed prefix (`revaulter/v2/pubkey-bundle\n`, `revaulter/v2/cred-attest\n`, or `revaulter/v2/signing-key-publication\n`), so a signature made for one purpose can't be used for another.
+Each signed message starts with a fixed prefix (`revaulter/v2/pubkey-bundle\n`, `revaulter/v2/cred-attest\n`, `revaulter/v2/signing-key-publication\n`, or `revaulter/v2/wrapped-key-update\n`), so a signature made for one purpose can't be used for another.
 
 The server verifies each of these signatures when it receives it.  
 Clients such as `revaulter-cli`, `revaulter-edit`, and the Go library pin the anchor, either from the fingerprint shown in the web UI or the first time they connect to a server.  
@@ -423,8 +424,10 @@ Steps:
 1. The browser must already have `prfSecret`, the unwrapped `primaryKey` and anchor key, and the active credential ID in memory
 2. The browser derives a new wrapping key from the passkey's `prfSecret` and the new password, or no password if removing it
 3. The browser wraps the same `primaryKey` and anchor key with the new wrapping key, using fresh nonces and, when applicable, a fresh Argon2id salt
-4. The browser uploads the new wrapped blobs, only for the credential you signed in with
-5. The server stores them and advances the user-level `wrappedKeyEpoch`
+4. You confirm the change with the passkey you signed in with, which must verify you (with a PIN or biometric)
+5. The anchor signs the user ID, the credential ID, SHA-256 hashes of both new wrapped blobs, and the challenge of that passkey confirmation
+6. The browser uploads the new wrapped blobs with the signature, only for the credential you signed in with
+7. The server checks the passkey assertion and the anchor signature, then stores the blobs and advances the user-level `wrappedKeyEpoch`
 
 ```mermaid
 sequenceDiagram
@@ -434,7 +437,12 @@ sequenceDiagram
     Note over B: primaryKey and anchor key already unlocked in memory
     Note over B: derive new wrappingKey from prfSecret and the new password state
     Note over B: wrap the same primaryKey and anchor key with fresh nonces and an optional fresh Argon2id salt
-    B->>S: /v2/auth/update-wrapped-key for the current credential, advancing the epoch
+    B->>S: /v2/auth/reauth/begin
+    S-->>B: challenge, allowing only the current credential
+    Note over B: passkey assertion with user verification
+    Note over B: anchor signs the wrapper hashes and the challenge
+    B->>S: /v2/auth/update-wrapped-key with the assertion and the signature, advancing the epoch
+    Note over S: verify the assertion and the signature
     Note over S: store the new wrappers and advance wrappedKeyEpoch
     S-->>B: ok
 ```
@@ -578,6 +586,7 @@ Because both shared secrets feed the key derivation, an attacker has to break bo
 
 - The server cannot perform user cryptographic operations because it never has the unwrapped `primaryKey`
 - The server can't substitute its own request keys for an account's, because clients check that the public key bundle is signed by the anchor they pinned
+- A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding a trusted OIDC issuer all require a fresh passkey assertion with user verification
 - A passkey change or password change normally requires only re-wrapping, not re-encrypting application data
 - A successful unwrap authenticates the wrapper contents, the passkey-derived PRF input, and the optional password in one step
 - Wrapping keys, static request keys, transport keys, and operation keys each use their own HKDF `info` string, so they are independent of each other

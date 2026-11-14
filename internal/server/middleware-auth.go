@@ -22,6 +22,8 @@ const (
 
 	// Set by the session middleware for users that haven't finalized their signup yet, to the ID of the signup
 	contextKeySignupID = "SignupID"
+	// Set by the session middleware to the ID of the passkey the user signed in with, when the session records it
+	contextKeyCredentialID = "CredentialID" // #nosec G101 -- This is the name of a context key, not a credential
 
 	// Set by the request middlewares to the method the credential was authenticated with, as a db.AuditAuthMethod
 	contextKeyRequestAuthMethod = "RequestAuthMethod"
@@ -76,6 +78,9 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 		c.Set(contextKeyUserID, sess.UserID)
 		if sess.SignupID != "" {
 			c.Set(contextKeySignupID, sess.SignupID)
+		}
+		if sess.CredentialID != "" {
+			c.Set(contextKeyCredentialID, sess.CredentialID)
 		}
 	}
 }

@@ -10,8 +10,11 @@ import {
     canonicalAttestationMessage,
     canonicalPubkeyBundleMessage,
     canonicalSigningKeyPublicationMessage,
+    canonicalWrappedKeyUpdateMessage,
     pubkeyBundlePayloadCanonicalBody,
     signingKeyPublicationPayloadCanonicalBody,
+    wrappedKeyHash,
+    wrappedKeyUpdatePayloadCanonicalBody,
 } from '$lib/crypto-anchor'
 import { buildRequestEncAAD, buildTransportAAD } from '$lib/crypto-symmetric'
 import { normalizeKeyLabel } from '$lib/key-label'
@@ -74,6 +77,23 @@ describe('shared canonical vectors', () => {
                 const body = signingKeyPublicationPayloadCanonicalBody(tc.payload)
                 expect(body).toBe(tc.canonicalBody)
                 expect(decoder.decode(canonicalSigningKeyPublicationMessage(body))).toBe(tc.message)
+            })
+        }
+    })
+
+    describe('wrappedKeyUpdate', () => {
+        it('has vectors', () => {
+            expect(vectors.wrappedKeyUpdate.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.wrappedKeyUpdate) {
+            it(tc.name, async () => {
+                expect(await wrappedKeyHash(tc.wrappedPrimaryKey)).toBe(tc.payload.wrappedPrimaryKeyHash)
+                expect(await wrappedKeyHash(tc.wrappedAnchorKey)).toBe(tc.payload.wrappedAnchorKeyHash)
+
+                const body = wrappedKeyUpdatePayloadCanonicalBody(tc.payload)
+                expect(body).toBe(tc.canonicalBody)
+                expect(decoder.decode(canonicalWrappedKeyUpdateMessage(body))).toBe(tc.message)
             })
         }
     })

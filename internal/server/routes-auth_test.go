@@ -247,7 +247,7 @@ func newSignupTestFinalizeBody(t *testing.T, userID string, credentialID string,
 	return map[string]any{
 		"requestEncEcdhPubkey":         json.RawMessage(ecdhJWKJSON),
 		"requestEncMlkemPubkey":        mlkemPub,
-		"wrappedPrimaryKey":            "test-wrapped-primary-key",
+		"wrappedPrimaryKey":            testValidWrappedPrimaryKeyEnvelope(t),
 		"anchorEs384PublicKey":         anchor.Es384JWKBody,
 		"anchorMldsa87PublicKey":       anchor.Mldsa87PubBase64,
 		"pubkeyBundleSignatureEs384":   bundleSigEs,

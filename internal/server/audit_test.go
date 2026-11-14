@@ -206,7 +206,7 @@ func TestAuditRequestConfirmAndCancel(t *testing.T) {
 }
 
 func TestAuditRequestKeyRegenerate(t *testing.T) {
-	setTestConfig(t, "audit-rk.db")
+	setTestConfig(t, "audit-rk.db", testWebAuthnConfig())
 
 	srv := newTestServer(t, nil, nil, nil)
 	require.NotNil(t, srv)
@@ -214,17 +214,12 @@ func TestAuditRequestKeyRegenerate(t *testing.T) {
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	sessionCookie, alice := seedV2SessionCookie(t, srv, "user-audit-rk", "RK Alice")
+	passkeyUser := seedV2PasskeyUser(t, srv, "user-audit-rk", "RK Alice")
+	alice := passkeyUser.user
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		fmt.Sprintf("https://localhost:%d/v2/auth/regenerate-request-key", testServerPort), nil)
-	require.NoError(t, err)
-	req.AddCookie(sessionCookie)
-	res, err := client.Do(req)
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, res.Body)
-	res.Body.Close()
-	require.Equal(t, http.StatusOK, res.StatusCode)
+	reauth, _ := passkeyUser.confirm(t, client, reauthActionRegenerateRequestKey)
+	res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/regenerate-request-key", map[string]any{"reauth": reauth}, passkeyUser.cookie)
+	require.Equal(t, http.StatusOK, res.StatusCode, res.Body)
 
 	rows := auditByType(t, srv, alice.ID, db.AuditAuthRequestKeyRegen)
 	require.Len(t, rows, 1)

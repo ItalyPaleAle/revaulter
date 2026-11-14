@@ -11,6 +11,9 @@ import type {
     V2PendingRequestItem,
     V2PubkeyBundle,
     V2PublishedSigningKey,
+    V2ReauthAction,
+    V2ReauthAssertion,
+    V2ReauthBeginResponse,
     V2RegisterBeginResponse,
     V2RequestAuthMethods,
     V2RequestDetail,
@@ -95,53 +98,64 @@ export async function v2FinalizeSignup(args: {
     return res.data
 }
 
+/** Starts the passkey assertion that confirms a sensitive action */
+export async function v2ReauthBegin(action: V2ReauthAction) {
+    const res = await Request<V2ReauthBeginResponse>('/v2/auth/reauth/begin', {
+        postData: { action },
+    })
+    return res.data
+}
+
 /** Updates the currently signed-in user's allowed IP allowlist */
-export async function v2SetAllowedIPs(allowedIps: string[]) {
+export async function v2SetAllowedIPs(allowedIps: string[], reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; allowedIps: string[] }>('/v2/auth/allowed-ips', {
-        postData: { allowedIps },
+        postData: { allowedIps, reauth },
     })
     return res.data
 }
 
 /** Regenerates the currently signed-in user's request key */
-export async function v2RegenerateRequestKey() {
+export async function v2RegenerateRequestKey(reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; requestKey: string }>('/v2/auth/regenerate-request-key', {
-        method: 'POST',
+        postData: { reauth },
     })
     return res.data
 }
 
 /** Sets which credentials the CLI can use to authenticate requests: the static request key, JWTs from trusted OIDC issuers, or both */
-export async function v2SetRequestAuthMethods(methods: V2RequestAuthMethods) {
+export async function v2SetRequestAuthMethods(methods: V2RequestAuthMethods, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean } & V2RequestAuthMethods>('/v2/auth/request-auth-methods', {
-        postData: methods,
+        postData: { ...methods, reauth },
     })
     return res.data
 }
 
 /** Adds a trusted OIDC issuer, and returns the updated list */
-export async function v2AddRequestOIDCIssuer(issuer: {
-    displayName: string
-    issuer: string
-    audience: string
-    subject: string
-    jwksUrl: string
-}) {
+export async function v2AddRequestOIDCIssuer(
+    issuer: {
+        displayName: string
+        issuer: string
+        audience: string
+        subject: string
+        jwksUrl: string
+    },
+    reauth: V2ReauthAssertion
+) {
     const res = await Request<{ ok: boolean; requestOidcIssuers: V2RequestOIDCIssuer[] }>(
         '/v2/auth/request-oidc-issuers/add',
         {
-            postData: issuer,
+            postData: { ...issuer, reauth },
         }
     )
     return res.data
 }
 
 /** Deletes a trusted OIDC issuer, and returns the updated list */
-export async function v2DeleteRequestOIDCIssuer(id: string) {
+export async function v2DeleteRequestOIDCIssuer(id: string, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; requestOidcIssuers: V2RequestOIDCIssuer[] }>(
         '/v2/auth/request-oidc-issuers/delete',
         {
-            postData: { id },
+            postData: { id, reauth },
         }
     )
     return res.data
@@ -210,15 +224,21 @@ export async function v2UpdateDisplayName(displayName: string) {
     return res.data
 }
 
-/** Updates the wrapped primary key and anchor key for a specific credential */
-export async function v2UpdateWrappedKey(
-    credentialId: string,
-    wrappedPrimaryKey: string,
-    wrappedAnchorKey: string,
-    advanceEpoch = false
-) {
+/**
+ * Updates the wrapped primary key and anchor key of the passkey the user signed in with
+ * The anchor signs the new wrappers together with the challenge of the passkey confirmation
+ */
+export async function v2UpdateWrappedKey(args: {
+    credentialId: string
+    wrappedPrimaryKey: string
+    wrappedAnchorKey: string
+    advanceEpoch: boolean
+    signatureEs384: string
+    signatureMldsa87: string
+    reauth: V2ReauthAssertion
+}) {
     const res = await Request<{ ok: boolean }>('/v2/auth/update-wrapped-key', {
-        postData: { credentialId, wrappedPrimaryKey, wrappedAnchorKey, advanceEpoch },
+        postData: args,
     })
     return res.data
 }
@@ -268,9 +288,9 @@ export async function v2RenameCredential(id: string, displayName: string) {
 }
 
 /** Deletes a passkey credential (must keep at least one) */
-export async function v2DeleteCredential(id: string) {
+export async function v2DeleteCredential(id: string, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean }>('/v2/auth/credentials/delete', {
-        postData: { id },
+        postData: { id, reauth },
     })
     return res.data
 }

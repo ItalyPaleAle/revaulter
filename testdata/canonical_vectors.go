@@ -50,6 +50,16 @@ type SigningKeyPublicationVector struct {
 	Message       string                                  `json:"message"`
 }
 
+// WrappedKeyUpdateVector also carries the wrappers, so both implementations are checked to hash them the same way
+type WrappedKeyUpdateVector struct {
+	Name              string                             `json:"name"`
+	WrappedPrimaryKey string                             `json:"wrappedPrimaryKey"`
+	WrappedAnchorKey  string                             `json:"wrappedAnchorKey"`
+	Payload           protocolv2.WrappedKeyUpdatePayload `json:"payload"`
+	CanonicalBody     string                             `json:"canonicalBody"`
+	Message           string                             `json:"message"`
+}
+
 type TransportAadVector struct {
 	Name      string `json:"name"`
 	State     string `json:"state"`
@@ -88,6 +98,7 @@ type CanonicalVectors struct {
 	Attestation           []AttestationVector           `json:"attestation"`
 	PubkeyBundleV2        []PubkeyBundleV2Vector        `json:"pubkeyBundleV2"`
 	SigningKeyPublication []SigningKeyPublicationVector `json:"signingKeyPublication"`
+	WrappedKeyUpdate      []WrappedKeyUpdateVector      `json:"wrappedKeyUpdate"`
 	TransportAad          []TransportAadVector          `json:"transportAad"`
 	RequestEncAad         []RequestEncAadVector         `json:"requestEncAad"`
 	JwkThumbprint         []JwkThumbprintVector         `json:"jwkThumbprint"`

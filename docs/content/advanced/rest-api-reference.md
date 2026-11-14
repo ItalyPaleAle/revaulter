@@ -599,6 +599,64 @@ End the current session.
 }
 ```
 
+### Passkey confirmation
+
+Some actions need more than a session: you must confirm them with one of your passkeys, which must verify you (with a PIN or biometric). These are:
+
+| Action | Endpoint |
+| --- | --- |
+| `allowed-ips` | `POST /v2/auth/allowed-ips` |
+| `regenerate-request-key` | `POST /v2/auth/regenerate-request-key` |
+| `request-auth-methods` | `POST /v2/auth/request-auth-methods` |
+| `add-request-oidc-issuer` | `POST /v2/auth/request-oidc-issuers/add` |
+| `delete-request-oidc-issuer` | `POST /v2/auth/request-oidc-issuers/delete` |
+| `update-wrapped-key` | `POST /v2/auth/update-wrapped-key` |
+| `delete-credential` | `POST /v2/auth/credentials/delete` |
+
+To confirm an action, get a challenge with `POST /v2/auth/reauth/begin`, run a WebAuthn assertion with the returned options, and send the result in the `reauth` field of the action's request body:
+
+```json
+{
+  "reauth": {
+    "challengeId": "<uuid>",
+    "credential": { "...WebAuthn assertion response..." }
+  }
+}
+```
+
+Each confirmation is for one action and can be used once. Starting a new one cancels the previous one.
+
+Requests without a valid confirmation are rejected, and recorded in the [audit log](/advanced/audit-events/) with `outcome=denied`:
+
+- `403 Forbidden` when the confirmation is missing or the passkey can't be verified
+- `400 Bad Request` when the confirmation was started for a different action
+- `409 Conflict` when the confirmation expired or was already used
+
+#### `POST /v2/auth/reauth/begin`
+
+Start a passkey confirmation for an action.
+
+**Request body:**
+
+```json
+{
+  "action": "delete-credential"
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "challengeId": "<uuid>",
+  "challenge": "<base64url>",
+  "expiresAt": 1713200300,
+  "options": { "...WebAuthn request options..." }
+}
+```
+
+For `update-wrapped-key`, they only allow the passkey you signed in with.
+
 ### Signup finalization
 
 #### `POST /v2/auth/finalize-signup`
@@ -643,13 +701,14 @@ Upload the user's wrapped keys, public encryption keys, and anchor public keys a
 
 #### `POST /v2/auth/allowed-ips`
 
-Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses.
+Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
 ```json
 {
-  "allowedIps": ["192.168.1.0/24", "10.0.0.5"]
+  "allowedIps": ["192.168.1.0/24", "10.0.0.5"],
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 
@@ -664,7 +723,15 @@ Set the list of IP addresses and ranges allowed to submit requests for this user
 
 #### `POST /v2/auth/regenerate-request-key`
 
-Generate a new per-user request key. The old key stops working immediately.
+Generate a new per-user request key. The old key stops working immediately. Requires a [passkey confirmation](#passkey-confirmation).
+
+**Request body:**
+
+```json
+{
+  "reauth": { "...passkey confirmation..." }
+}
+```
 
 **Response:** `200 OK`
 
@@ -677,14 +744,15 @@ Generate a new per-user request key. The old key stops working immediately.
 
 #### `POST /v2/auth/request-auth-methods`
 
-Enable or disable the credentials the CLI can use to authenticate requests for this user: the static request key and JWTs from the user's trusted OIDC issuers.
+Enable or disable the credentials the CLI can use to authenticate requests for this user: the static request key and JWTs from the user's trusted OIDC issuers. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
 ```json
 {
   "requestKeyEnabled": false,
-  "requestOidcEnabled": true
+  "requestOidcEnabled": true,
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 
@@ -700,7 +768,7 @@ Enable or disable the credentials the CLI can use to authenticate requests for t
 
 #### `POST /v2/auth/request-oidc-issuers/add`
 
-Add a trusted OIDC issuer. Each user can have up to 25.
+Add a trusted OIDC issuer. Each user can have up to 25. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
@@ -710,7 +778,8 @@ Add a trusted OIDC issuer. Each user can have up to 25.
   "issuer": "https://token.actions.githubusercontent.com",
   "audience": "https://revaulter.example.com",
   "subject": "repo:my-org/my-app:ref:refs/tags/*",
-  "jwksUrl": ""
+  "jwksUrl": "",
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 
@@ -744,13 +813,14 @@ Returns `400 Bad Request` when a field is invalid, and `409 Conflict` when the u
 
 #### `POST /v2/auth/request-oidc-issuers/delete`
 
-Remove a trusted OIDC issuer.
+Remove a trusted OIDC issuer. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
 ```json
 {
-  "id": "<uuid>"
+  "id": "<uuid>",
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 
@@ -788,7 +858,7 @@ Update the user's display name.
 
 #### `POST /v2/auth/update-wrapped-key`
 
-Update the wrapped primary key and wrapped anchor key for a credential, for example after setting, changing, or removing the password.
+Update the wrapped primary key and wrapped anchor key of the passkey you signed in with, for example after setting, changing, or removing the password. Requires a [passkey confirmation](#passkey-confirmation) with that same passkey.
 
 **Request body:**
 
@@ -797,11 +867,27 @@ Update the wrapped primary key and wrapped anchor key for a credential, for exam
   "credentialId": "<base64url>",
   "wrappedPrimaryKey": "<base64url>",
   "wrappedAnchorKey": "<base64url>",
-  "advanceEpoch": true
+  "advanceEpoch": true,
+  "signatureEs384": "<base64url>",
+  "signatureMldsa87": "<base64url>",
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 
-Set `advanceEpoch` to `true` when the password changes, so the user's other passkeys are marked as stale.
+- `credentialId` must be the passkey you signed in with
+- `wrappedPrimaryKey` and `wrappedAnchorKey` are both required, and must be valid envelopes
+- `signatureEs384` and `signatureMldsa87` are the user's anchor signatures over the message `revaulter/v2/wrapped-key-update\n` followed by these lines, separated by `\n`:
+
+  ```text
+  userId=<user ID>
+  credentialId=<credentialId>
+  wrappedPrimaryKeyHash=<base64url SHA-256 of wrappedPrimaryKey>
+  wrappedAnchorKeyHash=<base64url SHA-256 of wrappedAnchorKey>
+  challenge=<challenge of the passkey confirmation>
+  v=1
+  ```
+
+- Set `advanceEpoch` to `true` when the password changes, so the user's other passkeys are marked as stale
 
 **Response:** `200 OK`
 
@@ -908,13 +994,14 @@ Rename a credential.
 
 #### `POST /v2/auth/credentials/delete`
 
-Delete a credential. The user must have at least one remaining credential.
+Delete a credential. The user must have at least one remaining credential. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
 ```json
 {
-  "id": "<base64url>"
+  "id": "<id from GET /v2/auth/credentials>",
+  "reauth": { "...passkey confirmation..." }
 }
 ```
 

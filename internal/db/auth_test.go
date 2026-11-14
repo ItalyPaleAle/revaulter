@@ -390,12 +390,15 @@ func TestAuthStoreUpdateCredentialWrappedKey(t *testing.T) {
 			require.Equal(t, "new-wrapped-key", rec.WrappedPrimaryKey)
 			require.Equal(t, "new-anchor-key", rec.WrappedAnchorKey)
 
-			// Empty string is valid (removes password)
-			err = as.UpdateCredentialWrappedKey(ctx, "cred-1", "user-1", "", "")
-			require.NoError(t, err)
+			// Empty values would leave the passkey unable to unlock the keys, so they're rejected
+			err = as.UpdateCredentialWrappedKey(ctx, "cred-1", "user-1", "", "new-anchor-key")
+			require.ErrorIs(t, err, ErrWrappedKeyEmpty)
+			err = as.UpdateCredentialWrappedKey(ctx, "cred-1", "user-1", "new-wrapped-key", "")
+			require.ErrorIs(t, err, ErrWrappedKeyEmpty)
 			rec, err = as.GetCredentialByCredentialID(ctx, "cred-1", "user-1")
 			require.NoError(t, err)
-			require.Empty(t, rec.WrappedPrimaryKey)
+			require.Equal(t, "new-wrapped-key", rec.WrappedPrimaryKey)
+			require.Equal(t, "new-anchor-key", rec.WrappedAnchorKey)
 
 			// Oversized values return a sentinel, so the server can tell them apart from database errors
 			err = as.UpdateCredentialWrappedKey(ctx, "cred-1", "user-1", strings.Repeat("x", 513), "anchor")

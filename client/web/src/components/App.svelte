@@ -3,6 +3,7 @@ import { onMount } from 'svelte'
 
 import AuthAccessView from '$components/AuthAccessView.svelte'
 import AuthSetupView from '$components/AuthSetupView.svelte'
+import PasskeyConfirmModal from '$components/PasskeyConfirmModal.svelte'
 import ReadyView from '$components/ReadyView.svelte'
 import UpdateAvailable from '$components/UpdateAvailable.svelte'
 import { appVersion, getServerVersion, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
@@ -32,6 +33,7 @@ import {
     signCredentialAttestationHybrid,
     signPubkeyBundleHybrid,
     signSigningKeyPublicationHybrid,
+    signWrappedKeyUpdateHybrid,
     unwrapAnchorKey,
     wrapAnchorKey,
 } from '$lib/crypto-anchor'
@@ -55,6 +57,7 @@ import {
     v2LoginFinish,
     v2Logout,
     v2PubkeyBundle,
+    v2ReauthBegin,
     v2RegenerateRequestKey,
     v2RegisterBegin,
     v2RegisterFinish,
@@ -73,10 +76,12 @@ import type {
     V2CredentialItem,
     V2PendingRequestItem,
     V2PublishedSigningKey,
+    V2ReauthAction,
+    V2ReauthAssertion,
     V2RequestAuthMethods,
     V2SessionResponse,
 } from '$lib/v2-types'
-import { PrfUnavailableError, webauthnLoginWithPrf, webauthnRegister } from '$lib/webauthn'
+import { PrfUnavailableError, webauthnLoginWithPrf, webauthnReauthenticate, webauthnRegister } from '$lib/webauthn'
 
 type UIState = 'boot' | 'signin' | 'signup' | 'password-login' | 'password-setup' | 'ready'
 
@@ -106,6 +111,8 @@ let allowedIpsText = $state('')
 let settingsBusy = $state(false)
 let settingsError = $state<string | null>(null)
 let settingsSuccess = $state<string | null>(null)
+// Set while the user confirms a sensitive action with a passkey
+let passkeyConfirmOpen = $state(false)
 const authErrorHelpHref = $derived(authError === signupMissingPrfError ? prfHelpHref : null)
 const settingsErrorHelpHref = $derived(settingsError === addPasskeyMissingPrfError ? prfHelpHref : null)
 let credentials = $state<V2CredentialItem[]>([])
@@ -689,6 +696,31 @@ async function doLogout() {
     uiState = 'signin'
 }
 
+// Asks the user to confirm a sensitive action with a passkey
+// Returns the assertion to send with the request that performs the action, and the challenge it signed
+async function confirmWithPasskey(action: V2ReauthAction): Promise<{ reauth: V2ReauthAssertion; challenge: string }> {
+    passkeyConfirmOpen = true
+    try {
+        const begin = await v2ReauthBegin(action)
+        const credential = await webauthnReauthenticate(begin.options)
+        return {
+            reauth: { challengeId: begin.challengeId, credential },
+            challenge: begin.challenge,
+        }
+    } finally {
+        passkeyConfirmOpen = false
+    }
+}
+
+// Returns the message to show for an error from a settings action
+function settingsErrorMessage(err: unknown): string {
+    // Browsers report a passkey prompt that was canceled or timed out as NotAllowedError
+    if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        return 'The passkey confirmation was canceled or timed out.'
+    }
+    return err instanceof Error ? err.message : String(err)
+}
+
 const parseAllowedIpsInput = (raw: string) =>
     raw
         .split(/[\n,]/)
@@ -700,14 +732,15 @@ async function doUpdateAllowedIps() {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2SetAllowedIPs(parseAllowedIpsInput(allowedIpsText))
+        const { reauth } = await confirmWithPasskey('allowed-ips')
+        const res = await v2SetAllowedIPs(parseAllowedIpsInput(allowedIpsText), reauth)
         if (session) {
             session = { ...session, allowedIps: res.allowedIps }
         }
         allowedIpsText = res.allowedIps.join('\n')
         settingsSuccess = res.allowedIps.length === 0 ? 'Allowed IP restrictions removed' : 'Allowed IPs updated'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -718,13 +751,14 @@ async function doRegenerateRequestKey() {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2RegenerateRequestKey()
+        const { reauth } = await confirmWithPasskey('regenerate-request-key')
+        const res = await v2RegenerateRequestKey(reauth)
         if (session) {
             session = { ...session, requestKey: res.requestKey }
         }
         settingsSuccess = 'Request key regenerated.'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -735,7 +769,8 @@ async function doSetRequestAuthMethods(methods: V2RequestAuthMethods) {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2SetRequestAuthMethods(methods)
+        const { reauth } = await confirmWithPasskey('request-auth-methods')
+        const res = await v2SetRequestAuthMethods(methods, reauth)
         if (session) {
             session = {
                 ...session,
@@ -745,7 +780,7 @@ async function doSetRequestAuthMethods(methods: V2RequestAuthMethods) {
         }
         settingsSuccess = 'Authentication methods updated'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -762,14 +797,15 @@ async function doAddRequestOIDCIssuer(issuer: {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2AddRequestOIDCIssuer(issuer)
+        const { reauth } = await confirmWithPasskey('add-request-oidc-issuer')
+        const res = await v2AddRequestOIDCIssuer(issuer, reauth)
         if (session) {
             session = { ...session, requestOidcIssuers: res.requestOidcIssuers }
         }
         settingsSuccess = 'OIDC issuer added'
         return true
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
         return false
     } finally {
         settingsBusy = false
@@ -781,13 +817,14 @@ async function doDeleteRequestOIDCIssuer(id: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2DeleteRequestOIDCIssuer(id)
+        const { reauth } = await confirmWithPasskey('delete-request-oidc-issuer')
+        const res = await v2DeleteRequestOIDCIssuer(id, reauth)
         if (session) {
             session = { ...session, requestOidcIssuers: res.requestOidcIssuers }
         }
         settingsSuccess = 'OIDC issuer removed'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -1081,11 +1118,12 @@ async function doDeletePasskey(id: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        await v2DeleteCredential(id)
+        const { reauth } = await confirmWithPasskey('delete-credential')
+        await v2DeleteCredential(id, reauth)
         await doLoadCredentials()
         settingsSuccess = 'Passkey deleted.'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -1132,12 +1170,31 @@ async function doChangePassword(password: string) {
             userId: session.userId,
         })
 
-        await v2UpdateWrappedKey(sessionCredentialId, wrapped, wrappedAnchor, true)
-        await doLoadCredentials()
+        // Confirm with the passkey the user signed in with, then sign the new wrappers with the anchor, binding them to the confirmation
+        const { reauth, challenge } = await confirmWithPasskey('update-wrapped-key')
+        const sig = await signWrappedKeyUpdateHybrid(sessionAnchor, {
+            userId: session.userId,
+            credentialId: sessionCredentialId,
+            wrappedPrimaryKey: wrapped,
+            wrappedAnchorKey: wrappedAnchor,
+            challenge,
+        })
+        await v2UpdateWrappedKey({
+            credentialId: sessionCredentialId,
+            wrappedPrimaryKey: wrapped,
+            wrappedAnchorKey: wrappedAnchor,
+            advanceEpoch: true,
+            signatureEs384: sig.sigEs384,
+            signatureMldsa87: sig.sigMldsa87,
+            reauth,
+        })
         hasPassword = !!password
-
         // Keep the new password in memory so subsequent add-passkey calls wrap with it (or clear it when removed)
         sessionPassword = password || null
+
+        // The change advanced the wrapped key epoch, which passkeys added later in this session must sign
+        session = await v2Session()
+        await doLoadCredentials()
         // Other passkeys keep their own wrapped key, so they still unlock exactly as they did before this change
         const hasOtherPasskeys = credentials.length > 1
         if (!password) {
@@ -1151,7 +1208,7 @@ async function doChangePassword(password: string) {
                 : `Password ${action}.`
         }
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -1327,5 +1384,9 @@ function sortedItems() {
             signupDisabled={signupDisabled}
             uiState={uiState}
         />
+    {/if}
+
+    {#if passkeyConfirmOpen}
+        <PasskeyConfirmModal />
     {/if}
 </div>

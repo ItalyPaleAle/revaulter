@@ -41,6 +41,9 @@ const (
 	// A user has at most one pending, so beginning a new one replaces the previous one
 	// #nosec G101 -- This is the name of a ceremony, not a credential
 	ChallengeKindAddCredential ChallengeKind = "add-credential"
+	// ChallengeKindReauth is a fresh passkey assertion that a signed-in user makes to authorize a sensitive action
+	// A user has at most one pending, so beginning a new one replaces the previous one
+	ChallengeKindReauth ChallengeKind = "reauth"
 )
 
 // ErrInvalidChallenge is returned when a challenge doesn't exist, has expired, was already used, or belongs to another user or ceremony
@@ -51,7 +54,7 @@ type challengeActorState struct {
 	Kind ChallengeKind
 	// ID of the challenge, as sent to the client
 	ChallengeID string
-	// User the challenge is bound to, for add-credential challenges
+	// User the challenge is bound to, for add-credential and reauth challenges
 	UserID    string
 	ExpiresAt time.Time
 	// Payload for the handler that consumes the challenge, which includes the WebAuthn session data, encoded as JSON
@@ -222,7 +225,7 @@ func (a *challengeActor) consume(ctx context.Context, in challengeConsumeReq) (c
 }
 
 // challengeActorID returns the ID of the actor that holds a challenge
-// Sign-in challenges are keyed by their own ID, and add-credential challenges by the user they're bound to
+// Sign-in challenges are keyed by their own ID, and add-credential and reauth challenges by the user they're bound to
 func challengeActorID(kind ChallengeKind, challengeID string, userID string) (string, error) {
 	switch kind {
 	case ChallengeKindLogin:
@@ -231,9 +234,9 @@ func challengeActorID(kind ChallengeKind, challengeID string, userID string) (st
 		}
 		return string(kind) + ":" + challengeID, nil
 
-	case ChallengeKindAddCredential:
+	case ChallengeKindAddCredential, ChallengeKindReauth:
 		if userID == "" {
-			return "", errors.New("add-credential challenges require a user ID")
+			return "", fmt.Errorf("%s challenges require a user ID", kind)
 		}
 		return string(kind) + ":" + userID, nil
 
@@ -243,7 +246,7 @@ func challengeActorID(kind ChallengeKind, challengeID string, userID string) (st
 }
 
 // BeginChallenge stores a new WebAuthn challenge with its payload, encoded as JSON, and returns its ID
-// userID binds the challenge to a user, and it's required for add-credential challenges
+// userID binds the challenge to a user, and it's required for add-credential and reauth challenges
 func (h *Host) BeginChallenge(ctx context.Context, kind ChallengeKind, userID string, expiresAt time.Time, payload []byte) (string, error) {
 	if expiresAt.IsZero() {
 		expiresAt = time.Now().Add(5 * time.Minute)

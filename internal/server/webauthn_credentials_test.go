@@ -50,6 +50,8 @@ type testPasskey struct {
 	coseKey       []byte
 	sign          func(data []byte) ([]byte, error)
 	signCount     uint32
+	// When set, assertions only report user presence, as a security key used without its PIN does
+	skipUserVerification bool
 }
 
 func newTestPasskey(t *testing.T, alg webauthncose.COSEAlgorithmIdentifier) *testPasskey {
@@ -190,6 +192,9 @@ func (pk *testPasskey) authenticatorData(attested bool) []byte {
 	rpIDHash := sha256.Sum256([]byte(testWebAuthnRPID))
 
 	flags := byte(testFlagUserPresent | testFlagUserVerified | testFlagBackupEligible | testFlagBackupState)
+	if pk.skipUserVerification {
+		flags &^= testFlagUserVerified
+	}
 	out := make([]byte, 37, 37+len(pk.coseKey)+64)
 	copy(out, rpIDHash[:])
 	binary.BigEndian.PutUint32(out[33:37], pk.signCount)
