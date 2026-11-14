@@ -62,6 +62,11 @@ func (s *Server) initWebAuthn() (*webauthnlib.WebAuthn, error) {
 		RPDisplayName:                     cfg.WebAuthnRPName,
 		RPOrigins:                         filtered,
 		ExtensionsUnsolicitedOutputPolicy: protocol.UnsolicitedOutputPolicyIgnore,
+		// Every registration and sign-in must verify the user with a PIN or biometric, so a stolen security key isn't enough to sign in
+		// This also keeps the PRF output stable: security keys return a different PRF output with and without user verification
+		AuthenticatorSelection: protocol.AuthenticatorSelection{
+			UserVerification: protocol.VerificationRequired,
+		},
 	}
 
 	// Enable explicit top-origin verification for Related Origin Requests when extra WebAuthn origins are configured

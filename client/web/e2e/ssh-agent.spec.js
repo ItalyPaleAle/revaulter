@@ -132,6 +132,7 @@ test('ssh-agent refuses to advertise a signing key that has not been published',
 
         await runCLITrust({
             requestKey: auth.session.requestKey,
+            userId: auth.session.userId,
             trustStorePath,
         })
 

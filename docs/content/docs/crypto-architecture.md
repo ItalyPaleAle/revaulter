@@ -586,7 +586,8 @@ Because both shared secrets feed the key derivation, an attacker has to break bo
 
 - The server cannot perform user cryptographic operations because it never has the unwrapped `primaryKey`
 - The server can't substitute its own request keys for an account's, because clients check that the public key bundle is signed by the anchor they pinned
-- A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding a trusted OIDC issuer all require a fresh passkey assertion with user verification
+- A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding or removing a trusted OIDC issuer all require a fresh passkey assertion with user verification
+- Registering a passkey and signing in require user verification (a PIN or biometric), so a stolen security key isn't enough to sign in
 - A passkey change or password change normally requires only re-wrapping, not re-encrypting application data
 - A successful unwrap authenticates the wrapper contents, the passkey-derived PRF input, and the optional password in one step
 - Wrapping keys, static request keys, transport keys, and operation keys each use their own HKDF `info` string, so they are independent of each other

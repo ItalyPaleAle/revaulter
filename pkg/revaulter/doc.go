@@ -6,12 +6,13 @@ This package implements the client side of that protocol, exposing the same low-
 
 # Getting started
 
-Create a [Client] with the address of the server and a per-user request key, then invoke one of the operations.
+Create a [Client] with the address of the server, a per-user request key, and the user's ID, then invoke one of the operations.
 Every operation blocks until the user approves the request in their browser (or the context is canceled):
 
 	client, err := revaulter.New(revaulter.Options{
 		Server:     "https://revaulter.example.com",
 		RequestKey: os.Getenv("REVAULTER_REQUEST_KEY"),
+		UserID:     os.Getenv("REVAULTER_USER_ID"),
 	})
 	if err != nil {
 		panic(err)
@@ -33,8 +34,10 @@ The client then checks the server's anchor against it on every connection, witho
 
 Otherwise, clients pin the anchor on first contact (the same Trust On First Use, or TOFU, model used by SSH for host keys) and refuse to proceed if it ever changes.
 Pins are stored in a trust store shared with revaulter-cli, so an anchor pinned with "revaulter-cli trust" is already trusted by this package.
+Pins are per user, and the user ID always comes from [Options.UserID] or from the trust store, never from the server.
+[Options.UserID] is required when no anchor is pinned for the server yet, or when anchors for several users are. Otherwise, the client expects the user whose anchor is pinned.
 Because pinning an anchor is a security decision, [Client] fails closed the first time it contacts a server unless [Options.ConfirmAnchor] is set.
-Applications that can prompt a human should implement that callback; [AcceptAnchorOnFirstUse] pins whatever the server presents first, so it only protects later connections.
+Applications that can prompt a human should implement that callback. [AcceptAnchorOnFirstUse] pins whatever the server presents first, so it only protects later connections.
 
 [Revaulter]: https://github.com/italypaleale/revaulter
 */

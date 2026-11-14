@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -47,6 +48,24 @@ type TrustStoreEntry struct {
 // Anchor identity belongs to the user, not to any particular request key that routes traffic to them, so pins survive request-key rotations
 func TrustStoreKey(server, userID string) string {
 	return server + "|" + userID
+}
+
+// PinnedUserIDs returns the IDs of the users with an anchor pinned for the server, sorted
+func (ts *TrustStore) PinnedUserIDs(server string) []string {
+	prefix := TrustStoreKey(server, "")
+
+	ids := make([]string, 0, len(ts.Entries))
+	for key := range ts.Entries {
+		// A user ID never contains the separator, so a key that does belongs to another server whose address starts with this one
+		userID, ok := strings.CutPrefix(key, prefix)
+		if ok && userID != "" && !strings.Contains(userID, "|") {
+			ids = append(ids, userID)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return ids
 }
 
 // DefaultTrustStorePath returns the default path for the trust store

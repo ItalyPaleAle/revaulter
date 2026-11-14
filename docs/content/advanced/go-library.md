@@ -15,19 +15,20 @@ The package documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/italy
 
 ## Creating a client
 
-A client needs the address of a Revaulter server and a per-user request key, which is shown in the web UI after registration:
+A client needs the address of a Revaulter server, a per-user request key, which is shown in the web UI after registration, and the user ID shown in the web UI under **Settings → User**:
 
 ```go
 client, err := revaulter.New(revaulter.Options{
     Server:     "https://revaulter.example.com",
     RequestKey: os.Getenv("REVAULTER_REQUEST_KEY"),
+    UserID:     os.Getenv("REVAULTER_USER_ID"),
 })
 if err != nil {
     return err
 }
 ```
 
-If the user authenticates requests with [OIDC tokens](/docs/oidc-authentication/), pass a JWT from one of their trusted issuers as `OIDCToken` instead of `RequestKey`, and set `UserID` to the user ID shown in the web UI:
+If the user authenticates requests with [OIDC tokens](/docs/oidc-authentication/), pass a JWT from one of their trusted issuers as `OIDCToken` instead of `RequestKey`:
 
 ```go
 client, err := revaulter.New(revaulter.Options{
@@ -81,15 +82,16 @@ Without it, the client pins the anchor in the trust store shared with `revaulter
 client, err := revaulter.New(revaulter.Options{
     Server:     "https://revaulter.example.com",
     RequestKey: requestKey,
+    UserID:     userID,
     ConfirmAnchor: func(anchor revaulter.AnchorInfo) (bool, error) {
-        fmt.Printf("First contact with %s\nFingerprint:\n%s\n", anchor.Server, anchor.FormatFingerprint(2))
+        fmt.Printf("First contact with %s for user %s\nFingerprint:\n%s\n", anchor.Server, anchor.UserID, anchor.FormatFingerprint(2))
         // Ask the user to compare it with the fingerprint in the web UI, and return true to pin the anchor
         return promptUser()
     },
 })
 ```
 
-`revaulter.AcceptAnchorOnFirstUse` pins whatever the server presents on the first connection, so it only protects later connections.
+`revaulter.AcceptAnchorOnFirstUse` pins whatever the server presents on the first connection, so it only protects later connections. If the trust store starts empty on every run, such as in an ephemeral container, use `AnchorFingerprint` instead.
 
 ## Encrypting and decrypting
 

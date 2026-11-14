@@ -31,7 +31,7 @@ docker run --rm \
   -v revaulter-trust:/data \
   ghcr.io/italypaleale/revaulter-cli:2 trust \
   --server https://revaulter.example.com \
-  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
 ```
 
@@ -43,6 +43,7 @@ docker run --rm \
   ghcr.io/italypaleale/revaulter-cli:2 encrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label my-key \
   --algorithm A256GCM \
   --value SGVsbG8
@@ -65,7 +66,7 @@ revaulter-cli encrypt [flags]
 | `--server` | `-s` | Yes | Address of the Revaulter server (e.g. `https://revaulter.example.com`) |
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key (shown in the web UI after registration), or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Name of the key to use: 1 to 24 letters, digits, and `_ . + -` (case-insensitive) |
 | `--algorithm` | `-a` | Yes | AEAD algorithm identifier: `A256GCM` (alias `aes-256-gcm`) or `C20P` (alias `chacha20-poly1305`) |
 | `--message` | `-m` | One of `--message`, `--input`, or `--json` is required | The message to encrypt, as a UTF-8 string |
@@ -86,6 +87,7 @@ revaulter-cli encrypt [flags]
 revaulter-cli encrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
   --algorithm A256GCM \
   --message "Hello, world" \
@@ -98,6 +100,7 @@ revaulter-cli encrypt \
 revaulter-cli encrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
   --algorithm A256GCM \
   --input ./secret.bin
@@ -109,6 +112,7 @@ revaulter-cli encrypt \
 echo '{"value":"SGVsbG8"}' | revaulter-cli encrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
   --algorithm A256GCM \
   --json -
@@ -129,7 +133,7 @@ revaulter-cli decrypt [flags]
 | `--server` | `-s` | Yes | Address of the Revaulter server (e.g. `https://revaulter.example.com`) |
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key (shown in the web UI after registration), or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | When not using `--json` | Name of the key used to encrypt the value |
 | `--algorithm` | `-a` | When not using `--json` | AEAD algorithm identifier used to encrypt the value: `A256GCM` (alias `aes-256-gcm`) or `C20P` (alias `chacha20-poly1305`) |
 | `--value` | `-m` | One of `--value` or `--json` is required | The ciphertext to decrypt, base64-encoded |
@@ -151,6 +155,7 @@ revaulter-cli decrypt [flags]
 revaulter-cli decrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
   --algorithm A256GCM \
   --value <base64-ciphertext> \
@@ -165,6 +170,7 @@ revaulter-cli encrypt --message "secret" ... \
   | revaulter-cli decrypt \
     --server https://revaulter.example.com \
     --request-key AbCdEf0123456789GhIj \
+    --user-id 00000000-0000-0000-0000-000000000000 \
     --json - \
     --format raw
 ```
@@ -175,6 +181,7 @@ revaulter-cli encrypt --message "secret" ... \
 revaulter-cli decrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
   --algorithm A256GCM \
   --value <base64-ciphertext> \
@@ -204,7 +211,7 @@ revaulter-cli sign [flags]
 | `--server` | `-s` | Yes | Address of the Revaulter server |
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key, or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Name of the signing key: 1 to 24 letters, digits, and `_ . + -` (case-insensitive) |
 | `--algorithm` | `-a` | Yes | Signing algorithm identifier: `ES256`, `Ed25519`, or `Ed25519ph` |
 | `--input` | `-i` | One of `--input` or `--digest` is required | Path to the message file to sign; use `-` for stdin. With ES256 and Ed25519ph, the CLI hashes the file locally, so it can be of any size. With Ed25519, the file is limited to 100 KB |
@@ -226,6 +233,7 @@ Sign a file (default output is a JSON envelope containing the base64url `r || s`
 revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --input manifest.json
@@ -237,6 +245,7 @@ Sign data piped from stdin:
 echo "hello" | revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --input -
@@ -248,6 +257,7 @@ Sign a pre-computed SHA-256 digest, for tools that already hash the data:
 revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --digest d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592
@@ -259,6 +269,7 @@ Emit a compact JWS over a file, merging a custom `kid` into the protected header
 revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --input manifest.json \
@@ -272,6 +283,7 @@ Write only the raw 64-byte `r || s` signature to a file, for pipelines that veri
 revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --input manifest.json \
@@ -301,6 +313,14 @@ Without `--fingerprint`, the CLI fetches the anchor from the server and pins it 
 
 If the anchor is already pinned and matches, the command exits successfully. If a different anchor is pinned, `--fingerprint` fails unless you also pass `--replace`.
 
+#### Pinned users
+
+Anchors are pinned per user, so commands need your user ID, shown in the web UI under **Settings → User**:
+
+- Until an anchor is pinned for the server, pass it with `--user-id`.
+- After that, commands use the user whose anchor is pinned, so you can leave `--user-id` out.
+- If you pin anchors for several users on the same server, pass `--user-id` every time.
+
 The default trust store path is `<user-config-dir>/revaulter-cli/trust.json` (e.g. `~/.config/revaulter-cli/trust.json` on Linux). Override it with the `TRUST_STORE_PATH` environment variable or the `--trust-store` flag.
 
 | Flag | Short | Required | Description |
@@ -310,7 +330,7 @@ The default trust store path is `<user-config-dir>/revaulter-cli/trust.json` (e.
 | `--replace` | | No | Replace a different anchor that's already pinned for the user. Requires `--fingerprint` |
 | `--request-key` | `-k` | Unless `--fingerprint` is set | Per-user request key used to authenticate with the server, or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | Unless `--fingerprint` is set | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | With `--fingerprint` or OIDC tokens | ID of the user, as shown in the web UI. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--user-id` | | Until an anchor is pinned, with `--fingerprint`, and with OIDC tokens | ID of the user, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) |
 | `--trust-store` | | No | Path to the anchor trust store file (defaults to `<user-config-dir>/revaulter-cli/trust.json`) |
 | `--yes` | `-y` | No | Pin the server's anchor without prompting, trusting the server on first contact |
 | `--insecure` | | No | Skip TLS certificate validation |
@@ -322,7 +342,7 @@ The default trust store path is `<user-config-dir>/revaulter-cli/trust.json` (e.
 ```bash
 revaulter-cli trust \
   --server https://revaulter.example.com \
-  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
 ```
 
@@ -331,7 +351,8 @@ revaulter-cli trust \
 ```bash
 revaulter-cli trust \
   --server https://revaulter.example.com \
-  --request-key AbCdEf0123456789GhIj
+  --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000
 ```
 
 > The `encrypt`, `decrypt`, `sign`, and `ssh-agent` commands also accept `--trust-store` to point at a non-default trust store, and `--no-trust-store` to skip anchor verification entirely (equivalent to SSH's `StrictHostKeyChecking=no`).
@@ -357,7 +378,7 @@ For a full setup walkthrough (including installing the public key in `authorized
 | `--server` | `-s` | Yes | Address of the Revaulter server |
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key, or a JWT from a trusted OIDC issuer. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. See [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
+| `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Logical key label for the signing key |
 | `--algorithm` | `-a` | No | Signing algorithm: `ES256` (default) or `Ed25519`. `Ed25519ph` is not supported by the SSH agent |
 | `--socket` | | No | Path to the Unix socket (defaults to `$XDG_RUNTIME_DIR/revaulter/ssh-agent-<key-label>.sock`, or a private per-user directory under `$TMPDIR` if `XDG_RUNTIME_DIR` is unset). The socket is created with `0600` permissions |
@@ -376,6 +397,7 @@ For a full setup walkthrough (including installing the public key in `authorized
 revaulter-cli ssh-agent \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label ssh-main \
   --algorithm ES256
 ```

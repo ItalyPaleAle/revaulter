@@ -20,6 +20,10 @@ const MaxPayloadSize = 100 << 10
 // DefaultUserAgent is the value of the User-Agent header sent by clients that don't configure one
 var DefaultUserAgent = "RevaulterGo/" + buildinfo.AppVersion
 
+// ErrUserIDRequired is returned when [Options.UserID] isn't set, and the client can't take the user ID from the trust store
+// This happens when the trust store has no anchor pinned for the server yet, or anchors for several users, and when the request key is for a user other than the one pinned
+var ErrUserIDRequired = clientcore.ErrUserIDRequired
+
 // AnchorInfo describes the anchor a server advertises, as presented to [AnchorConfirmFunc]
 type AnchorInfo struct {
 	// Server is the address of the server the anchor belongs to
@@ -42,8 +46,10 @@ type AnchorConfirmFunc func(anchor AnchorInfo) (bool, error)
 
 // AcceptAnchorOnFirstUse is an [AnchorConfirmFunc] that accepts any anchor presented on first contact
 // It makes pinning fully automatic, at the cost of trusting the network on the very first connection to a server - every subsequent connection is still verified against the pin
+// The first connection requires [Options.UserID], so the server can't choose which user's anchor is pinned
 // Applications that can involve a human in the decision should present [AnchorInfo.Fingerprint] to the user instead
 // Applications that know the user's anchor fingerprint should set [Options.AnchorFingerprint] instead, which never trusts the network
+// That's also the option for applications whose trust store starts empty on every run, such as in ephemeral containers, which get no protection from pinning on first use
 func AcceptAnchorOnFirstUse(_ AnchorInfo) (bool, error) {
 	return true, nil
 }
@@ -64,9 +70,12 @@ type Options struct {
 	// Implementations should cache tokens until they're about to expire
 	// Exactly one of RequestKey, OIDCToken, and OIDCTokenProvider must be set, and OIDCTokenProvider requires UserID
 	OIDCTokenProvider func(ctx context.Context) string
-	// ID of the user the requests are for, as shown in the Revaulter web interface
-	// It's required with OIDC tokens (optional with RequestKey)
+	// ID of the user the requests are for, as shown in the Revaulter web interface under Settings → User
 	// When set, the server checks that it matches the user the credential belongs to
+	// It's required with OIDC tokens
+	// With RequestKey and the trust store, it's required when the trust store has no anchor pinned for the server yet, or anchors for several users
+	// Otherwise, the client expects the user whose anchor is pinned, and fails with [ErrUserIDRequired] if the request key is for another user
+	// It's optional with AnchorFingerprint and NoTrustStore
 	UserID string
 
 	// Optional pre-configured HTTP client

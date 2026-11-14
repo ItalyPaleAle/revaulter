@@ -27,7 +27,7 @@ In the web UI, open **Settings → User**, and copy the `revaulter-cli trust` co
 ```sh
 revaulter-cli trust \
   --server https://revaulter.example.com \
-  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
 ```
 
@@ -40,6 +40,7 @@ The default algorithm is `ES256`, but `Ed25519` is also supported:
 revaulter-cli ssh-agent \
   --server https://revaulter.example.com \
   --request-key "$REVAULTER_REQUEST_KEY" \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label ssh-main \
   --algorithm ES256
 ```
@@ -56,6 +57,7 @@ You can also choose a socket path yourself:
 revaulter-cli ssh-agent \
   --server https://revaulter.example.com \
   --request-key "$REVAULTER_REQUEST_KEY" \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label ssh-main \
   --socket "$HOME/.revaulter/ssh-agent.sock"
 

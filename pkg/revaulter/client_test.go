@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/clienttest"
 )
 
@@ -61,6 +62,7 @@ func TestNewValidatesOptions(t *testing.T) {
 		client, err := New(Options{
 			Server:     "https://revaulter.example.com/",
 			RequestKey: "key",
+			UserID:     "user-1",
 		})
 		require.NoError(t, err)
 		require.Equal(t, "https://revaulter.example.com", client.Server())
@@ -521,4 +523,87 @@ func TestAnchorFingerprintOptionValidation(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestUserIDFromTrustStore(t *testing.T) {
+	srv := clienttest.NewServer(t)
+	path := filepath.Join(t.TempDir(), "trust.json")
+
+	newClient := func(t *testing.T, trustStorePath string, userID string) (*Client, error) {
+		t.Helper()
+
+		return New(Options{
+			Server:         srv.URL,
+			RequestKey:     clienttest.RequestKey,
+			UserID:         userID,
+			HTTPClient:     srv.HTTPClient(),
+			TrustStorePath: trustStorePath,
+			ConfirmAnchor:  AcceptAnchorOnFirstUse,
+		})
+	}
+	encrypt := func(t *testing.T, client *Client) error {
+		t.Helper()
+
+		_, err := client.Encrypt(t.Context(), EncryptRequest{
+			KeyLabel:  "my-key",
+			Algorithm: AlgorithmA256GCM,
+			Plaintext: []byte("hello"),
+		})
+		return err
+	}
+
+	t.Run("first contact requires the user ID", func(t *testing.T) {
+		_, err := newClient(t, path, "")
+		require.ErrorIs(t, err, ErrUserIDRequired)
+	})
+
+	t.Run("first contact with the user ID pins the anchor", func(t *testing.T) {
+		client, err := newClient(t, path, clienttest.UserID)
+		require.NoError(t, err)
+		err = encrypt(t, client)
+		require.NoError(t, err)
+
+		ts, err := clientcore.LoadTrustStore(path)
+		require.NoError(t, err)
+		require.Equal(t, []string{clienttest.UserID}, ts.PinnedUserIDs(srv.URL))
+	})
+
+	t.Run("later connections expect the pinned user", func(t *testing.T) {
+		client, err := newClient(t, path, "")
+		require.NoError(t, err)
+		err = encrypt(t, client)
+		require.NoError(t, err)
+	})
+
+	t.Run("a request key for another user than the pinned one is refused", func(t *testing.T) {
+		ts := &clientcore.TrustStore{
+			Entries: map[string]clientcore.TrustStoreEntry{
+				clientcore.TrustStoreKey(srv.URL, "user-2"): {Fingerprint: srv.AnchorFingerprint()},
+			},
+		}
+		otherPath := filepath.Join(t.TempDir(), "trust.json")
+		err := clientcore.SaveTrustStore(otherPath, ts)
+		require.NoError(t, err)
+
+		client, err := newClient(t, otherPath, "")
+		require.NoError(t, err)
+		err = encrypt(t, client)
+		require.ErrorIs(t, err, ErrUserIDRequired)
+	})
+
+	t.Run("pins for several users require the user ID", func(t *testing.T) {
+		ts, err := clientcore.LoadTrustStore(path)
+		require.NoError(t, err)
+		ts.Entries[clientcore.TrustStoreKey(srv.URL, "user-2")] = clientcore.TrustStoreEntry{Fingerprint: srv.AnchorFingerprint()}
+		err = clientcore.SaveTrustStore(path, ts)
+		require.NoError(t, err)
+
+		_, err = newClient(t, path, "")
+		require.ErrorIs(t, err, ErrUserIDRequired)
+
+		client, err := newClient(t, path, clienttest.UserID)
+		require.NoError(t, err)
+		err = encrypt(t, client)
+		require.NoError(t, err)
+	})
 }

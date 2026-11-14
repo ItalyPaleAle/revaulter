@@ -98,9 +98,7 @@ func terminalAnchorConfirmer() clientcore.ConfirmAnchorFunc {
 		return nil
 	}
 
-	return func(server, _, fingerprint string) (bool, error) {
-		return cliutil.AnchorPrompt(server, fingerprint)
-	}
+	return cliutil.AnchorPrompt
 }
 
 // resolveRequestKey returns the request key to authenticate with, given the values of --request-key and --request-key-file

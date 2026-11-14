@@ -24,6 +24,9 @@ import (
 // DefaultUserAgent is the User-Agent header sent by clients that do not configure one
 var DefaultUserAgent = "Revaulter/" + buildinfo.AppVersion
 
+// ErrUserIDRequired is returned when the client isn't configured with a user ID, and it can't take the user ID from the trust store
+var ErrUserIDRequired = errors.New("the user ID is required")
+
 // ConfirmAnchorFunc is invoked on first contact with a server, before its anchor is pinned in the trust store
 // Implementations return true to accept the fingerprint, or an error to abort
 // A nil ConfirmAnchorFunc makes the client fail closed on first contact, which is what non-interactive callers want
@@ -44,8 +47,11 @@ type Config struct {
 	// Exactly one of RequestKey, OIDCToken, and OIDCTokenProvider must be set, and OIDCTokenProvider requires UserID
 	OIDCTokenProvider func(ctx context.Context) string
 	// ID of the user the requests are for
-	// It's required with OIDC tokens, and optional with RequestKey
 	// When set, the server checks that it matches the user the credential belongs to
+	// It's required with OIDC tokens
+	// With RequestKey and the trust store, it's required when the trust store has no anchor pinned for the server, or anchors for several users
+	// Otherwise, the client expects the user whose anchor is pinned
+	// It's optional with AnchorFingerprint and NoTrustStore
 	UserID string
 
 	// Optional pre-configured HTTP client
@@ -80,8 +86,10 @@ type Client struct {
 	server        string
 	authorization func(ctx context.Context) (string, error)
 	userID        string
-	httpClient    *http.Client
-	log           *slog.Logger
+	// When userID is empty, the ID of the only user whose anchor is pinned for the server
+	pinnedUserID string
+	httpClient   *http.Client
+	log          *slog.Logger
 
 	anchorFingerprint string
 	trustStorePath    string
@@ -106,6 +114,11 @@ func NewClient(cfg Config) (*Client, error) {
 		return nil, err
 	}
 
+	pinnedUserID, err := userIDFromTrustStore(cfg, server, anchorFingerprint)
+	if err != nil {
+		return nil, err
+	}
+
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -126,6 +139,7 @@ func NewClient(cfg Config) (*Client, error) {
 		server:            server,
 		authorization:     authorization,
 		userID:            cfg.UserID,
+		pinnedUserID:      pinnedUserID,
 		httpClient:        httpClient,
 		log:               log,
 		anchorFingerprint: anchorFingerprint,
@@ -158,6 +172,36 @@ func expectedAnchorFingerprint(cfg Config) (string, error) {
 	}
 
 	return fp, nil
+}
+
+// userIDFromTrustStore returns the ID of the user to expect when the client isn't configured with one, which is the only user whose anchor is pinned for the server
+// The user ID must never come from the server: a malicious server could answer for a user with no pin yet, turning an anchor mismatch into a first contact, or for another user whose pin matches its keys
+// It returns an empty string when the client is configured with a user ID, or doesn't use the trust store
+func userIDFromTrustStore(cfg Config, server string, anchorFingerprint string) (string, error) {
+	// With an anchor fingerprint, the anchor is fixed and the server can't answer for another user
+	if cfg.UserID != "" || cfg.NoTrustStore || anchorFingerprint != "" {
+		return "", nil
+	}
+
+	path, err := ResolveTrustStorePath(cfg.TrustStorePath)
+	if err != nil {
+		return "", err
+	}
+
+	ts, err := LoadTrustStore(path)
+	if err != nil {
+		return "", err
+	}
+
+	pinned := ts.PinnedUserIDs(server)
+	switch len(pinned) {
+	case 0:
+		return "", fmt.Errorf("%w because no anchor is pinned for %s yet - use the ID shown in the web UI under Settings → User", ErrUserIDRequired, server)
+	case 1:
+		return pinned[0], nil
+	default:
+		return "", fmt.Errorf("%w because anchors for several users are pinned for %s - use the ID shown in the web UI under Settings → User", ErrUserIDRequired, server)
+	}
 }
 
 // Server returns the address of the server the client is configured to use

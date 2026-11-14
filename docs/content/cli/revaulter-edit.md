@@ -110,7 +110,7 @@ All subcommands accept these flags, except where noted.
 | `--server` | `-s` | Yes | Address of the Revaulter server (e.g. `https://revaulter.example.com`). Can also be passed as env var `REVAULTER_SERVER` |
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key (shown in the web UI after registration), or a JWT from a trusted OIDC issuer. Can also be passed as env var `REVAULTER_REQUEST_KEY`. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key, or a JWT from a trusted OIDC issuer. A JWT is read from the file again for every request, so it can be a token that's refreshed in place, such as a Kubernetes service account token, even while you're editing. Can also be passed as env var `REVAULTER_REQUEST_KEY_FILE`. Mutually exclusive with `--request-key` |
-| `--user-id` | | Only with OIDC tokens | ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT from a trusted OIDC issuer. Can also be passed as env var `REVAULTER_USER_ID` |
+| `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](/cli/revaulter-cli/#pinned-users). Can also be passed as env var `REVAULTER_USER_ID` |
 | `--key-label` | `-l` | For new files | Logical key label used to wrap the file's encryption key. Can also be passed as env var `REVAULTER_KEY_LABEL`. Files that already exist carry their own label, which always wins |
 | `--algorithm` | `-a` | No | Algorithm used to wrap the file's encryption key: `A256GCM` (default) or `C20P` |
 | `--editor` | | No | For `edit` only: editor to launch. Defaults to the `VISUAL` or `EDITOR` env var |
@@ -133,6 +133,7 @@ Set the connection details once, then keep the commands short:
 ```bash
 export REVAULTER_SERVER="https://revaulter.example.com"
 export REVAULTER_REQUEST_KEY="AbCdEf0123456789GhIj"
+export REVAULTER_USER_ID="00000000-0000-0000-0000-000000000000"
 export REVAULTER_KEY_LABEL="notes"
 ```
 
@@ -184,7 +185,7 @@ docker run --rm \
   -v revaulter-trust:/data \
   ghcr.io/italypaleale/revaulter-cli:2 trust \
   --server https://revaulter.example.com \
-  --user-id 8d3c7f52-1b6e-4c39-a0f4-5e2d9b7a6c10 \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
 ```
 
@@ -193,12 +194,12 @@ Then read and write files. These commands need no terminal, so they work in scri
 ```bash
 docker run --rm \
   -v revaulter-trust:/data -v "$PWD:/work" \
-  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY \
+  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
   ghcr.io/italypaleale/revaulter-edit:2 cat /work/secrets.txt
 
 docker run --rm -i \
   -v revaulter-trust:/data -v "$PWD:/work" \
-  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_KEY_LABEL \
+  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID -e REVAULTER_KEY_LABEL \
   ghcr.io/italypaleale/revaulter-edit:2 write /work/secrets.txt < secrets.txt
 ```
 
@@ -206,11 +207,11 @@ To edit a file on the host, use the same two commands. Only your own editor writ
 
 ```bash
 docker run --rm -v revaulter-trust:/data -v "$PWD:/work" \
-  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY \
+  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
   ghcr.io/italypaleale/revaulter-edit:2 cat /work/secrets.txt > /tmp/secrets
 "$EDITOR" /tmp/secrets
 docker run --rm -i -v revaulter-trust:/data -v "$PWD:/work" \
-  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY \
+  -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
   ghcr.io/italypaleale/revaulter-edit:2 write /work/secrets.txt < /tmp/secrets
 ```
 

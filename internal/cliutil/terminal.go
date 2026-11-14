@@ -29,8 +29,8 @@ func IsInteractiveTerminal() bool {
 
 // AnchorPrompt asks the user on stderr to accept a server's anchor fingerprint on first contact
 // Callers must check IsInteractiveTerminal first: prompting without a TTY would block or read from a pipe
-func AnchorPrompt(server string, fingerprint string) (bool, error) {
-	fmt.Fprintf(os.Stderr, "First contact with %s.\n", server)
+func AnchorPrompt(server string, userID string, fingerprint string) (bool, error) {
+	fmt.Fprintf(os.Stderr, "First contact with %s for user %s.\n", server, userID)
 	fmt.Fprintf(os.Stderr, "Anchor fingerprint:\n%s\n", clientcore.FormatFingerprint(fingerprint, 2))
 	fmt.Fprintf(os.Stderr, "Check that it matches the fingerprint shown in the web UI under Settings → User.\n")
 	fmt.Fprint(os.Stderr, "Pin this anchor? [y/N]: ")

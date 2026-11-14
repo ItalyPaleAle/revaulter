@@ -53,9 +53,14 @@ func (c *Client) FetchPubkeyBundle(ctx context.Context) (*PubkeyResponse, error)
 		return nil, err
 	}
 
-	// The server should never return the keys of a different user than the one the client asked for, but refuse them if it does
-	if c.userID != "" && resp.UserID != c.userID {
+	switch {
+	case c.userID != "" && resp.UserID != c.userID:
+		// The server should never return the keys of a different user than the one the client asked for, but refuse them if it does
 		return nil, fmt.Errorf("server returned the public keys of user %q, but the client is configured for user %q", resp.UserID, c.userID)
+	case c.pinnedUserID != "" && resp.UserID != c.pinnedUserID:
+		// Either the credential is for another user, or the server is answering for a user of its choice
+		// The error doesn't repeat the user ID the server sent, so it can't be copied into the configuration
+		return nil, fmt.Errorf("%w because the credential isn't for user %q, whose anchor is pinned for %s - if it's for another user, use the ID shown in the web UI under Settings → User", ErrUserIDRequired, c.pinnedUserID, c.server)
 	}
 
 	return resp, nil
@@ -213,11 +218,11 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, confirm ConfirmAnchorFunc) (changed bool, err error) {
 	if len(resp.AnchorEs384PublicKey) == 0 || resp.AnchorMldsa87PublicKey == "" ||
 		resp.PubkeyBundleSignatureEs384 == "" || resp.PubkeyBundleSignatureMldsa87 == "" {
-		return false, errors.New("server did not return a hybrid anchor bundle; refusing to proceed (use --no-trust-store to override)")
+		return false, errors.New("server did not return a hybrid anchor bundle - refusing to proceed (use --no-trust-store to override)")
 	}
 
 	if resp.UserID == "" {
-		return false, errors.New("server did not return userId; refusing to proceed (use --no-trust-store to override)")
+		return false, errors.New("server did not return userId - refusing to proceed (use --no-trust-store to override)")
 	}
 
 	es384Pub, mldsa87PubBytes, err := ParseAnchorPubkeysFromWire(resp.AnchorEs384PublicKey, resp.AnchorMldsa87PublicKey)

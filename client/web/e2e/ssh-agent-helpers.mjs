@@ -93,7 +93,7 @@ async function waitForOutput(getOutput, predicate, errorMessage, timeoutMs = 30_
     throw new Error(`${errorMessage}\nSTDOUT:\n${output.stdout}\nSTDERR:\n${output.stderr}`)
 }
 
-export async function runCLITrust({ requestKey, trustStorePath, server = defaultServerURL }) {
+export async function runCLITrust({ requestKey, userId, trustStorePath, server = defaultServerURL }) {
     const trustRun = spawnCaptured(
         'go',
         [
@@ -104,6 +104,8 @@ export async function runCLITrust({ requestKey, trustStorePath, server = default
             server,
             '--request-key',
             requestKey,
+            '--user-id',
+            userId,
             '--trust-store',
             trustStorePath,
             '--yes',

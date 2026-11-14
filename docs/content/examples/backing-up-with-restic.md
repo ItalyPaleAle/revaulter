@@ -27,6 +27,7 @@ weight: 35
     revaulter-cli encrypt \
       --server https://revaulter.example.com \
       --request-key AbCdEf0123456789GhIj \
+      --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label restic-pw \
       --algorithm A256GCM \
       --input /tmp/restic-pw \
@@ -51,6 +52,7 @@ set -euo pipefail
 revaulter-cli decrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --json /etc/restic/pw-wrapped.json \
   --format raw \
   --note "restic backup" \

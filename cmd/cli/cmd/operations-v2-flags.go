@@ -95,7 +95,7 @@ func (f *v2OperationFlagsBase) BindBase(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.RequestKeyFile, "request-key-file", "", "Path to a file containing the per-user request key, mutually exclusive with --request-key")
 	cmd.MarkFlagsMutuallyExclusive("request-key", "request-key-file")
 	cmd.MarkFlagsOneRequired("request-key", "request-key-file")
-	cmd.Flags().StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT")
+	cmd.Flags().StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI under Settings → User. Required the first time you connect to a server, and when the request key is a JWT")
 
 	// Each operation marks --key-label required (or accepts it from --json) in its own BindToCommand
 	cmd.Flags().StringVarP(&f.KeyLabel, "key-label", "l", "", "Logical key label used for v2 key derivation")

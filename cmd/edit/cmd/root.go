@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -22,10 +25,10 @@ Opening a file, to read it or to edit it, asks Revaulter to unwrap the key, whic
 
 Running the command with a file and no sub-command opens it in EDITOR.`,
 		Example: `  # Edit a file, creating it if it does not exist
-  revaulter-edit --server https://revaulter.example.com --request-key "REQUEST_KEY" --key-label notes secrets.txt
+  revaulter-edit --server https://revaulter.example.com --request-key "REQUEST_KEY" --user-id "USER_ID" --key-label notes secrets.txt
 
   # Print the contents of a file
-  revaulter-edit cat --server https://revaulter.example.com --request-key "REQUEST_KEY" secrets.txt`,
+  revaulter-edit cat --server https://revaulter.example.com --request-key "REQUEST_KEY" --user-id "USER_ID" secrets.txt`,
 		Args:          cobra.ArbitraryArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -73,6 +76,10 @@ func Run() bool {
 
 	// Run the command
 	err := rootCmd.ExecuteContext(ctx)
+	if errors.Is(err, clientcore.ErrUserIDRequired) {
+		// Tell the user how to pass the user ID
+		err = fmt.Errorf("%w (pass it with --user-id, or set "+envUserID+")", err)
+	}
 	if err != nil {
 		log.Error(err.Error())
 		return false

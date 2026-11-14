@@ -266,7 +266,7 @@ export async function webauthnLoginWithPrf(args: {
         : {
               challenge: asBuf(base64UrlToBytes(args.challenge)),
               timeout: 60_000,
-              userVerification: 'preferred',
+              userVerification: 'required',
               extensions: {
                   prf: {
                       eval: {

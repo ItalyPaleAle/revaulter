@@ -1027,7 +1027,7 @@ async function doAddPasskey(name: string) {
             options: {
                 publicKey: {
                     allowCredentials: [{ type: 'public-key', id: cred.id }],
-                    userVerification: 'preferred',
+                    userVerification: 'required',
                 },
             },
         })

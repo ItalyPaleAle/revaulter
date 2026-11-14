@@ -93,7 +93,7 @@ If the anchor is already pinned and matches, the command confirms it and exits s
 	cmd.Flags().StringVarP(&impl.RequestKey, "request-key", "k", "", "Per-user request key used to authenticate with the server, or a JWT from a trusted OIDC issuer (which requires --user-id). Required unless --fingerprint is set. Mutually exclusive with --request-key-file")
 	cmd.Flags().StringVar(&impl.RequestKeyFile, "request-key-file", "", "Path to a file containing the per-user request key, mutually exclusive with --request-key")
 	cmd.MarkFlagsMutuallyExclusive("request-key", "request-key-file")
-	cmd.Flags().StringVar(&impl.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI. Required with --fingerprint and when the request key is a JWT")
+	cmd.Flags().StringVar(&impl.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI under Settings → User. Required unless an anchor is already pinned for the server, with --fingerprint, and when the request key is a JWT")
 	cmd.Flags().StringVar(&impl.Fingerprint, "fingerprint", "", "Anchor fingerprint to pin, as shown in the web UI under Settings → User. Requires --user-id")
 	cmd.Flags().BoolVar(&impl.Replace, "replace", false, "Replace a different anchor that is already pinned for the user. Requires --fingerprint")
 	cmd.Flags().BoolVar(&impl.Insecure, "insecure", false, "Skip TLS certificate validation when connecting to the Revaulter server")
@@ -293,7 +293,7 @@ func (c *trustCmd) anchorConfirmer() clientcore.ConfirmAnchorFunc {
 	// Prompt the user for confirmation
 	reader := bufio.NewReader(os.Stdin)
 	return func(server, userID, fingerprint string) (bool, error) {
-		fmt.Fprintf(os.Stderr, "First contact with %s (user %s).\n", server, userID)
+		fmt.Fprintf(os.Stderr, "First contact with %s for user %s.\n", server, userID)
 		fmt.Fprintf(os.Stderr, "Anchor fingerprint:\n%s\n", clientcore.FormatFingerprint(fingerprint, 2))
 		fmt.Fprintf(os.Stderr, "Check that it matches the fingerprint shown in the web UI under Settings → User.\n")
 		fmt.Fprint(os.Stderr, "Pin this anchor? [y/N]: ")
