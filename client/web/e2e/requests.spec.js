@@ -48,7 +48,7 @@ test('seeded encrypt request appears in the list', { tag: '@requeststream' }, as
     try {
         await expect(page.getByText('Encrypt', { exact: true }).last()).toBeVisible()
         await expect(page.getByText('disk-key')).toBeVisible()
-        await expect(page.getByText(/from\s+203\.0\.113\.20/)).toBeVisible()
+        await expect(page.getByText('203.0.113.20')).toBeVisible()
         await expect(page.getByText('boot unlock')).toBeVisible()
     } finally {
         await auth.passkey.dispose()
@@ -277,9 +277,14 @@ test('a request shows its verification code, which switches between emojis and t
         await seedPendingRequest(request, { ...seedData, keyLabel: 'code-key-1' })
 
         const first = page.locator('.operation-card').filter({ hasText: 'code-key-1' })
-        await expect(first.getByText('A256GCM')).toBeVisible()
-        await expect(first.getByText('via request key')).toBeVisible()
         await expect(first.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+
+        // Clicking the operation icon opens the details modal with the algorithm and auth method
+        await first.getByRole('button', { name: 'View Encrypt request details for code-key-1' }).click()
+        const dialog = page.getByRole('dialog')
+        await expect(dialog.getByText('A256GCM')).toBeVisible()
+        await expect(dialog.getByText('Request key')).toBeVisible()
+        await dialog.getByRole('button', { name: 'Close request details' }).click()
 
         // Emojis are shown by default, and clicking the code switches to text
         const firstCode = first.getByRole('button', { name: /^Verification code/ })
@@ -366,10 +371,12 @@ test('OIDC requests show the subject and issuer of the token', { tag: '@requests
         })
 
         const card = page.locator('.operation-card').filter({ hasText: 'release' })
-        await expect(card.getByText('Ed25519')).toBeVisible()
-        await expect(card.getByText('via OIDC')).toBeVisible()
-        await expect(card.getByText('repo:acme/app:ref:refs/tags/v3.1.0')).toBeVisible()
-        await expect(card.getByText(/issued by\s+https:\/\/token\.actions\.githubusercontent\.com/)).toBeVisible()
+        await card.getByRole('button', { name: 'View Sign request details for release' }).click()
+        const dialog = page.getByRole('dialog')
+        await expect(dialog.getByText('Ed25519')).toBeVisible()
+        await expect(dialog.getByText('OIDC', { exact: true })).toBeVisible()
+        await expect(dialog.getByText('repo:acme/app:ref:refs/tags/v3.1.0')).toBeVisible()
+        await expect(dialog.getByText('https://token.actions.githubusercontent.com')).toBeVisible()
     } finally {
         await auth.passkey.dispose()
     }
