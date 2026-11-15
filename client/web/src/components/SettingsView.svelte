@@ -1,6 +1,5 @@
 <script lang="ts">
 import { formatDistanceToNowStrict } from 'date-fns'
-import { tick } from 'svelte'
 
 import AuditLogTab from '$components/AuditLogTab.svelte'
 import Button from '$components/Button.svelte'
@@ -9,6 +8,7 @@ import RequestAuthTab from '$components/RequestAuthTab.svelte'
 import SigningKeysTab from '$components/SigningKeysTab.svelte'
 import TextField from '$components/TextField.svelte'
 
+import { appVersion } from '$lib/app-version'
 import { type StoredKeysCheck, trustCommand } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
@@ -38,7 +38,6 @@ interface Props {
     error: string | null
     errorHelpHref: string | null
     success: string | null
-    onClose: () => void
     onUpdateDisplayName: (name: string) => Promise<void>
     onRegenerateRequestKey: () => Promise<void>
     onSetRequestAuthMethods: (methods: V2RequestAuthMethods) => Promise<void>
@@ -81,7 +80,6 @@ let {
     error,
     errorHelpHref,
     success,
-    onClose,
     onUpdateDisplayName,
     onRegenerateRequestKey,
     onSetRequestAuthMethods,
@@ -101,6 +99,7 @@ let {
 }: Props = $props()
 
 let activeTab = $state<SettingsTab>('user')
+let mobileMenuOpen = $state(false)
 
 let editingDisplayName = $state(false)
 let editDisplayNameValue = $state('')
@@ -133,69 +132,9 @@ async function copyTrustCommand() {
     }, 2000)
 }
 
-let dialogElement: HTMLElement | undefined = $state()
-let closeButton: HTMLButtonElement | undefined = $state()
-
-const focusableSelector = [
-    'a[href]',
-    'button:not([disabled])',
-    'textarea:not([disabled])',
-    'input:not([disabled])',
-    'select:not([disabled])',
-    '[tabindex]:not([tabindex="-1"])',
-].join(',')
-
-$effect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-            onClose()
-            return
-        }
-
-        if (event.key !== 'Tab' || !dialogElement) {
-            return
-        }
-
-        const focusable = Array.from(dialogElement.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-            (element) => {
-                return element.offsetParent !== null || element === document.activeElement
-            }
-        )
-        if (focusable.length === 0) {
-            event.preventDefault()
-            dialogElement.focus()
-            return
-        }
-
-        const first = focusable[0]
-        const last = focusable[focusable.length - 1]
-        if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault()
-            last.focus()
-            return
-        }
-        if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault()
-            first.focus()
-        }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-        document.removeEventListener('keydown', handleKeyDown)
-    }
-})
-
-$effect(() => {
-    void (async () => {
-        await tick()
-        closeButton?.focus()
-    })()
-})
-
 function setActiveTab(val: SettingsTab) {
     activeTab = val
+    mobileMenuOpen = false
     error = null
     success = null
 }
@@ -290,15 +229,23 @@ function formatTimestamp(value: number | string): string {
     return formatDistanceToNowStrict(date, { addSuffix: true })
 }
 
-const tabs: { id: SettingsTab; label: string; icon: string }[] = [
-    { id: 'user', label: 'User', icon: 'user' },
-    { id: 'request-auth', label: 'Request auth', icon: 'key-round' },
-    { id: 'ip-restrictions', label: 'Firewall', icon: 'brick-wall-shield' },
-    { id: 'password', label: 'Password', icon: 'lock-closed' },
-    { id: 'passkeys', label: 'Passkeys', icon: 'shield' },
-    { id: 'signing-keys', label: 'Signing keys', icon: 'lock-keyhole' },
-    { id: 'audit-log', label: 'Audit log', icon: 'scroll-text' },
+const tabSections: { id: SettingsTab; label: string; icon: string }[][] = [
+    [
+        { id: 'user', label: 'User', icon: 'user' },
+        { id: 'passkeys', label: 'Passkeys', icon: 'shield' },
+        { id: 'password', label: 'Password', icon: 'lock-closed' },
+    ],
+    [{ id: 'signing-keys', label: 'Signing keys', icon: 'lock-keyhole' }],
+    [
+        { id: 'request-auth', label: 'Request auth', icon: 'key-round' },
+        { id: 'ip-restrictions', label: 'Firewall', icon: 'brick-wall-shield' },
+    ],
+    [{ id: 'audit-log', label: 'Audit logs', icon: 'scroll-text' }],
 ]
+
+const allTabs = tabSections.flat()
+let activeTabMeta = $derived(allTabs.find((tab) => tab.id === activeTab) ?? allTabs[0])
+const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ? appVersion : `v${appVersion}`
 </script>
 
 {#snippet otherPasskeysNotice()}
@@ -315,49 +262,78 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
     {/if}
 {/snippet}
 
-<div class="fixed inset-0 z-40 bg-neutral-950/50 backdrop-blur-sm"></div>
-<section class="fixed inset-0 z-50 flex items-center justify-center px-4 py-6">
-    <div
-        bind:this={dialogElement}
-        class="flex h-[95vh] md:h-[88vh] w-[95vw] md:w-[88vw] flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="settings-title"
-        tabindex="-1"
-    >
-        <!-- Header -->
-        <div class="flex items-center justify-between gap-4 border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
-            <div id="settings-title" class="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-neutral-50">
-                <Icon icon="settings" title="Settings" size="4" />
-                Settings
+<div class="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
+    <!-- Left sidebar -->
+    <aside class="flex flex-col md:w-56 md:shrink-0">
+        <!-- Mobile collapsible menu trigger -->
+        <Button
+            variant="secondary"
+            class="flex w-full items-center justify-between md:hidden"
+            ariaLabel="Toggle settings menu"
+            onclick={() => {
+                mobileMenuOpen = !mobileMenuOpen
+            }}
+        >
+            <span class="inline-flex items-center gap-2">
+                <Icon icon={activeTabMeta.icon} title="" size="4" />
+                {activeTabMeta.label}
+            </span>
+            <Icon icon={mobileMenuOpen ? 'x' : 'menu'} title="" size="4" />
+        </Button>
+
+        <div
+            class={`${mobileMenuOpen ? 'mt-2 flex' : 'hidden'} flex-col justify-between rounded-xl border border-neutral-200 bg-white p-3 md:mt-0 md:flex md:min-h-112 dark:border-neutral-800 dark:bg-neutral-900`}
+        >
+            <nav aria-label="Settings" class="flex flex-col">
+                {#each tabSections as section, sectionIdx (sectionIdx)}
+                    <div
+                        class={`flex flex-col gap-0.5 ${sectionIdx > 0 ? 'mt-2 border-t border-neutral-200 pt-2 dark:border-neutral-800' : ''}`}
+                    >
+                        {#each section as tab (tab.id)}
+                            <Button
+                                variant="unstyled"
+                                size="none"
+                                class={`flex w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition ${activeTab === tab.id ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-50' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-50'}`}
+                                onclick={() => setActiveTab(tab.id)}
+                            >
+                                <Icon icon={tab.icon} title={tab.label} size="3.5" />
+                                {tab.label}
+                            </Button>
+                        {/each}
+                    </div>
+                {/each}
+            </nav>
+
+            <!-- Bottom-left version and links -->
+            <div class="mt-6 border-t border-neutral-200 px-2 pt-3 pb-1 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                <div class="mono font-medium text-neutral-700 dark:text-neutral-300">
+                    Revaulter {formattedVersion}
+                </div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <a
+                        href="https://revaulter.italypaleale.me"
+                        target="_blank"
+                        rel="noreferrer"
+                        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+                    >
+                        Documentation
+                    </a>
+                    <span class="text-neutral-300 dark:text-neutral-700">·</span>
+                    <a
+                        href="https://github.com/ItalyPaleAle/revaulter"
+                        target="_blank"
+                        rel="noreferrer"
+                        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+                    >
+                        GitHub
+                    </a>
+                </div>
             </div>
-            <Button
-                bind:ref={closeButton}
-                variant="icon"
-                size="icon"
-                ariaLabel="Close settings"
-                onclick={onClose}
-            >
-                <Icon icon="x" title="Close" size="4" />
-            </Button>
         </div>
+    </aside>
 
-        <!-- Horizontal tabs -->
-        <nav class="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
-            {#each tabs as tab}
-                <button
-                    type="button"
-                    class="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] font-medium transition {activeTab === tab.id ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-50' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-50'}"
-                    onclick={() => setActiveTab(tab.id)}
-                >
-                    <Icon icon={tab.icon} title={tab.label} size="3.5" />
-                    {tab.label}
-                </button>
-            {/each}
-        </nav>
-
-        <!-- Content area -->
-        <div class="flex-1 overflow-y-auto px-5 py-5">
+    <!-- Content area -->
+    <div class="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-neutral-800 dark:bg-neutral-900">
             {#if activeTab === 'user'}
                 <!-- User tab -->
                 <div class="space-y-6">
@@ -406,7 +382,7 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
                             <p class="text-xs text-neutral-500 dark:text-neutral-400">
                                 To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint, instead of trusting whatever it presents on first contact.
                             </p>
-                            <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 md:max-w-1/2 dark:border-neutral-800 dark:bg-neutral-950/40">
+                            <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 max-w-3/4 dark:border-neutral-800 dark:bg-neutral-950/40">
                                 <code class="mono min-w-0 flex-1 wrap-break-word px-3 py-2 text-xs leading-5 text-neutral-900 dark:text-neutral-100" data-testid="cli-trust-command">{cliTrustCommand}</code>
                                 <Button
                                     variant="unstyled"
@@ -734,6 +710,5 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
                     {success}
                 </div>
             {/if}
-        </div>
     </div>
-</section>
+</div>

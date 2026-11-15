@@ -16,46 +16,59 @@ test.beforeEach(async ({ page, request }) => {
     await resetBrowserState(page)
 })
 
-test('settings modal opens with all tabs', async ({ page }) => {
+test('settings page opens at /settings with sidebar tabs and footer links', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
         await openSettings(page)
+        expect(new URL(page.url()).pathname).toBe('/settings')
 
         // Tab buttons are in the nav element
         const nav = page.locator('nav')
         await expect(nav.locator('button', { hasText: 'User' })).toBeVisible()
+        await expect(nav.locator('button', { hasText: 'Passkeys' })).toBeVisible()
+        await expect(nav.locator('button', { hasText: 'Password' })).toBeVisible()
+        await expect(nav.locator('button', { hasText: 'Signing keys' })).toBeVisible()
         await expect(nav.locator('button', { hasText: 'Request auth' })).toBeVisible()
         await expect(nav.locator('button', { hasText: 'Firewall' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Password' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Passkeys' })).toBeVisible()
+        await expect(nav.locator('button', { hasText: 'Audit logs' })).toBeVisible()
+
+        // Sidebar footer shows version and links to Docs and GitHub
+        await expect(page.getByText(/^Revaulter\s+/)).toBeVisible()
+        await expect(page.getByRole('link', { name: 'Documentation' })).toHaveAttribute(
+            'href',
+            'https://revaulter.italypaleale.me'
+        )
+        await expect(page.getByRole('link', { name: 'GitHub' })).toHaveAttribute(
+            'href',
+            'https://github.com/ItalyPaleAle/revaulter'
+        )
     } finally {
         await auth.passkey.dispose()
     }
 })
 
-test('settings modal traps focus and restores it to the opener', async ({ page }) => {
+test('settings page navigates back to / and collapses menu on mobile', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
-        const opener = page.getByRole('button', { name: 'Open settings' })
-        await opener.click()
+        await openSettings(page)
+        expect(new URL(page.url()).pathname).toBe('/settings')
+        await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
 
-        const dialog = page.getByRole('dialog', { name: 'Settings' })
-        await expect(dialog).toBeVisible()
-        await expect(page.getByRole('button', { name: 'Close settings' })).toBeFocused()
+        // On mobile viewports, the sidebar collapses behind a toggle button
+        await page.setViewportSize({ width: 375, height: 667 })
+        const menuToggle = page.getByRole('button', { name: 'Toggle settings menu' })
+        await expect(menuToggle).toBeVisible()
+        await expect(page.locator('nav')).toBeHidden()
+        await menuToggle.click()
+        await expect(page.locator('nav')).toBeVisible()
+        await page.locator('nav button', { hasText: 'Passkeys' }).click()
+        await expect(page.locator('nav')).toBeHidden()
 
-        await page.keyboard.press('Shift+Tab')
-        expect(
-            await page.evaluate(() => {
-                const dialogElement = document.querySelector('[role="dialog"]')
-                return dialogElement?.contains(document.activeElement)
-            })
-        ).toBe(true)
-
-        await page.keyboard.press('Escape')
-        await expect(dialog).toBeHidden()
-        await expect(opener).toBeFocused()
+        await page.getByRole('button', { name: 'Close settings' }).click()
+        expect(new URL(page.url()).pathname).toBe('/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
     } finally {
         await auth.passkey.dispose()
     }
@@ -102,9 +115,9 @@ test('a dialog asks for the passkey on top of the settings while a change is con
         await expect(confirmDialog).toBeVisible()
         await expect(confirmDialog).toBeFocused()
 
-        // Escape doesn't reach the settings modal underneath
+        // Escape doesn't close the passkey confirmation dialog or leave the settings page
         await page.keyboard.press('Escape')
-        await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
 
         releaseConfirmation()
         await expect(page.getByText('Request key regenerated.')).toBeVisible()

@@ -26,6 +26,21 @@ func TestServeStaticFilesSetsSecurityHeadersForRootIndex(t *testing.T) {
 	require.Contains(t, ct, "text/html")
 }
 
+func TestServeStaticFilesServesIndexForSettingsRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/settings", nil)
+
+	serveStaticFiles(c, "/settings", web.StaticFS)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotEmpty(t, w.Header().Get("Content-Security-Policy"))
+	require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+	ct := w.Header().Get("Content-Type")
+	require.Contains(t, ct, "text/html")
+}
+
 func TestSafeRedirectLocation_DropsQueryString(t *testing.T) {
 	// Forwarding RawQuery verbatim into the Location header would let a `next=http://evil.example` parameter ride along on the redirect
 	// The redirect itself stays same-origin, but downstream JS that consumes `next` could be tricked into navigating off-origin

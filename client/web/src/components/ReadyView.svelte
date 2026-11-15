@@ -3,7 +3,7 @@ import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import Logo from '$components/Logo.svelte'
 import PendingItem from '$components/PendingItem.svelte'
-import UserSettingsModal from '$components/UserSettingsModal.svelte'
+import SettingsView from '$components/SettingsView.svelte'
 
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
@@ -107,7 +107,11 @@ let {
     userId,
 }: Props = $props()
 
-let settingsModalOpen = $state(false)
+function isSettingsPath(pathname: string): boolean {
+    return pathname === '/settings' || pathname === '/settings/'
+}
+
+let settingsPageOpen = $state(false)
 let settingsButton: HTMLButtonElement | undefined = $state()
 let bulkAction = $state<{ id: number; action: 'confirm' | 'cancel' } | null>(null)
 let now = $state(Date.now())
@@ -117,18 +121,31 @@ let bulkActionId = 0
 let confirmBlocked = $derived(storedKeysCheck.status !== 'ok')
 
 $effect(() => {
+    if (typeof window !== 'undefined' && isSettingsPath(window.location.pathname)) {
+        window.history.replaceState({}, '', '/')
+    }
     const id = setInterval(() => {
         now = Date.now()
     }, 5000)
     return () => clearInterval(id)
 })
 
-function toggleSettingsModal() {
-    settingsModalOpen = !settingsModalOpen
+function handlePopState() {
+    settingsPageOpen = isSettingsPath(window.location.pathname)
 }
 
-function closeSettingsModal() {
-    settingsModalOpen = false
+function openSettingsPage() {
+    if (typeof window !== 'undefined' && !isSettingsPath(window.location.pathname)) {
+        window.history.pushState({}, '', '/settings')
+    }
+    settingsPageOpen = true
+}
+
+function closeSettingsPage() {
+    if (typeof window !== 'undefined' && isSettingsPath(window.location.pathname)) {
+        window.history.pushState({}, '', '/')
+    }
+    settingsPageOpen = false
     settingsButton?.focus()
 }
 
@@ -143,60 +160,84 @@ function rejectAll() {
 }
 </script>
 
+<svelte:window onpopstate={handlePopState} />
+
 <div class="mx-auto w-full max-w-230 px-6 pt-12 pb-32">
     <!-- Header -->
-    <div class="mb-10 flex items-start justify-between gap-4">
+    <div class={`${settingsPageOpen ? 'mb-6 items-center' : 'mb-10 items-start'} flex justify-between gap-4`}>
         <div>
-            <h1 class="mb-4 inline-flex items-center gap-2.5">
+            <h1 class={`${settingsPageOpen ? '' : 'mb-4 '}inline-flex items-center gap-2.5`}>
                 <Logo size={38} />
-                <span class="text-lg sm:text-3xl font-semibold leading-tigh tracking-tight text-neutral-950 dark:text-neutral-50">Pending approvals</span>
+                <span class="text-lg sm:text-3xl font-semibold leading-tigh tracking-tight text-neutral-950 dark:text-neutral-50">
+                    {settingsPageOpen ? 'Settings' : 'Pending approvals'}
+                </span>
             </h1>
-            <p class="text-sm text-neutral-500 dark:text-neutral-400">
-                Review inbound encrypt, decrypt, and signing requests for
-                <span class="mono text-neutral-900 dark:text-neutral-100">{sessionLabel}</span>.
-            </p>
-        </div>
-
-        <div class="flex flex-col gap-4">
-            <div class="flex items-center gap-2">
-                <span class="group relative">
-                    <Button
-                        bind:ref={settingsButton}
-                        variant="icon"
-                        size="icon"
-                        ariaLabel="Open settings"
-                        onclick={toggleSettingsModal}
-                    >
-                        <Icon icon="settings" title="Settings" size="4" />
-                    </Button>
-                    <span class="pointer-events-none absolute top-full left-1/2 z-10 mt-2 -translate-x-1/2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-                        Settings
-                    </span>
-                </span>
-                <span class="group relative">
-                    <Button
-                        variant="icon"
-                        size="icon"
-                        ariaLabel="Sign out"
-                        onclick={() => void onLogout()}
-                    >
-                        <Icon icon="log-out" title="Sign out" size="4" />
-                    </Button>
-                    <span class="pointer-events-none absolute top-full right-0 z-10 mt-2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-                        Sign out
-                    </span>
-                </span>
-            </div>
-            <!-- Live status -->
-      <div class="inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-            {#if listConnected}
-                <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 live-dot"></span>
-                Connected
-            {:else}
-                <span class="h-1.5 w-1.5 rounded-full bg-neutral-400 dark:bg-neutral-600"></span>
-                Connecting…
+            {#if !settingsPageOpen}
+                <p class="text-sm text-neutral-500 dark:text-neutral-400">
+                    Review inbound encrypt, decrypt, and signing requests for
+                    <span class="mono text-neutral-900 dark:text-neutral-100">{sessionLabel}</span>.
+                </p>
             {/if}
         </div>
+
+        <div class="flex flex-col items-end gap-4">
+            <div class="flex items-center gap-2">
+                {#if settingsPageOpen}
+                    <span class="group relative">
+                        <Button
+                            variant="icon"
+                            size="icon"
+                            ariaLabel="Close settings"
+                            onclick={closeSettingsPage}
+                        >
+                            <Icon icon="arrow-left" title="Back" size="4" />
+                        </Button>
+                        <span class="pointer-events-none absolute top-full right-0 z-10 mt-2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
+                            Back
+                        </span>
+                    </span>
+                {:else}
+                    <span class="group relative">
+                        <Button
+                            bind:ref={settingsButton}
+                            variant="icon"
+                            size="icon"
+                            ariaLabel="Open settings"
+                            onclick={openSettingsPage}
+                        >
+                            <Icon icon="settings" title="Settings" size="4" />
+                        </Button>
+                        <span class="pointer-events-none absolute top-full left-1/2 z-10 mt-2 -translate-x-1/2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
+                            Settings
+                        </span>
+                    </span>
+                    <span class="group relative">
+                        <Button
+                            variant="icon"
+                            size="icon"
+                            ariaLabel="Sign out"
+                            onclick={() => void onLogout()}
+                        >
+                            <Icon icon="log-out" title="Sign out" size="4" />
+                        </Button>
+                        <span class="pointer-events-none absolute top-full right-0 z-10 mt-2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
+                            Sign out
+                        </span>
+                    </span>
+                {/if}
+            </div>
+            {#if !settingsPageOpen}
+                <!-- Live status -->
+                <div class="inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                    {#if listConnected}
+                        <span class="h-1.5 w-1.5 rounded-full bg-emerald-500 live-dot"></span>
+                        Connected
+                    {:else}
+                        <span class="h-1.5 w-1.5 rounded-full bg-neutral-400 dark:bg-neutral-600"></span>
+                        Connecting…
+                    {/if}
+                </div>
+            {/if}
         </div>
     </div>
 
@@ -206,89 +247,8 @@ function rejectAll() {
         </div>
     {/if}
 
-    {#if storedKeysCheck.status === 'mismatch'}
-        <div role="alert" class="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
-            <div class="mb-1 flex items-center gap-1.5 font-medium">
-                <Icon icon="triangle-alert" title="" size="4" />
-                Approvals are disabled
-            </div>
-            <p>
-                The keys the server stores for your account don't match the keys from your passkey ({storedKeysCheck.problems.join(', ')}).
-                Someone with access to the server may have changed them to read your requests.
-                Don't trust this server in the CLI until you find out why.
-            </p>
-        </div>
-    {:else if storedKeysCheck.status === 'error'}
-        <div role="alert" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
-            <span>Approvals are paused because the keys the server stores for your account couldn't be checked: {storedKeysCheck.message}</span>
-            <Button variant="secondary" size="sm" onclick={() => void onRetryStoredKeysCheck()}>
-                <Icon icon="refresh-cw" title="" size="3.5" />
-                Retry
-            </Button>
-        </div>
-    {/if}
-
-    <!-- Message list -->
-    {#if pendingItems.length === 0}
-        <div class="rounded-xl border border-dashed border-neutral-300 bg-white px-6 py-20 text-center dark:border-neutral-700 dark:bg-neutral-900">
-            <div class="mx-auto mb-4 inline-flex h-11 w-11 items-center justify-center rounded-[11px] bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                <Icon icon="check" title="" size="5" />
-            </div>
-            <div class="mb-1 text-[15px] font-medium text-neutral-900 dark:text-neutral-50">All clear</div>
-            <div class="mx-auto max-w-xs text-sm text-neutral-500 dark:text-neutral-400">
-                New approvals will appear here as soon as they are assigned to you.
-            </div>
-            <div class="mx-auto mt-8 max-w-sm border-t border-neutral-200 pt-6 text-sm text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-                New to Revaulter? Visit the
-                <a
-                    href="https://revaulter.italypaleale.me"
-                    target="_blank"
-                    class="inline-flex items-center gap-1 font-medium text-neutral-900 underline-offset-2 hover:underline dark:text-neutral-100"
-                >
-                    documentation
-                    <Icon icon="arrow-right" title="" size="3.5" />
-                </a>
-                for getting started guides and documentation.
-            </div>
-        </div>
-    {:else}
-        <div class="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-            {#if pendingItems.length > 1}
-                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/70">
-                    <div class="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                        {pendingItems.length} pending approvals
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <Button variant="primary" size="sm" disabled={confirmBlocked} onclick={approveAll}>
-                            <Icon icon="check" title="" size="3.5" />
-                            Confirm all
-                        </Button>
-                        <Button variant="ghost" size="sm" onclick={rejectAll}>
-                            <Icon icon="x" title="" size="3.5" />
-                            Decline all
-                        </Button>
-                    </div>
-                </div>
-            {/if}
-            {#each pendingItems as item, idx (item.state)}
-                {#if primaryKey}
-                    <div class={idx === 0 ? '' : 'border-t border-neutral-200 dark:border-neutral-800'}>
-                        <PendingItem
-                            {bulkAction}
-                            {confirmBlocked}
-                            {item}
-                            {now}
-                            {primaryKey}
-                            onRemoved={onRemoveItem}
-                        />
-                    </div>
-                {/if}
-            {/each}
-        </div>
-    {/if}
-
-    {#if settingsModalOpen}
-        <UserSettingsModal
+    {#if settingsPageOpen}
+        <SettingsView
             {userId}
             {displayName}
             {requestKey}
@@ -306,7 +266,6 @@ function rejectAll() {
             error={settingsError}
             errorHelpHref={settingsErrorHelpHref}
             success={settingsSuccess}
-            onClose={closeSettingsModal}
             {onUpdateDisplayName}
             {onRegenerateRequestKey}
             {onSetRequestAuthMethods}
@@ -324,6 +283,87 @@ function rejectAll() {
             {onUnpublishSigningKey}
             {onDeleteSigningKey}
         />
+    {:else}
+        {#if storedKeysCheck.status === 'mismatch'}
+            <div role="alert" class="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+                <div class="mb-1 flex items-center gap-1.5 font-medium">
+                    <Icon icon="triangle-alert" title="" size="4" />
+                    Approvals are disabled
+                </div>
+                <p>
+                    The keys the server stores for your account don't match the keys from your passkey ({storedKeysCheck.problems.join(', ')}).
+                    Someone with access to the server may have changed them to read your requests.
+                    Don't trust this server in the CLI until you find out why.
+                </p>
+            </div>
+        {:else if storedKeysCheck.status === 'error'}
+            <div role="alert" class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
+                <span>Approvals are paused because the keys the server stores for your account couldn't be checked: {storedKeysCheck.message}</span>
+                <Button variant="secondary" size="sm" onclick={() => void onRetryStoredKeysCheck()}>
+                    <Icon icon="refresh-cw" title="" size="3.5" />
+                    Retry
+                </Button>
+            </div>
+        {/if}
+
+        <!-- Message list -->
+        {#if pendingItems.length === 0}
+            <div class="rounded-xl border border-dashed border-neutral-300 bg-white px-6 py-20 text-center dark:border-neutral-700 dark:bg-neutral-900">
+                <div class="mx-auto mb-4 inline-flex h-11 w-11 items-center justify-center rounded-[11px] bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                    <Icon icon="check" title="" size="5" />
+                </div>
+                <div class="mb-1 text-[15px] font-medium text-neutral-900 dark:text-neutral-50">All clear</div>
+                <div class="mx-auto max-w-xs text-sm text-neutral-500 dark:text-neutral-400">
+                    New approvals will appear here as soon as they are assigned to you.
+                </div>
+                <div class="mx-auto mt-8 max-w-sm border-t border-neutral-200 pt-6 text-sm text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
+                    New to Revaulter? Visit the
+                    <a
+                        href="https://revaulter.italypaleale.me"
+                        target="_blank"
+                        class="inline-flex items-center gap-1 font-medium text-neutral-900 underline-offset-2 hover:underline dark:text-neutral-100"
+                    >
+                        documentation
+                        <Icon icon="arrow-right" title="" size="3.5" />
+                    </a>
+                    for getting started guides and documentation.
+                </div>
+            </div>
+        {:else}
+            <div class="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+                {#if pendingItems.length > 1}
+                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-neutral-50 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/70">
+                        <div class="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                            {pendingItems.length} pending approvals
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <Button variant="primary" size="sm" disabled={confirmBlocked} onclick={approveAll}>
+                                <Icon icon="check" title="" size="3.5" />
+                                Confirm all
+                            </Button>
+                            <Button variant="ghost" size="sm" onclick={rejectAll}>
+                                <Icon icon="x" title="" size="3.5" />
+                                Decline all
+                            </Button>
+                        </div>
+                    </div>
+                {/if}
+                {#each pendingItems as item, idx (item.state)}
+                    {#if primaryKey}
+                        <div class={idx === 0 ? '' : 'border-t border-neutral-200 dark:border-neutral-800'}>
+                            <PendingItem
+                                {bulkAction}
+                                {confirmBlocked}
+                                {item}
+                                {now}
+                                {primaryKey}
+                                onRemoved={onRemoveItem}
+                            />
+                        </div>
+                    {/if}
+                {/each}
+            </div>
+        {/if}
     {/if}
 </div>
 
