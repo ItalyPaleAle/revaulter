@@ -220,7 +220,7 @@ func TestServerV2RequestLifecycle(t *testing.T) {
 }
 
 func TestServerV2PublicSignup(t *testing.T) {
-	setTestConfig(t, "v2-users.db")
+	setTestConfig(t, "v2-users.db", map[string]any{"disableSignup": false})
 
 	srv := newTestServer(t, nil, nil, nil)
 	require.NotNil(t, srv)
@@ -253,7 +253,7 @@ func TestServerV2PublicSignup(t *testing.T) {
 
 	_, _ = seedV2SessionCookie(t, srv, "user-alice", "Alice")
 
-	// Public signup remains available for later users
+	// With disableSignup set to false, public signup remains available for later users
 	res, regBegin := doPostJSON(t, "/v2/auth/register/begin", map[string]any{"displayName": "Bob"})
 	defer func() {
 		_, _ = io.Copy(io.Discard, res.Body)

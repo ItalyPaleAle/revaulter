@@ -57,7 +57,7 @@ func generateYAMLFromStruct(filePath string) error {
 				typ = "string"
 			case "int":
 				typ = "number"
-			case "bool":
+			case "bool", "*bool":
 				typ = "boolean"
 			case "time.Duration":
 				typ = "duration"

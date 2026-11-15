@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"unicode"
 
 	"github.com/italypaleale/go-kit/webhook"
 
@@ -52,7 +53,7 @@ type webhookRequest struct {
 func (wr *webhookRequest) GetPlainMessage() (string, error) {
 	var note string
 	if wr.Note != "" {
-		note = "\n\nNote: " + wr.Note
+		note = "\n\nNote: " + cleanWebhookText(wr.Note)
 	}
 	res := fmt.Sprintf(
 		`Received a request to %s using key label **%s** for user **%s**.
@@ -60,11 +61,11 @@ func (wr *webhookRequest) GetPlainMessage() (string, error) {
 Open Revaulter: %s
 
 (Client IP: %s)%s`,
-		wr.OperationName,
-		wr.KeyLabel,
-		wr.AssignedUser,
+		cleanWebhookText(wr.OperationName),
+		cleanWebhookText(wr.KeyLabel),
+		cleanWebhookText(wr.AssignedUser),
 		wr.BaseURL,
-		wr.Requestor,
+		cleanWebhookText(wr.Requestor),
 		note,
 	)
 	return res, nil
@@ -95,16 +96,16 @@ func (wr *webhookRequest) GetSlackMessage() (webhook.SlackMessage, error) {
 func (wr *webhookRequest) GetNtfyMessage() (webhook.NtfyMessage, error) {
 	var note string
 	if wr.Note != "" {
-		note = "\n\nNote: " + wr.Note
+		note = "\n\nNote: " + cleanWebhookText(wr.Note)
 	}
 
 	msg := fmt.Sprintf(
 		"Received a request to %s using key label %s for user %s.%s\n\n(Client IP: %s)",
-		wr.OperationName,
-		wr.KeyLabel,
-		wr.AssignedUser,
+		cleanWebhookText(wr.OperationName),
+		cleanWebhookText(wr.KeyLabel),
+		cleanWebhookText(wr.AssignedUser),
 		note,
-		wr.Requestor,
+		cleanWebhookText(wr.Requestor),
 	)
 	return webhook.NtfyMessage{
 		Title:   webhookTitle,
@@ -118,17 +119,17 @@ func (wr *webhookRequest) GetNtfyMessage() (webhook.NtfyMessage, error) {
 func (wr *webhookRequest) GetTelegramMessage() (webhook.TelegramMessage, error) {
 	var note string
 	if wr.Note != "" {
-		note = "Note: <b>" + html.EscapeString(wr.Note) + "</b>\n"
+		note = "Note: <b>" + escapeTelegramText(wr.Note) + "</b>\n"
 	}
 
 	text := fmt.Sprintf(
 		"Received a request to %s using key label <b>%s</b> for user <b>%s</b>.\n%s<a href=\"%s\">Open Revaulter</a>\n<code>(Client IP: %s)</code>",
-		html.EscapeString(wr.OperationName),
-		html.EscapeString(wr.KeyLabel),
-		html.EscapeString(wr.AssignedUser),
+		escapeTelegramText(wr.OperationName),
+		escapeTelegramText(wr.KeyLabel),
+		escapeTelegramText(wr.AssignedUser),
 		note,
 		html.EscapeString(wr.BaseURL),
-		html.EscapeString(wr.Requestor),
+		escapeTelegramText(wr.Requestor),
 	)
 	return webhook.TelegramMessage{
 		Text:               text,
@@ -180,15 +181,38 @@ func (wr *webhookRequest) GetTeamsMessage() (webhook.TeamsMessage, error) {
 	}, nil
 }
 
+// cleanWebhookText makes a user-controlled value safe to show in a notification, and every format uses it before its own escaping
+// It keeps the value on one line, so it can't add lines that look like part of the message, by replacing line breaks and other non-printable characters with U+FFFD
+// It also adds a zero-width space after each "@", so the value can't mention anyone, such as with "@everyone" or "<@id>" on Discord
+func cleanWebhookText(v string) string {
+	if v == "" {
+		return ""
+	}
+
+	var b strings.Builder
+	b.Grow(len(v))
+	for _, r := range v {
+		switch {
+		case r == '@':
+			b.WriteString("@\u200b")
+		case !unicode.IsPrint(r):
+			b.WriteRune(unicode.ReplacementChar)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // escapeSlackText escapes the small set of mrkdwn/meta characters we interpolate
-// This prevents user-controlled fields such as key labels and notes from changing how the webhook message renders
+// This prevents user-controlled fields such as display names from changing how the webhook message renders
 func escapeSlackText(v string) string {
 	if v == "" {
 		return ""
 	}
 
 	// Slack and Discord Slack-compatible webhooks treat &, <, and > as HTML entities
-	// The remaining characters are escaped so user-controlled text cannot inject emphasis, strike-through, or code spans
+	// The remaining characters are escaped so user-controlled text cannot inject emphasis, strike-through, code spans, or Discord's Markdown links
 	replacer := strings.NewReplacer(
 		"&", "&amp;",
 		"<", "&lt;",
@@ -197,8 +221,15 @@ func escapeSlackText(v string) string {
 		"_", "\\_",
 		"~", "\\~",
 		"`", "\\`",
+		"[", "\\[",
+		"]", "\\]",
 	)
-	return replacer.Replace(v)
+	return replacer.Replace(cleanWebhookText(v))
+}
+
+// escapeTelegramText escapes text we interpolate in Telegram messages, which are formatted as HTML
+func escapeTelegramText(v string) string {
+	return html.EscapeString(cleanWebhookText(v))
 }
 
 // escapeGoogleChatText escapes the angle brackets in text we interpolate in Google Chat messages
@@ -213,7 +244,7 @@ func escapeGoogleChatText(v string) string {
 		"<", "&lt;",
 		">", "&gt;",
 	)
-	return replacer.Replace(v)
+	return replacer.Replace(cleanWebhookText(v))
 }
 
 // escapeTeamsText escapes the square brackets in text we interpolate in Microsoft Teams messages
@@ -228,5 +259,5 @@ func escapeTeamsText(v string) string {
 		"[", "\\[",
 		"]", "\\]",
 	)
-	return replacer.Replace(v)
+	return replacer.Replace(cleanWebhookText(v))
 }

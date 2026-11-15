@@ -5,6 +5,7 @@ import { mapHashToField } from '@noble/curves/abstract/modular.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
+import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
 import { deriveEcdhSharedSecret, ecP256ScalarToPublicJwk, generateTransportKeyPairJwk } from '$lib/crypto-ecdh'
 import { normalizeAeadAlgorithm } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
@@ -666,6 +667,40 @@ export async function signDigestEd25519ph(secretKey: Uint8Array, digest: Uint8Ar
     }
 
     return sig
+}
+
+/**
+ * Signs the proof of possession for a signing key publication with the signing key itself, and returns the base64url-encoded signature
+ * The message is the publication payload's canonical body under its own prefix: ES256 signs its SHA-256 digest, Ed25519 signs the message, and Ed25519ph signs its SHA-512 digest
+ * Mirrors pkg/protocolv2.VerifySigningKeyPossession
+ */
+export async function signSigningKeyPossession(params: {
+    algorithm: string
+    secretKey: Uint8Array
+    canonicalBody: string
+}): Promise<string> {
+    const message = canonicalSigningKeyPossessionMessage(params.canonicalBody)
+
+    let signature: Uint8Array
+    switch (params.algorithm) {
+        case 'ES256': {
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', asBuf(message)))
+            signature = await signDigestEs256(params.secretKey, digest)
+            break
+        }
+        case 'Ed25519':
+            signature = await signMessageEd25519(params.secretKey, message)
+            break
+        case 'Ed25519ph': {
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', asBuf(message)))
+            signature = await signDigestEd25519ph(params.secretKey, digest)
+            break
+        }
+        default:
+            throw new Error(`Unsupported signing algorithm: ${params.algorithm}`)
+    }
+
+    return bytesToBase64Url(signature)
 }
 
 /**

@@ -59,7 +59,7 @@ baseUrl: "https://revaulter.example.com"
 
 Revaulter runs as a non-root user (UID 65532), so create the `data` directory and give it to that user first: `mkdir -p data && sudo chown 65532:65532 data`.
 
-Then start the server, open the web UI, and create your first account.
+Then start the server, open the web UI, and create your first account. Only the first account can be created, unless you set `disableSignup: false`.
 
 ## Documentation
 

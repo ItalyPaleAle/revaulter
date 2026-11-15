@@ -162,9 +162,10 @@ type Config struct {
 	// If empty, falls back to `baseUrl`
 	WebAuthnOrigins []string `env:"WEBAUTHNORIGINS" yaml:"webauthnOrigins"`
 
-	// Disable creation of new user accounts.
-	// +default false
-	DisableSignup bool `env:"DISABLESIGNUP" yaml:"disableSignup"`
+	// Controls whether new user accounts can be created.
+	// If unset, anyone can create the first account, and once an account exists, account creation is disabled.
+	// Set to `true` to always disable account creation, or to `false` to always allow it.
+	DisableSignup *bool `env:"DISABLESIGNUP" yaml:"disableSignup"`
 
 	// If true, Revaulter can connect to private, loopback, link-local, and other non-public addresses when it fetches the OpenID Connect discovery documents and JWKS of the OIDC issuers that users trust
 	// By default, these connections are refused, because the URLs are configured by users

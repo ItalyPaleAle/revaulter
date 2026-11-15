@@ -113,11 +113,12 @@ export type V2PublishedSigningKey = {
 }
 
 // Optional fields the client sends to authorize publishing a signing key
-// All three fields are required together; partial sets are rejected by the server
+// All four fields are required together
 export type V2SigningKeyPublicationProof = {
     publicationPayload: string
     publicationSignatureEs384: string
     publicationSignatureMldsa87: string
+    possessionSignature: string
 }
 
 export type DerivedSigningKey = {

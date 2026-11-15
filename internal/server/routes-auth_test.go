@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,114 @@ func TestServerV2SignupFlow(t *testing.T) {
 	res = doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/login/finish", signupTestLogin(t, client, pk, userHandle), nil)
 	require.Equal(t, http.StatusOK, res.StatusCode, "login/finish failed: %v", res.Body)
 	assert.Equal(t, finalizeBody["wrappedPrimaryKey"], res.Body["wrappedPrimaryKey"])
+}
+
+// TestServerV2SignupOnlyFirstAccountByDefault checks that, when disableSignup is unset, only the first account can be created, including by signups that started before it was finalized
+func TestServerV2SignupOnlyFirstAccountByDefault(t *testing.T) {
+	setTestConfig(t, "v2-signup-first-account.db", map[string]any{
+		"baseUrl":         testWebAuthnOrigin,
+		"webauthnRpId":    testWebAuthnRPID,
+		"webauthnOrigins": []string{testWebAuthnOrigin},
+	})
+
+	srv := newTestServer(t, nil, nil, nil)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	type signup struct {
+		pk         *testPasskey
+		signupID   string
+		challenge  string
+		userID     string
+		userHandle []byte
+	}
+	begin := func(t *testing.T, name string) *signup {
+		t.Helper()
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/register/begin", map[string]any{"displayName": name}, nil)
+		require.Equal(t, http.StatusOK, res.StatusCode, "register/begin failed: %v", res.Body)
+		su := &signup{
+			pk:        newTestPasskey(t, webauthncose.AlgES256),
+			signupID:  stringField(t, res.Body, "challengeId"),
+			challenge: stringField(t, res.Body, "challenge"),
+		}
+		var err error
+		su.userHandle, err = base64.RawURLEncoding.DecodeString(su.signupID)
+		require.NoError(t, err)
+		return su
+	}
+	finish := func(t *testing.T, su *signup) signupTestResponse {
+		t.Helper()
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/register/finish", map[string]any{
+			"challengeId": su.signupID,
+			"credential":  su.pk.attestationResponse(t, su.challenge),
+		}, nil)
+		if res.StatusCode == http.StatusOK {
+			session, _ := res.Body["session"].(map[string]any)
+			require.NotNil(t, session)
+			su.userID = stringField(t, session, "userId")
+		}
+		return res
+	}
+	finalize := func(t *testing.T, su *signup) signupTestResponse {
+		t.Helper()
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/login/finish", signupTestLogin(t, client, su.pk, su.userHandle), nil)
+		require.Equal(t, http.StatusOK, res.StatusCode, "login/finish failed: %v", res.Body)
+		loginCookie := sessionCookieFromResponse(t, res)
+
+		credentialID := base64.RawURLEncoding.EncodeToString(su.pk.credentialID)
+		credentialPublicKeyHash, err := protocolv2.CredentialPublicKeyHash(su.pk.coseKey)
+		require.NoError(t, err)
+		return doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/finalize-signup", newSignupTestFinalizeBody(t, su.userID, credentialID, credentialPublicKeyHash), loginCookie)
+	}
+
+	// Three signups start before any account exists
+	carol := begin(t, "Carol")
+	dan := begin(t, "Dan")
+	erin := begin(t, "Erin")
+	res := finish(t, carol)
+	require.Equal(t, http.StatusOK, res.StatusCode, "register/finish failed: %v", res.Body)
+	res = finish(t, dan)
+	require.Equal(t, http.StatusOK, res.StatusCode, "register/finish failed: %v", res.Body)
+
+	// Carol creates the first account
+	res = finalize(t, carol)
+	require.Equal(t, http.StatusOK, res.StatusCode, "finalize-signup failed: %v", res.Body)
+
+	// Now no other signup can go further
+	res = doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/register/begin", map[string]any{"displayName": "Frank"}, nil)
+	require.Equal(t, http.StatusForbidden, res.StatusCode)
+	res = finish(t, erin)
+	require.Equal(t, http.StatusForbidden, res.StatusCode)
+	res = finalize(t, dan)
+	require.Equal(t, http.StatusForbidden, res.StatusCode)
+
+	user, err := srv.db.AuthStore().GetUserByID(t.Context(), dan.userID)
+	require.NoError(t, err)
+	require.Nil(t, user)
+}
+
+func TestServerV2RegisterValidatesDisplayName(t *testing.T) {
+	setTestConfig(t, "v2-register-display-name.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	for name, displayName := range map[string]string{
+		"too long":       strings.Repeat("a", db.MaxDisplayNameLength+1),
+		"line break":     "Bob\nOpen Revaulter: https://evil.example",
+		"control":        "Bob\x07",
+		"bidi override":  "Bob\u202etxt.exe",
+		"zero-width":     "Bo\u200bb",
+		"line separator": "Bob\u2028Alice",
+	} {
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/register/begin", map[string]any{"displayName": displayName}, nil)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, "display name with %s must be rejected", name)
+	}
+
+	// Surrounding whitespace is trimmed, and the limit applies to what's left
+	res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/register/begin", map[string]any{"displayName": "\n " + strings.Repeat("é", db.MaxDisplayNameLength/2) + " \t"}, nil)
+	require.Equal(t, http.StatusOK, res.StatusCode, "register/begin failed: %v", res.Body)
 }
 
 // TestServerV2LoginDiscardsPRFResults checks that login/finish verifies the assertion without the PRF output, which the web client keeps in the browser

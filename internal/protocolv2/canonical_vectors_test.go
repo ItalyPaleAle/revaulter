@@ -2,6 +2,10 @@
 package protocolv2_test
 
 import (
+	"crypto"
+	"crypto/ed25519"
+	"crypto/sha512"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -70,6 +74,42 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 				parsed, err := protocolv2.ParseSigningKeyPublicationPayload(tc.CanonicalBody)
 				require.NoError(t, err)
 				require.Equal(t, tc.Payload, parsed)
+			})
+		}
+	})
+
+	t.Run("signingKeyPossession", func(t *testing.T) {
+		require.Len(t, v.SigningKeyPossession, 3)
+		for _, tc := range v.SigningKeyPossession {
+			t.Run(tc.Name, func(t *testing.T) {
+				require.Equal(t, tc.CanonicalBody, tc.Payload.CanonicalBody())
+				require.Equal(t, tc.Message, string(protocolv2.CanonicalSigningKeyPossessionMessage(&tc.Payload)))
+
+				sig, err := base64.RawURLEncoding.DecodeString(tc.Signature)
+				require.NoError(t, err)
+				err = protocolv2.VerifySigningKeyPossession(tc.Payload.Algorithm, tc.JWK, &tc.Payload, sig)
+				require.NoError(t, err)
+
+				// Ed25519 signatures are deterministic in Go too, so they must match byte for byte
+				if tc.Payload.Algorithm == protocolv2.SigningAlgEd25519 || tc.Payload.Algorithm == protocolv2.SigningAlgEd25519ph {
+					var (
+						seed []byte
+						got  []byte
+					)
+					seed, err = base64.RawURLEncoding.DecodeString(tc.SecretKey)
+					require.NoError(t, err)
+					priv := ed25519.NewKeyFromSeed(seed)
+					msg := []byte(tc.Message)
+					opts := &ed25519.Options{}
+					if tc.Payload.Algorithm == protocolv2.SigningAlgEd25519ph {
+						digest := sha512.Sum512(msg)
+						msg = digest[:]
+						opts.Hash = crypto.SHA512
+					}
+					got, err = priv.Sign(nil, msg, opts)
+					require.NoError(t, err)
+					require.Equal(t, sig, got)
+				}
 			})
 		}
 	})
@@ -169,5 +209,6 @@ func TestCanonicalVectorsPrefixesAreStable(t *testing.T) {
 	require.Equal(t, "revaulter/v2/cred-attest\n", protocolv2.CredAttestPrefix)
 	require.Equal(t, "revaulter/v2/pubkey-bundle\n", protocolv2.PubkeyBundlePrefix)
 	require.Equal(t, "revaulter/v2/signing-key-publication\n", protocolv2.SigningKeyPublicationPrefix)
+	require.Equal(t, "revaulter/v2/signing-key-possession\n", protocolv2.SigningKeyPossessionPrefix)
 	require.Equal(t, "revaulter/v2/wrapped-key-update\n", protocolv2.WrappedKeyUpdatePrefix)
 }

@@ -2,13 +2,16 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { p256 } from '@noble/curves/nist.js'
 import { describe, expect, it } from 'vitest'
-import { computeSigningKeyThumbprint } from '$lib/crypto'
+import { computeSigningKeyThumbprint, signSigningKeyPossession } from '$lib/crypto'
 import {
     anchorEs384JwkToString,
     attestationPayloadCanonicalBody,
     canonicalAttestationMessage,
     canonicalPubkeyBundleMessage,
+    canonicalSigningKeyPossessionMessage,
     canonicalSigningKeyPublicationMessage,
     canonicalWrappedKeyUpdateMessage,
     pubkeyBundlePayloadCanonicalBody,
@@ -18,6 +21,7 @@ import {
 } from '$lib/crypto-anchor'
 import { buildRequestEncAAD, buildTransportAAD } from '$lib/crypto-symmetric'
 import { normalizeKeyLabel } from '$lib/key-label'
+import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import type { V2Operation, V2SigningJwk } from '$lib/v2-types'
 import { parseVerificationCode } from '$lib/verification-code'
 
@@ -78,6 +82,42 @@ describe('shared canonical vectors', () => {
                 const body = signingKeyPublicationPayloadCanonicalBody(tc.payload)
                 expect(body).toBe(tc.canonicalBody)
                 expect(decoder.decode(canonicalSigningKeyPublicationMessage(body))).toBe(tc.message)
+            })
+        }
+    })
+
+    describe('signingKeyPossession', () => {
+        it('has a vector for every signing algorithm', () => {
+            expect(
+                vectors.signingKeyPossession.map((tc: { payload: { algorithm: string } }) => tc.payload.algorithm)
+            ).toEqual(['ES256', 'Ed25519', 'Ed25519ph'])
+        })
+
+        for (const tc of vectors.signingKeyPossession) {
+            it(tc.name, async () => {
+                const secretKey = base64UrlToBytes(tc.secretKey)
+
+                // The vector's JWK is the public half of its secret key, and its thumbprint is the payload's keyId
+                if (tc.payload.algorithm === 'ES256') {
+                    const pub = p256.getPublicKey(secretKey, false)
+                    expect(bytesToBase64Url(pub.subarray(1, 33))).toBe(tc.jwk.x)
+                    expect(bytesToBase64Url(pub.subarray(33, 65))).toBe(tc.jwk.y)
+                } else {
+                    expect(bytesToBase64Url(ed25519.getPublicKey(secretKey))).toBe(tc.jwk.x)
+                }
+                expect(await computeSigningKeyThumbprint(tc.jwk)).toBe(tc.payload.keyId)
+
+                const body = signingKeyPublicationPayloadCanonicalBody(tc.payload)
+                expect(body).toBe(tc.canonicalBody)
+                expect(decoder.decode(canonicalSigningKeyPossessionMessage(body))).toBe(tc.message)
+
+                // Signatures are deterministic, and the Go suite verifies the same bytes
+                const signature = await signSigningKeyPossession({
+                    algorithm: tc.payload.algorithm,
+                    secretKey,
+                    canonicalBody: body,
+                })
+                expect(signature).toBe(tc.signature)
             })
         }
     })

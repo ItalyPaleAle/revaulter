@@ -436,7 +436,11 @@ Authentication and user management endpoints. Registration and login endpoints a
 
 #### `POST /v2/auth/register/begin`
 
-Start a new account registration. Disabled when `disableSignup` is `true`.
+Start a new account registration.
+
+Returns `403 Forbidden` when `disableSignup` is `true` or when it's unset and an account already exists (`register/finish` and `finalize-signup` return the same error, so a registration that started before the first account was created can't be completed).
+
+`displayName` is at most 100 bytes long and can't contain line breaks or other non-printable characters.
 
 **Request body:**
 
@@ -844,7 +848,7 @@ Returns `404 Not Found` if the issuer doesn't exist.
 
 #### `POST /v2/auth/update-display-name`
 
-Update the user's display name.
+Update the user's display name. The same limits apply as at registration.
 
 **Request body:**
 
@@ -1028,9 +1032,9 @@ Third-party verifiers can fetch signing public keys by a stable key ID. The ID i
 
 The server stores each key in both JWK and PEM (PKIX) form, with a `published` flag. Only published keys are served by the public endpoints below. Unpublished keys, including the ones stored automatically after a sign operation, are hidden from public lookups.
 
-Publishing a key requires a publication proof: a payload describing the key, signed by the user's anchor keys (ES384 and ML-DSA-87). The web UI creates it when you publish a key. Verifiers can check the proof against the user's anchor, so a compromised server can't publish a key of its own.
+Publishing a key requires a publication proof: a payload describing the key, signed by the user's anchor keys (ES384 and ML-DSA-87), and by the signing key itself to show that the user holds its private key. The web UI creates it when you publish a key. Verifiers can check the proof against the user's anchor, so a compromised server can't publish a key of its own.
 
-Each user can have one key per `(algorithm, keyLabel)` pair. Creating a key under a label and algorithm that already have one is rejected with `409 Conflict`: delete the existing key first.
+Each user can have one key per `(algorithm, keyLabel)` pair. Creating a key under a label and algorithm that already have one is rejected with `409 Conflict`: delete the existing key first. Other users can store the same public key in their own accounts, but only the user who holds its private key can publish it.
 
 To revoke a key, unpublish it (reversible) or delete it (permanent). Consumers should treat a `404` for a known key ID as revocation.
 
@@ -1100,11 +1104,15 @@ Create a new signing key for the current user. The `published` flag in the reque
   "published": true,
   "publicationPayload": "<canonical body>",
   "publicationSignatureEs384": "<base64url>",
-  "publicationSignatureMldsa87": "<base64url>"
+  "publicationSignatureMldsa87": "<base64url>",
+  "possessionSignature": "<base64url>"
 }
 ```
 
-The `publication*` fields are required when `published` is `true`, and optional otherwise.
+The publication proof fields are required when `published` is `true`, and optional otherwise. They must be sent together:
+
+- `publicationPayload` is the canonical body, `publicationSignatureEs384` and `publicationSignatureMldsa87` are the anchor signatures over `revaulter/v2/signing-key-publication\n` followed by the body
+- `possessionSignature` is a signature by the key being published over `revaulter/v2/signing-key-possession\n` followed by the same body. `ES256` keys sign its SHA-256 digest (raw `r||s`), `Ed25519` keys sign the message, and `Ed25519ph` keys sign its SHA-512 digest. It's checked when the proof is stored, and isn't stored or served
 
 **Response:** `201 Created`
 
@@ -1120,7 +1128,7 @@ The `publication*` fields are required when `published` is `true`, and optional 
 }
 ```
 
-This endpoint never overwrites a key: if the user already has a key with the same algorithm and label, created earlier or stored automatically after a sign operation, the request is rejected with `409 Conflict`. To store a different key under the same label, delete the existing one first. To publish or unpublish an existing key, use `POST /v2/api/signing-keys/:id`.
+This endpoint never overwrites a key: if the user already has a key with the same algorithm and label, created earlier or stored automatically after a sign operation, the request is rejected with `409 Conflict`. The same happens if the user already stored the same key under another label, or if `published` is `true` and another user already published the key. To store a different key under the same label, delete the existing one first. To publish or unpublish an existing key, use `POST /v2/api/signing-keys/:id`.
 
 #### `POST /v2/api/signing-keys/:id`
 
@@ -1132,7 +1140,7 @@ Publish or unpublish a signing key owned by the current user. For example, use i
 { "published": false }
 ```
 
-To publish a key that doesn't have a publication proof yet, include `publicationPayload`, `publicationSignatureEs384`, and `publicationSignatureMldsa87`, as for `POST /v2/api/signing-keys`.
+To publish a key that doesn't have a publication proof yet, include `publicationPayload`, `publicationSignatureEs384`, `publicationSignatureMldsa87`, and `possessionSignature`, as for `POST /v2/api/signing-keys`. Publishing returns `409 Conflict` if another user already published the key.
 
 **Response:** `200 OK`
 

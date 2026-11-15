@@ -38,20 +38,12 @@ export default defineConfig(({ mode }) => {
             svelte(),
             tailwindcss(),
             VitePWA({
-                registerType: 'autoUpdate',
-                workbox: {
-                    // Include the compiled files and assets
-                    globPatterns: ['**/*.{js,css,html,svg,png,ico,woff,woff2}'],
-                    globIgnores: ['**/*.map', '**/manifest*.json', '**/*.LICENSE.txt'],
-                    // Inline the Workbox runtime into the sw.js file
-                    inlineWorkboxRuntime: true,
-                    // Disable navigation fallback so SW only serves exact precached URLs
-                    navigateFallback: null,
-                    // No runtime caching - only serve precached assets
-                    runtimeCaching: [],
-                    // Clean up old caches from previous versions
-                    cleanupOutdatedCaches: true,
-                },
+                // Keep the web app manifest, which makes the app installable, but don't cache the app in a service worker
+                // The generated sw.js unregisters itself and deletes its caches, which removes the service worker that older versions installed
+                selfDestroying: true,
+                // Don't register a service worker, so new visitors never get one
+                // Browsers check sw.js for updates on their own, so older registrations still pick up the one that unregisters itself
+                injectRegister: false,
                 manifest: {
                     name: 'Revaulter',
                     short_name: 'Revaulter',

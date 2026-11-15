@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
 )
 
+// maxDocumentSize is the largest response body read from the server, for each document
+const maxDocumentSize = 5 << 20
+
 // Sentinel errors that callers can detect with errors.Is
 var (
 	ErrNoIntegrity      = errors.New("server reports hasIntegrity=false: this build does not carry a signed integrity manifest")
 	ErrUnexpectedAPIVer = errors.New("unexpected apiVersion")
+	ErrDocumentTooLarge = errors.New("response body is larger than 5 MiB")
 )
 
 // NewHTTPClient builds an HTTP/2-capable client suitable for contacting a Revaulter server
@@ -65,11 +70,16 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	}
 	defer res.Body.Close()
 
+	body, err := readLimitedBody(res.Body)
+	if err != nil {
+		return err
+	}
+
 	if res.StatusCode >= 400 {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.NewDecoder(res.Body).Decode(&e)
+		_ = json.Unmarshal(body, &e)
 		if e.Error != "" {
 			return fmt.Errorf("%s (status %d)", e.Error, res.StatusCode)
 		}
@@ -79,10 +89,23 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 		return nil
 	}
 
-	err = json.NewDecoder(res.Body).Decode(out)
+	err = json.Unmarshal(body, out)
 	if err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 
 	return nil
+}
+
+// readLimitedBody reads a response body, failing with ErrDocumentTooLarge if it's larger than maxDocumentSize
+func readLimitedBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxDocumentSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxDocumentSize {
+		return nil, ErrDocumentTooLarge
+	}
+
+	return body, nil
 }

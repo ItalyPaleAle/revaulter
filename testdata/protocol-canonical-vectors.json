@@ -67,6 +67,72 @@
             "message": "revaulter/v2/signing-key-publication\nuserId=user-vec-1\nalgorithm=ES256\nkeyLabel=vectors+label\nkeyId=oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1"
         }
     ],
+    "signingKeyPossession": [
+        {
+            "name": "ES256 proof of possession",
+            "secretKey": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+            "jwk": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "UVw9brnjlrkE0_7Kf1T9zQzB6Ze_N13KUVrQpsO0A18",
+                "y": "RTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q"
+            },
+            "payload": {
+                "userId": "user-vec-1",
+                "algorithm": "ES256",
+                "keyLabel": "vectors+label",
+                "keyId": "6UoWwDCkLjV0J-pQG8c0THxbVhBcpR0AZDift1Yl5DM",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\nalgorithm=ES256\nkeyLabel=vectors+label\nkeyId=6UoWwDCkLjV0J-pQG8c0THxbVhBcpR0AZDift1Yl5DM\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "message": "revaulter/v2/signing-key-possession\nuserId=user-vec-1\nalgorithm=ES256\nkeyLabel=vectors+label\nkeyId=6UoWwDCkLjV0J-pQG8c0THxbVhBcpR0AZDift1Yl5DM\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "signature": "nbxMELL5urlSAAOu18F_mgDWG1QHaxSP3CEvO99acdN_QWFPMV-U0LUefM8wNusYf4b1CoOhcsX6untNNb-32Q"
+        },
+        {
+            "name": "Ed25519 proof of possession",
+            "secretKey": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
+            "jwk": {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA"
+            },
+            "payload": {
+                "userId": "user-vec-1",
+                "algorithm": "Ed25519",
+                "keyLabel": "vectors+label",
+                "keyId": "xI3rd3t3j4T1RUdk0e55Y0dIOqTOh_K-UacV0zckBik",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\nalgorithm=Ed25519\nkeyLabel=vectors+label\nkeyId=xI3rd3t3j4T1RUdk0e55Y0dIOqTOh_K-UacV0zckBik\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "message": "revaulter/v2/signing-key-possession\nuserId=user-vec-1\nalgorithm=Ed25519\nkeyLabel=vectors+label\nkeyId=xI3rd3t3j4T1RUdk0e55Y0dIOqTOh_K-UacV0zckBik\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "signature": "6ax8AVVnqLX9lnsle8YA_CeXdmNwfMTadxLPpj61DlaiijToS2CR8Q4q82abPxJ9hMftCSVMNiXw0GXPidjVBw"
+        },
+        {
+            "name": "Ed25519ph proof of possession",
+            "secretKey": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+            "jwk": {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": "rcFAEfgtHFbZVqpPnXPYhYNhpgYEhSXg0Ixjjcdd2Mc"
+            },
+            "payload": {
+                "userId": "user-vec-1",
+                "algorithm": "Ed25519ph",
+                "keyLabel": "vectors+label",
+                "keyId": "lNnm0a7r26H94dQ2zarzrs_oaj0omklAjTtYQtyfrrA",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\nalgorithm=Ed25519ph\nkeyLabel=vectors+label\nkeyId=lNnm0a7r26H94dQ2zarzrs_oaj0omklAjTtYQtyfrrA\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "message": "revaulter/v2/signing-key-possession\nuserId=user-vec-1\nalgorithm=Ed25519ph\nkeyLabel=vectors+label\nkeyId=lNnm0a7r26H94dQ2zarzrs_oaj0omklAjTtYQtyfrrA\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "signature": "pyp3UWUbqxOfSFz3f3KW1ZqyOpAS0Phi2CTZKdPQ9uUWcy_y2LpLbH8V0euCAT0oCtbjJ_W5GjAsuIzGabZ1CQ"
+        }
+    ],
     "wrappedKeyUpdate": [
         {
             "name": "wrapped key update after a password change",

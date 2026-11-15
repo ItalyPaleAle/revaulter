@@ -122,6 +122,9 @@ type FinalizeSignupInput struct {
 	AttestationSignatureMldsa87  string
 }
 
+// MaxDisplayNameLength is the maximum length of a user's or passkey's display name, in bytes
+const MaxDisplayNameLength = 100
+
 var (
 	ErrUserAlreadyExists      = errors.New("user already exists")
 	ErrUserNotFound           = errors.New("user not found")
@@ -290,6 +293,41 @@ func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthC
 	}
 
 	return out, nil
+}
+
+// firstUserLockKey is the key of the Postgres advisory lock that LockUserCreation takes
+const firstUserLockKey int64 = 0x72766c7466697273
+
+// HasUsers reports whether at least one user account exists, not counting the user with ID exceptUserID, which can be empty
+func (s *AuthStore) HasUsers(ctx context.Context, exceptUserID string) (bool, error) {
+	var found int
+	err := s.db.
+		QueryRow(ctx, `SELECT 1 FROM v2_users WHERE id <> $1 LIMIT 1`, exceptUserID).
+		Scan(&found)
+	if s.db.IsNoRowsError(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// LockUserCreation stops other transactions that call it from going further until this transaction ends
+// Calling it before HasUsers makes checking for users and adding one atomic, so two signups can't both see that there are no users
+// SQLite transactions are already serialized, so this is a no-op there
+func (s *AuthStore) LockUserCreation(ctx context.Context) error {
+	if !s.db.IsTransaction() {
+		// Indicates a development-time error
+		panic("LockUserCreation must be invoked in a transaction")
+	}
+
+	if s.kind != BackendPostgres {
+		return nil
+	}
+
+	_, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, firstUserLockKey)
+	return err
 }
 
 func (s *AuthStore) RegisterUser(ctx context.Context, in RegisterUserInput) (*User, error) {
@@ -522,7 +560,7 @@ func (s *AuthStore) RegenerateRequestKey(ctx context.Context, userID string) (st
 }
 
 func (s *AuthStore) UpdateDisplayName(ctx context.Context, userID string, displayName string) error {
-	if len(displayName) > 100 {
+	if len(displayName) > MaxDisplayNameLength {
 		return ErrDisplayNameTooLong
 	}
 
@@ -666,7 +704,7 @@ func (s *AuthStore) AdvanceWrappedKeyEpoch(ctx context.Context, userID string) (
 
 func (s *AuthStore) RenameCredential(ctx context.Context, id string, userID string, displayName string) error {
 	displayName = strings.TrimSpace(displayName)
-	if len(displayName) > 100 {
+	if len(displayName) > MaxDisplayNameLength {
 		return ErrDisplayNameTooLong
 	}
 

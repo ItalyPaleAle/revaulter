@@ -190,8 +190,9 @@ secretKey:
 
 ## disableSignup (boolean)
 ## Description:
-##   Disable creation of new user accounts.
-## Default: false
+##   Controls whether new user accounts can be created.
+##   If unset, anyone can create the first account, and once an account exists, account creation is disabled.
+##   Set to `true` to always disable account creation, or to `false` to always allow it.
 #disableSignup:
 
 ## oidcAllowPrivateAddresses (boolean)

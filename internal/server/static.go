@@ -13,8 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/italypaleale/revaulter/client/web"
-	"github.com/italypaleale/revaulter/internal/buildinfo"
 	"github.com/italypaleale/revaulter/internal/config"
+	"github.com/italypaleale/revaulter/internal/webclient"
 )
 
 //go:generate ../../client/web/build.sh
@@ -23,8 +23,6 @@ const staticBaseDir = "dist"
 
 func (s *Server) serveClient() []gin.HandlerFunc {
 	return []gin.HandlerFunc{
-		// Add cache-control header for static assets to cache for 30 days
-		addClientCacheHeaders(30 * 86400),
 		func(c *gin.Context) {
 			if !prepareStaticResponse(c) {
 				return
@@ -107,10 +105,11 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 	}
 
 	// Apply page security headers to the actual file being served, including SPA index fallbacks
-	ext := strings.ToLower(path.Ext(reqPath))
-	if ext == ".html" || ext == ".htm" {
+	if webclient.IsHTMLPage(reqPath) {
 		setPageSecurityHeaders(c.Writer)
 	}
+
+	setStaticCacheHeaders(c.Writer, reqPath)
 
 	// File should implement io.Seeker when it's not a directory
 	fseek, ok := f.(io.ReadSeekCloser)
@@ -119,7 +118,8 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 		return
 	}
 
-	http.ServeContent(c.Writer, c.Request, stat.Name(), stat.ModTime(), fseek)
+	// A zero modification time keeps ServeContent from sending Last-Modified or answering If-Modified-Since (see setStaticCacheHeaders)
+	http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, fseek)
 }
 
 // safeRedirectLocation emits a 301 redirect whose Location is guaranteed to be a host-relative URL starting with a single "/"
@@ -132,85 +132,25 @@ func safeRedirectLocation(c *gin.Context, reqPath string) {
 	c.Status(http.StatusMovedPermanently)
 }
 
-func addClientCacheHeaders(cacheMaxAge int64) func(c *gin.Context) {
-	cfg := config.Get()
-
-	cacheControlHeader := fmt.Sprintf("public, max-age=%d", cacheMaxAge)
-
-	// Go does not save the last modification time for embedded files
-	// As a workaround, we use the time the app build time
-	buildTime := buildinfo.GetBuildDate()
-	lastModifiedHeader := buildTime.Format(time.RFC1123)
-
-	if cfg.Dev.DisableClientCache {
-		return func(c *gin.Context) {
-			c.Header("Cache-Control", "no-cache")
-		}
+// setStaticCacheHeaders sets the Cache-Control header for the file at reqPath
+// Only files with a content hash in their name can be cached for a long time: index.html pins scripts and styles by their hash, so a tampered copy in a browser's cache can't run
+// Every other file, including index.html, sw.js, and the web app manifest, must be revalidated on every use, so a tampered copy served during a compromise doesn't outlive it
+// The responses carry no Last-Modified or ETag header, so revalidating always downloads the file again: a validator stored with a tampered copy could otherwise make the server confirm that copy as current
+func setStaticCacheHeaders(w http.ResponseWriter, reqPath string) {
+	if config.Get().Dev.DisableClientCache || !webclient.IsHashedAsset(reqPath) {
+		w.Header().Set("Cache-Control", webclient.RevalidateCacheControl)
+		return
 	}
 
-	return func(c *gin.Context) {
-		if isNotModified(c) {
-			// Request has already been aborted
-			return
-		}
-
-		// Add cache-control and last-modified header
-		c.Header("Cache-Control", cacheControlHeader)
-		if lastModifiedHeader != "" {
-			c.Header("Last-Modified", lastModifiedHeader)
-		}
-	}
-}
-
-func isNotModified(c *gin.Context) bool {
-	// Check if there's an If-Modified-Since header
-	ims := c.Request.Header.Get("If-Modified-Since")
-	if ims == "" {
-		return false
-	}
-
-	// If there's no build time, it's always modified
-	buildTime := buildinfo.GetBuildDate()
-	imsDate, err := time.Parse(time.RFC1123, ims)
-	// Ignore headers with invalid dates
-	if err != nil || !imsDate.After(buildTime) {
-		return false
-	}
-
-	c.AbortWithStatus(http.StatusNotModified)
-	return true
+	w.Header().Set("Cache-Control", webclient.HashedAssetCacheControl)
 }
 
 func setPageSecurityHeaders(w http.ResponseWriter) {
-	// Content-Security-Policy:
-	//   default-src 'none'  — deny everything not explicitly allowed
-	//   script-src 'self' 'wasm-unsafe-eval'
-	//                       — JS only from same origin (Vite/SRI bundles) - 'wasm-unsafe-eval' is required for mlkem-wasm
-	//   style-src 'self'    — CSS only from same origin (Tailwind bundle)
-	//   img-src 'self'      — images from same origin
-	//   font-src 'self'     — fonts from same origin
-	//   connect-src 'self'  — fetch/XHR/WebSocket to same origin only
-	//   manifest-src 'self' — PWA manifest from same origin
-	//   worker-src 'self'   — service worker (VitePWA sw.js) from same origin
-	//   frame-ancestors 'none' — equivalent to X-Frame-Options: DENY but CSP level 2+
-	//   base-uri 'none'     — prevent <base> tag injection that would reroute relative URLs
-	//   form-action 'none'  — no HTML form submissions (SPA, all interaction is via fetch)
-	w.Header().Set("Content-Security-Policy",
-		"default-src 'none'; "+
-			"script-src 'self' 'wasm-unsafe-eval'; "+
-			"style-src 'self'; "+
-			"img-src 'self'; "+
-			"font-src 'self'; "+
-			"connect-src 'self'; "+
-			"manifest-src 'self'; "+
-			"worker-src 'self'; "+
-			"frame-ancestors 'none'; "+
-			"base-uri 'none'; "+
-			"form-action 'none'",
-	)
+	// The policy is defined, with an explanation of each directive, in the webclient package, which `revaulter-cli check` uses to verify it
+	w.Header().Set("Content-Security-Policy", webclient.ContentSecurityPolicy)
 
 	// Legacy clickjacking protection for browsers that don't support CSP frame-ancestors
-	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Frame-Options", webclient.FrameOptions)
 
 	// Disable FLOC
 	w.Header().Set("Permissions-Policy", "interest-cohort=()")

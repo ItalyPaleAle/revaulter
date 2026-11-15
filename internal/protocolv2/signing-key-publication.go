@@ -1,15 +1,27 @@
 package protocolv2
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 )
 
 // SigningKeyPublicationPrefix is the domain-separation tag for anchor-signed signing-key publication proofs
 // A verifier that accepts a signature without the prefix would let an attacker replay a signature from one context into another
 const SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
+
+// SigningKeyPossessionPrefix is the domain-separation tag for the proof of possession that the published signing key makes over the same publication payload
+const SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
+
+// SigningKeySignatureSize is the size of a signature made by any supported signing algorithm: raw r||s for ES256, and the standard encoding for Ed25519 and Ed25519ph
+const SigningKeySignatureSize = 64
 
 // SigningKeyPublicationVersion is the only `v` value the verifier accepts today
 // Bump when the canonical body shape changes in a backwards-incompatible way
@@ -74,6 +86,81 @@ func CanonicalSigningKeyPublicationMessage(payload *SigningKeyPublicationPayload
 	copy(out[0:len(SigningKeyPublicationPrefix)], SigningKeyPublicationPrefix)
 	copy(out[len(SigningKeyPublicationPrefix):], body)
 	return out
+}
+
+// CanonicalSigningKeyPossessionMessage returns the domain-separated message that the published signing key itself signs to prove that the publisher holds its private key
+// It covers the same canonical body as the anchor signatures, under a different prefix, so neither signature can stand in for the other
+func CanonicalSigningKeyPossessionMessage(payload *SigningKeyPublicationPayload) []byte {
+	body := payload.CanonicalBody()
+	out := make([]byte, len(SigningKeyPossessionPrefix)+len(body))
+	copy(out[0:len(SigningKeyPossessionPrefix)], SigningKeyPossessionPrefix)
+	copy(out[len(SigningKeyPossessionPrefix):], body)
+	return out
+}
+
+// VerifySigningKeyPossession checks that sig is a signature over CanonicalSigningKeyPossessionMessage(payload) made by the signing key in jwk, using the key's algorithm
+// ES256 signs the SHA-256 digest of the message (raw r||s), Ed25519 signs the message itself, and Ed25519ph signs its SHA-512 digest
+// Callers must also check that the payload's algorithm and keyId match the key
+func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKeyPublicationPayload, sig []byte) error {
+	if len(sig) != SigningKeySignatureSize {
+		return fmt.Errorf("signature must be %d bytes, got %d", SigningKeySignatureSize, len(sig))
+	}
+
+	msg := CanonicalSigningKeyPossessionMessage(payload)
+
+	switch algorithm {
+	case SigningAlgES256:
+		parsed, err := ParseECP256SigningJWK(jwk)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		ecdhPub, err := parsed.ToECDHPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), ecdhPub.Bytes())
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		digest := sha256.Sum256(msg)
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		if !ecdsa.Verify(pub, digest[:], r, s) {
+			return errors.New("invalid signature")
+		}
+
+	case SigningAlgEd25519, SigningAlgEd25519ph:
+		parsed, err := ParseEd25519SigningJWK(jwk)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := parsed.ToPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		if algorithm == SigningAlgEd25519 {
+			if !ed25519.Verify(pub, msg, sig) {
+				return errors.New("invalid signature")
+			}
+			return nil
+		}
+
+		digest := sha512.Sum512(msg)
+		err = ed25519.VerifyWithOptions(pub, digest[:], sig, &ed25519.Options{Hash: crypto.SHA512})
+		if err != nil {
+			return errors.New("invalid signature")
+		}
+
+	default:
+		return fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	return nil
 }
 
 // VerifyHybridSigningKeyPublication verifies that both legs of the hybrid signature cover the canonical publication message

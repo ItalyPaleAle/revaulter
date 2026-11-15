@@ -65,6 +65,43 @@ func TestAuthStoreRegisterUserAndLogin(t *testing.T) {
 	})
 }
 
+func TestAuthStoreHasUsers(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		ctx := t.Context()
+		require.NoError(t, RunMigrations(ctx, conn, nil))
+
+		as := conn.AuthStore()
+		hasUsers, err := as.HasUsers(ctx, "")
+		require.NoError(t, err)
+		require.False(t, hasUsers)
+
+		_, err = ExecuteInTransaction(ctx, conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			rErr := tx.AuthStore().LockUserCreation(ctx)
+			if rErr != nil {
+				return nil, rErr
+			}
+			// #nosec G101 -- Hardcoded credentials are test ones
+			_, rErr = tx.AuthStore().RegisterUser(ctx, RegisterUserInput{
+				UserID:         "only-user",
+				WebAuthnUserID: "webauthn-only-user",
+				CredentialID:   "cred-only-user",
+				PublicKey:      `{}`,
+			})
+			return nil, rErr
+		})
+		require.NoError(t, err)
+
+		hasUsers, err = as.HasUsers(ctx, "")
+		require.NoError(t, err)
+		require.True(t, hasUsers)
+
+		// The user passed as exceptUserID isn't counted
+		hasUsers, err = as.HasUsers(ctx, "only-user")
+		require.NoError(t, err)
+		require.False(t, hasUsers)
+	})
+}
+
 func TestAuthStoreLoginCounter(t *testing.T) {
 	runDBTest(t, func(t *testing.T, conn *DB) {
 		err := RunMigrations(t.Context(), conn, nil)

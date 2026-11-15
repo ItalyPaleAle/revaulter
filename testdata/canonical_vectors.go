@@ -50,6 +50,20 @@ type SigningKeyPublicationVector struct {
 	Message       string                                  `json:"message"`
 }
 
+// SigningKeyPossessionVector is a proof of possession made by a fixed signing key, so both implementations are checked to sign and verify the same bytes
+// The signatures are deterministic: RFC 6979 for ES256, and RFC 8032 for Ed25519 and Ed25519ph
+type SigningKeyPossessionVector struct {
+	Name string `json:"name"`
+	// Base64url-encoded P-256 scalar or Ed25519 seed
+	SecretKey     string                                  `json:"secretKey"`
+	JWK           json.RawMessage                         `json:"jwk"`
+	Payload       protocolv2.SigningKeyPublicationPayload `json:"payload"`
+	CanonicalBody string                                  `json:"canonicalBody"`
+	Message       string                                  `json:"message"`
+	// Base64url-encoded signature
+	Signature string `json:"signature"`
+}
+
 // WrappedKeyUpdateVector also carries the wrappers, so both implementations are checked to hash them the same way
 type WrappedKeyUpdateVector struct {
 	Name              string                             `json:"name"`
@@ -107,6 +121,7 @@ type CanonicalVectors struct {
 	Attestation           []AttestationVector           `json:"attestation"`
 	PubkeyBundleV2        []PubkeyBundleV2Vector        `json:"pubkeyBundleV2"`
 	SigningKeyPublication []SigningKeyPublicationVector `json:"signingKeyPublication"`
+	SigningKeyPossession  []SigningKeyPossessionVector  `json:"signingKeyPossession"`
 	WrappedKeyUpdate      []WrappedKeyUpdateVector      `json:"wrappedKeyUpdate"`
 	TransportAad          []TransportAadVector          `json:"transportAad"`
 	RequestEncAad         []RequestEncAadVector         `json:"requestEncAad"`

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"uuid"
 
 	location "github.com/gin-contrib/location/v2"
@@ -232,27 +233,78 @@ var noSessionResponseError = NewResponseError(http.StatusUnauthorized, "No sessi
 // Pinning to ±2 minutes blocks replay of a captured attestation that lingered before submission while still tolerating modest client clock skew
 const attestationCreatedAtSkew = 2 * time.Minute
 
+//nolint:errname
+var signupDisabledResponseError = NewResponseError(http.StatusForbidden, "Account creation is disabled")
+
+// checkSignupAllowed returns an error if new accounts can't be created
+// If disableSignup isn't set, only the first account can be created
+func (s *Server) checkSignupAllowed(ctx context.Context) error {
+	disableSignup := config.Get().DisableSignup
+	if disableSignup != nil {
+		if *disableSignup {
+			return signupDisabledResponseError
+		}
+
+		return nil
+	}
+
+	hasUsers, err := s.db.AuthStore().HasUsers(ctx, "")
+	if err != nil {
+		return err
+	}
+	if hasUsers {
+		return signupDisabledResponseError
+	}
+
+	return nil
+}
+
+// validateUserDisplayName checks a user's display name, which must already be trimmed
+// It's shown in notifications, so it's limited to one line of printable characters
+func validateUserDisplayName(name string) error {
+	if len(name) > db.MaxDisplayNameLength {
+		return NewResponseErrorf(http.StatusBadRequest, "Display name must be at most %d bytes", db.MaxDisplayNameLength)
+	}
+
+	invalid := strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsPrint(r)
+	})
+	if invalid {
+		return NewResponseError(http.StatusBadRequest, "Display name can't contain line breaks or other non-printable characters")
+	}
+
+	return nil
+}
+
 // RouteV2AuthRegisterBegin is the handler for POST /v2/auth/register/begin
 func (s *Server) RouteV2AuthRegisterBegin(c *gin.Context) {
 	cfg := config.Get()
 
 	// Stop if account creation is disabled
-	if cfg.DisableSignup {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Account creation is disabled"))
+	err := s.checkSignupAllowed(c.Request.Context())
+	if err != nil {
+		AbortWithErrorJSON(c, err)
 		return
 	}
 
 	// Parse the request body
 	var req v2AuthRegisterBeginRequest
-	err := c.ShouldBindJSON(&req)
+	err = c.ShouldBindJSON(&req)
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "Invalid request body"))
 		return
 	}
 
+	// The display name is shown in notifications, so it must fit on one line
+	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	err = validateUserDisplayName(req.DisplayName)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
 	// Create the user object for registration
 	userID := uuid.NewV4().String()
-	req.DisplayName = strings.TrimSpace(req.DisplayName)
 	user, err := newV2WebAuthnUserForRegistration(userID, req.DisplayName)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -347,17 +399,16 @@ func credentialParameters() []protocol.CredentialParameter {
 
 // RouteV2AuthRegisterFinish is the handler for POST /v2/auth/register/finish
 func (s *Server) RouteV2AuthRegisterFinish(c *gin.Context) {
-	cfg := config.Get()
-
 	// Stop if account creation is disabled
-	if cfg.DisableSignup {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Account creation is disabled"))
+	err := s.checkSignupAllowed(c.Request.Context())
+	if err != nil {
+		AbortWithErrorJSON(c, err)
 		return
 	}
 
 	// Parse and validate the request body
 	var req v2AuthRegisterFinishRequest
-	err := c.ShouldBindJSON(&req)
+	err = c.ShouldBindJSON(&req)
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "Invalid request body"))
 		return
@@ -536,11 +587,11 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 
 // RouteV2AuthFinalizeSignup is the handler for POST /v2/auth/finalize-signup
 func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
-	cfg := config.Get()
-
 	// Stop if account creation is disabled
-	if cfg.DisableSignup {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Account creation is disabled"))
+	// When only the first account can be created (disableSignup unset), the signup actor checks that there are no other users when it stores this one, so concurrent signups can't both succeed, and finalizing again still reports that the signup is already finalized
+	disableSignup := config.Get().DisableSignup
+	if disableSignup != nil && *disableSignup {
+		AbortWithErrorJSON(c, signupDisabledResponseError)
 		return
 	}
 
@@ -920,6 +971,11 @@ func (s *Server) RouteV2AuthUpdateDisplayName(c *gin.Context) {
 		return
 	}
 	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	err = validateUserDisplayName(req.DisplayName)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
 
 	// Update the name and write the audit row atomically
 	_, err = db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
@@ -2087,10 +2143,12 @@ func (s *Server) finalizeSetup(c *gin.Context, vals finalizeSetupVals) (finalize
 		AttestationPayload:           vals.req.AttestationPayload,
 		AttestationSignatureEs384:    vals.req.AttestationSignatureEs384,
 		AttestationSignatureMldsa87:  vals.req.AttestationSignatureMldsa87,
-	}, &audit)
+	}, &audit, config.Get().DisableSignup == nil)
 	switch {
 	case errors.Is(err, actors.ErrSignupAlreadyFinalized):
 		return finalizeSetupRes{}, alreadyFinalizedResponseError
+	case errors.Is(err, actors.ErrSignupClosed):
+		return finalizeSetupRes{}, signupDisabledResponseError
 	case errors.Is(err, actors.ErrSignupNotFound):
 		return finalizeSetupRes{}, NewResponseError(http.StatusNotFound, "User not found")
 	case err != nil:

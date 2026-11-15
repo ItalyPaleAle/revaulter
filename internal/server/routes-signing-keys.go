@@ -20,20 +20,29 @@ import (
 // The skew check runs at write time only, so once a row is stored as proven, later publish/unpublish toggles do not re-evaluate this window
 const signingKeyPublicationCreatedAtSkew = 2 * time.Minute
 
-type v2SigningKeyCreateRequest struct {
-	Algorithm                   string          `json:"algorithm"`
-	KeyLabel                    string          `json:"keyLabel"`
-	JWK                         json.RawMessage `json:"jwk"`
-	PEM                         string          `json:"pem"`
-	Published                   bool            `json:"published"`
-	PublicationPayload          string          `json:"publicationPayload,omitempty"`
-	PublicationSignatureEs384   string          `json:"publicationSignatureEs384,omitempty"`
-	PublicationSignatureMldsa87 string          `json:"publicationSignatureMldsa87,omitempty"`
+// v2SigningKeyPublicationProof holds the proof that a client sends to publish a signing key
+// The anchor signatures bind the key to the user, and the possession signature, made by the signing key itself over the same payload, shows that the user holds its private key
+type v2SigningKeyPublicationProof struct {
+	PublicationPayload          string `json:"publicationPayload,omitempty"`
+	PublicationSignatureEs384   string `json:"publicationSignatureEs384,omitempty"`
+	PublicationSignatureMldsa87 string `json:"publicationSignatureMldsa87,omitempty"`
+	PossessionSignature         string `json:"possessionSignature,omitempty"`
 }
 
-// HasProof reports whether the request carries all three publication-proof fields
-func (req *v2SigningKeyCreateRequest) HasProof() bool {
-	return req.PublicationPayload != "" && req.PublicationSignatureEs384 != "" && req.PublicationSignatureMldsa87 != ""
+// HasProof reports whether the request carries all three anchor-signed publication proof fields
+// The possession signature isn't part of the check, so a request that omits it is rejected by verifySigningKeyPublicationProof instead of being treated as having no proof
+func (p *v2SigningKeyPublicationProof) HasProof() bool {
+	return p.PublicationPayload != "" && p.PublicationSignatureEs384 != "" && p.PublicationSignatureMldsa87 != ""
+}
+
+type v2SigningKeyCreateRequest struct {
+	v2SigningKeyPublicationProof
+
+	Algorithm string          `json:"algorithm"`
+	KeyLabel  string          `json:"keyLabel"`
+	JWK       json.RawMessage `json:"jwk"`
+	PEM       string          `json:"pem"`
+	Published bool            `json:"published"`
 }
 
 func (req *v2SigningKeyCreateRequest) Validate() (validatedSigningKey, error) {
@@ -84,14 +93,9 @@ func newSigningKeyItemResponse(rec *db.PublishedSigningKey) v2SigningKeyItemResp
 }
 
 type v2SigningKeySetPublishedRequest struct {
-	Published                   bool   `json:"published"`
-	PublicationPayload          string `json:"publicationPayload,omitempty"`
-	PublicationSignatureEs384   string `json:"publicationSignatureEs384,omitempty"`
-	PublicationSignatureMldsa87 string `json:"publicationSignatureMldsa87,omitempty"`
-}
+	v2SigningKeyPublicationProof
 
-func (req *v2SigningKeySetPublishedRequest) HasProof() bool {
-	return req.PublicationPayload != "" && req.PublicationSignatureEs384 != "" && req.PublicationSignatureMldsa87 != ""
+	Published bool `json:"published"`
 }
 
 type v2SigningKeyDeleteResponse struct {
@@ -155,7 +159,7 @@ func (s *Server) RouteV2APISigningKeyList(c *gin.Context) {
 // RouteV2APISigningKeyCreate stores a new signing key for the authenticated user
 // The client submits JWK and PEM — the server validates them and checks that the JWK thumbprint matches the PEM public point
 // A publication proof is required when Published=true and optional otherwise; if a proof is present it is verified against the request material before the row is written
-// If a row already exists for `(user, algorithm, keyLabel)` the request is rejected with 409
+// If a row already exists for `(user, algorithm, keyLabel)`, the user already stored this key, or another user already published it, the request is rejected with 409
 func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 	userID := c.GetString(contextKeyUserID)
 	if userID == "" {
@@ -186,11 +190,19 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 	// Needs a transaction
 	rec, err := db.ExecuteInTransaction(c.Request.Context(), s.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (*db.PublishedSigningKey, error) {
 		// If a proof was supplied, verify it against the authenticated user before any database write
-		// Verification covers signature, payload version, time, epoch, and field bindings
+		// Verification covers signatures, proof of possession, payload version, time, epoch, and field bindings
 		if req.HasProof() {
-			rErr := s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, req.Algorithm, req.KeyLabel, key.ID, req.PublicationPayload, req.PublicationSignatureEs384, req.PublicationSignatureMldsa87)
+			rErr := s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, req.Algorithm, req.KeyLabel, key.ID, key.JWK, &req.v2SigningKeyPublicationProof)
 			if rErr != nil {
 				return nil, NewResponseErrorf(http.StatusBadRequest, "publication proof rejected: %v", rErr)
+			}
+		}
+
+		// The public endpoint serves keys by ID, so only one user can publish each key
+		if req.Published {
+			rErr := ensureSigningKeyNotPublishedByAnotherUser(ctx, tx.SigningKeyStore(), userID, key.ID)
+			if rErr != nil {
+				return nil, rErr
 			}
 		}
 
@@ -207,7 +219,7 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 			PublicationSignatureMldsa87: req.PublicationSignatureMldsa87,
 		})
 		if errors.Is(rErr, db.ErrSigningKeyAlreadyExists) {
-			// Conflict on (user, algorithm, keyLabel)
+			// Conflict on (user, algorithm, keyLabel) or on (user, id)
 			return nil, NewResponseError(http.StatusConflict, rErr.Error())
 		} else if rErr != nil {
 			return nil, rErr
@@ -284,7 +296,7 @@ func (s *Server) RouteV2APISigningKeyUpdate(c *gin.Context) {
 		// Decide whether a proof needs to be applied
 		// If the request carries a proof it is always verified, regardless of req.Published
 		if req.HasProof() {
-			rErr = s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, existing.Algorithm, existing.KeyLabel, existing.ID, req.PublicationPayload, req.PublicationSignatureEs384, req.PublicationSignatureMldsa87)
+			rErr = s.verifySigningKeyPublicationProof(ctx, tx.AuthStore(), userID, existing.Algorithm, existing.KeyLabel, existing.ID, []byte(existing.JWK), &req.v2SigningKeyPublicationProof)
 			if rErr != nil {
 				return nil, NewResponseErrorf(http.StatusBadRequest, "publication proof rejected: %v", rErr)
 			}
@@ -296,6 +308,14 @@ func (s *Server) RouteV2APISigningKeyUpdate(c *gin.Context) {
 		} else if req.Published && !existing.HasPublicationProof() {
 			// Publishing without a stored proof requires the request to provide one
 			return nil, NewResponseError(http.StatusBadRequest, "publication proof is required to publish this key")
+		}
+
+		// The public endpoint serves keys by ID, so only one user can publish each key
+		if req.Published {
+			rErr = ensureSigningKeyNotPublishedByAnotherUser(ctx, sks, userID, id)
+			if rErr != nil {
+				return nil, rErr
+			}
 		}
 
 		updated, rErr := sks.SetPublished(ctx, userID, id, req.Published)
@@ -539,15 +559,34 @@ func (s *Server) RouteV2SigningKeyPublic(c *gin.Context) {
 	})
 }
 
-// verifySigningKeyPublicationProof parses the canonical body, runs the hybrid signature check, and cross-checks every signed field against server-derived state
+// ensureSigningKeyNotPublishedByAnotherUser returns a 409 error if a user other than userID already published the key with the given ID
+// Since publishing requires a proof of possession, this only happens for rows published before that check existed
+func ensureSigningKeyNotPublishedByAnotherUser(ctx context.Context, sks *db.SigningKeyStore, userID, keyID string) error {
+	taken, err := sks.IsPublishedByAnotherUser(ctx, userID, keyID)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return NewResponseError(http.StatusConflict, "this signing key is already published by another user")
+	}
+
+	return nil
+}
+
+// verifySigningKeyPublicationProof parses the canonical body, runs the hybrid signature check and the proof of possession, and cross-checks every signed field against server-derived state
 // The check is run only at write time (insert or proof-attach); once a row is stored as proven, subsequent SetPublished toggles do not re-evaluate the proof
 // `as` is the AuthStore the user lookup runs against; pass `s.db.AuthStore()` outside a transaction or `tx.AuthStore()` inside one to avoid double-locking sqlite
-func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.AuthStore, userID, algorithm, keyLabel, keyID, payloadStr, sigEsB64, sigMlB64 string) error {
-	if payloadStr == "" || sigEsB64 == "" || sigMlB64 == "" {
+// `jwk` is the signing key being published, whose thumbprint is keyID
+func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.AuthStore, userID, algorithm, keyLabel, keyID string, jwk []byte, proof *v2SigningKeyPublicationProof) error {
+	if !proof.HasProof() {
 		return errors.New("publicationPayload, publicationSignatureEs384, and publicationSignatureMldsa87 are all required")
 	}
 
-	payload, err := protocolv2.ParseSigningKeyPublicationPayload(payloadStr)
+	if proof.PossessionSignature == "" {
+		return errors.New("possessionSignature is required")
+	}
+
+	payload, err := protocolv2.ParseSigningKeyPublicationPayload(proof.PublicationPayload)
 	if err != nil {
 		return fmt.Errorf("invalid canonical body: %w", err)
 	}
@@ -594,7 +633,7 @@ func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.Au
 	}
 
 	// Parse the signatures
-	sigEs, sigMl, err := parseHybridSignatures(sigEsB64, sigMlB64)
+	sigEs, sigMl, err := parseHybridSignatures(proof.PublicationSignatureEs384, proof.PublicationSignatureMldsa87)
 	if err != nil {
 		return fmt.Errorf("invalid signature: %w", err)
 	}
@@ -603,6 +642,17 @@ func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.Au
 	err = protocolv2.VerifyHybridSigningKeyPublication(es384Pub, mldsa87PubBytes, &payload, sigEs, sigMl)
 	if err != nil {
 		return fmt.Errorf("signature verification failed: %w", err)
+	}
+
+	// Verify that the signing key itself signed the payload, so a user can't publish another user's public key as their own
+	sigPossession, err := protocolv2.DecodeBase64Signature(proof.PossessionSignature, protocolv2.SigningKeySignatureSize)
+	if err != nil {
+		return fmt.Errorf("invalid possessionSignature: %w", err)
+	}
+
+	err = protocolv2.VerifySigningKeyPossession(algorithm, jwk, &payload, sigPossession)
+	if err != nil {
+		return fmt.Errorf("proof of possession failed: %w", err)
 	}
 
 	return nil

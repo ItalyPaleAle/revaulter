@@ -10,6 +10,7 @@ import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 const CRED_ATTEST_PREFIX = 'revaulter/v2/cred-attest\n'
 const PUBKEY_BUNDLE_PREFIX = 'revaulter/v2/pubkey-bundle\n'
 const SIGNING_KEY_PUBLICATION_PREFIX = 'revaulter/v2/signing-key-publication\n'
+const SIGNING_KEY_POSSESSION_PREFIX = 'revaulter/v2/signing-key-possession\n'
 const WRAPPED_KEY_UPDATE_PREFIX = 'revaulter/v2/wrapped-key-update\n'
 
 // Version mirrored from pkg/protocolv2.SigningKeyPublicationVersion
@@ -475,6 +476,14 @@ export function signingKeyPublicationPayloadCanonicalBody(payload: SigningKeyPub
 
 export function canonicalSigningKeyPublicationMessage(body: string): Uint8Array {
     return new TextEncoder().encode(SIGNING_KEY_PUBLICATION_PREFIX + body)
+}
+
+/**
+ * Returns the message that the published signing key itself signs over the same publication payload, to prove that the publisher holds its private key
+ * Mirrors pkg/protocolv2.CanonicalSigningKeyPossessionMessage
+ */
+export function canonicalSigningKeyPossessionMessage(body: string): Uint8Array {
+    return new TextEncoder().encode(SIGNING_KEY_POSSESSION_PREFIX + body)
 }
 
 /**

@@ -20,12 +20,13 @@ type LoadOptions struct {
 	// Optional prefix for env vars.
 	EnvPrefix string
 	// If true, values loaded from the config file which have a zero value (e.g. empty strings or number 0's) are ignored.
+	// Booleans are always kept, so an explicit `false` can be told apart from an unset option in *bool fields.
 	IgnoreZeroValuesInConfig bool
 }
 
 // Load the configuration from a file and from the environment.
 // "dst" must be a pointer to a struct.
-// Note: this method currently does not work correctly with properties of the struct that are pointers.
+// Note: this method currently does not work correctly with properties of the struct that are pointers, except *bool.
 func Load(dst any, opts LoadOptions) error {
 	// First, load the config from the YAML into a map (if we have a file)
 	if opts.FilePath != "" {
@@ -42,10 +43,15 @@ func Load(dst any, opts LoadOptions) error {
 			return fmt.Errorf("failed to decode config file '%s': %w", opts.FilePath, err)
 		}
 
-		// Ignore fields with zero value
+		// Ignore fields with zero value, except booleans
 		if opts.IgnoreZeroValuesInConfig {
 			maps.DeleteFunc(m, func(s string, a any) bool {
-				return a == nil || reflect.ValueOf(a).IsZero()
+				if a == nil {
+					return true
+				}
+
+				v := reflect.ValueOf(a)
+				return v.Kind() != reflect.Bool && v.IsZero()
 			})
 		}
 

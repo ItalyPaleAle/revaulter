@@ -423,7 +423,7 @@ The agent stops on `Ctrl-C` or `SIGTERM` and removes its socket on exit.
 
 ### `check`
 
-Verify that a Revaulter server serves unmodified web client assets, as signed by Revaulter's release workflow. See [Verifying the web client's integrity](/advanced/web-client-integrity/) for the trust model and when to run this.
+Verify that a Revaulter server serves unmodified web client assets, as signed by Revaulter's release workflow, with the expected security headers. The check shows only what the server serves at that moment. See [Verifying the web client's integrity](/advanced/web-client-integrity/) for the trust model and when to run this.
 
 ```bash
 revaulter-cli check --server https://revaulter.example.com

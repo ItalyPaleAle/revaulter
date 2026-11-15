@@ -18,6 +18,7 @@ import {
     parseWrappedPrimaryKeyEnvelope,
     signingJwkToPem,
     signingJwkToSshPublicKey,
+    signSigningKeyPossession,
     unwrapPrimaryKey,
     wrapPrimaryKey,
 } from '$lib/crypto'
@@ -80,6 +81,7 @@ import type {
     V2ReauthAssertion,
     V2RequestAuthMethods,
     V2SessionResponse,
+    V2SigningKeyPublicationProof,
 } from '$lib/v2-types'
 import { PrfUnavailableError, webauthnLoginWithPrf, webauthnReauthenticate, webauthnRegister } from '$lib/webauthn'
 
@@ -913,7 +915,7 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
     settingsError = null
     settingsSuccess = null
     try {
-        if (!sessionAnchor || !session) {
+        if (!sessionAnchor || !session || !primaryKey) {
             throw new Error('Anchor key is not available — please sign in again to publish a signing key.')
         }
 
@@ -922,9 +924,7 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
         const known = signingKeys.find((k) => k.id === derived.id)
         const needsFreshProof = !known || !known.hasProof
 
-        let proof:
-            | { publicationPayload: string; publicationSignatureEs384: string; publicationSignatureMldsa87: string }
-            | undefined
+        let proof: V2SigningKeyPublicationProof | undefined
         if (needsFreshProof) {
             const signed = await signSigningKeyPublicationHybrid(sessionAnchor, {
                 userId: session.userId,
@@ -935,10 +935,30 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
                 createdAt: Math.floor(Date.now() / 1000),
                 v: SIGNING_KEY_PUBLICATION_VERSION,
             })
+
+            // The signing key also signs the payload, which proves to the server that this user holds its private key
+            const { secretKey } = await deriveSigningKeyPair({
+                userId: session.userId,
+                keyLabel: derived.keyLabel,
+                algorithm: derived.algorithm,
+                primaryKey,
+            })
+            let possessionSignature: string
+            try {
+                possessionSignature = await signSigningKeyPossession({
+                    algorithm: derived.algorithm,
+                    secretKey,
+                    canonicalBody: signed.canonicalBody,
+                })
+            } finally {
+                secretKey.fill(0)
+            }
+
             proof = {
                 publicationPayload: signed.canonicalBody,
                 publicationSignatureEs384: signed.sigEs384,
                 publicationSignatureMldsa87: signed.sigMldsa87,
+                possessionSignature,
             }
         }
 

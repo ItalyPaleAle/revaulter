@@ -55,7 +55,7 @@ type InsertSigningKeyInput struct {
 }
 
 var (
-	// ErrSigningKeyAlreadyExists is returned by Create when a row already exists for the (user_id, algorithm, key_label) tuple
+	// ErrSigningKeyAlreadyExists is returned by Create when the user already has a row for the (algorithm, key_label) tuple or for the same key, or when the key is published and another user already published it
 	ErrSigningKeyAlreadyExists = errors.New("a signing key already exists for this algorithm and keyLabel")
 	// ErrSigningKeyNotFound is returned by SetPublished when no row matches the given (user_id, id)
 	ErrSigningKeyNotFound = errors.New("signing key not found")
@@ -78,6 +78,7 @@ func NewSigningKeyStore(db adapter.Querier) (*SigningKeyStore, error) {
 // Create stores a new signing key for the given (user_id, algorithm, key_label) and returns the inserted row
 // Callers may include a publication proof in InsertSigningKeyInput (Publication* fields)
 // Empty proof fields are valid for Published=false rows ("unproven candidate") but rejected upstream for Published=true
+// Any unique constraint conflict returns ErrSigningKeyAlreadyExists: the user already has a key for (algorithm, key_label), the user already stored this key under another label, or another user already published this key
 func (s *SigningKeyStore) Create(ctx context.Context, in InsertSigningKeyInput) (*PublishedSigningKey, error) {
 	now := time.Now().Unix()
 	rec := &PublishedSigningKey{}
@@ -87,7 +88,7 @@ func (s *SigningKeyStore) Create(ctx context.Context, in InsertSigningKeyInput) 
 			`INSERT INTO v2_published_signing_keys
 				(id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
-				ON CONFLICT (user_id, algorithm, key_label) DO NOTHING
+				ON CONFLICT DO NOTHING
 				RETURNING id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at`,
 			in.ID, in.UserID, in.Algorithm, in.KeyLabel, in.JWK, in.PEM, in.Published, in.PublicationPayload, in.PublicationSignatureEs384, in.PublicationSignatureMldsa87, now,
 		).
@@ -158,75 +159,79 @@ func (s *SigningKeyStore) AutoStoreUnpublished(ctx context.Context, in InsertSig
 // GetByUserAndLabel returns the signing key for the given (userID, algorithm, keyLabel) tuple
 // Returns nil if no matching row exists
 func (s *SigningKeyStore) GetByUserAndLabel(ctx context.Context, userID, algorithm, keyLabel string) (*PublishedSigningKey, error) {
-	rec := &PublishedSigningKey{}
-	var createdAt, updatedAt int64
-	err := s.db.
-		QueryRow(ctx,
-			`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
-				FROM v2_published_signing_keys
-				WHERE user_id = $1 AND algorithm = $2 AND key_label = $3`,
-			userID, algorithm, keyLabel,
-		).
-		Scan(&rec.ID, &rec.UserID, &rec.Algorithm, &rec.KeyLabel, &rec.JWK, &rec.PEM, &rec.Published, &rec.PublicationPayload, &rec.PublicationSignatureEs384, &rec.PublicationSignatureMldsa87, &createdAt, &updatedAt)
-	if s.db.IsNoRowsError(err) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-
-	// Set CreatedAt and UpdatedAt
-	rec.CreatedAt = time.Unix(createdAt, 0)
-	rec.UpdatedAt = time.Unix(updatedAt, 0)
-
-	return rec, nil
-}
-
-func (s *SigningKeyStore) GetByID(ctx context.Context, id string) (*PublishedSigningKey, error) {
-	rec := &PublishedSigningKey{}
-	var createdAt, updatedAt int64
-	err := s.db.
-		QueryRow(ctx,
-			`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
-				FROM v2_published_signing_keys WHERE id = $1`,
-			id,
-		).
-		Scan(&rec.ID, &rec.UserID, &rec.Algorithm, &rec.KeyLabel, &rec.JWK, &rec.PEM, &rec.Published, &rec.PublicationPayload, &rec.PublicationSignatureEs384, &rec.PublicationSignatureMldsa87, &createdAt, &updatedAt)
-	if s.db.IsNoRowsError(err) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-
-	// Set CreatedAt and UpdatedAt
-	rec.CreatedAt = time.Unix(createdAt, 0)
-	rec.UpdatedAt = time.Unix(updatedAt, 0)
-
-	return rec, nil
+	return s.getOne(ctx,
+		`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
+			FROM v2_published_signing_keys
+			WHERE user_id = $1 AND algorithm = $2 AND key_label = $3`,
+		userID, algorithm, keyLabel,
+	)
 }
 
 // GetPublishedByID returns a signing key only if it has been explicitly published AND carries a stored publication proof
 // This is what the public HTTP endpoint uses, so auto-stored or unproven rows are not served
+// A unique index allows only one published row per id, so the result doesn't depend on which users stored the same key
 func (s *SigningKeyStore) GetPublishedByID(ctx context.Context, id string) (*PublishedSigningKey, error) {
-	rec, err := s.GetByID(ctx, id)
+	rec, err := s.getOne(ctx,
+		`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
+			FROM v2_published_signing_keys
+			WHERE id = $1 AND published = true`,
+		id,
+	)
 	if err != nil || rec == nil {
 		return rec, err
 	}
-	if !rec.Published || !rec.HasPublicationProof() {
+	if !rec.HasPublicationProof() {
 		return nil, nil
 	}
 	return rec, nil
 }
 
+// IsPublishedByAnotherUser reports whether a user other than userID has published the key with the given id
+func (s *SigningKeyStore) IsPublishedByAnotherUser(ctx context.Context, userID, id string) (bool, error) {
+	var found int
+	err := s.db.
+		QueryRow(ctx,
+			`SELECT 1 FROM v2_published_signing_keys WHERE id = $1 AND user_id <> $2 AND published = true`,
+			id, userID,
+		).
+		Scan(&found)
+	if s.db.IsNoRowsError(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
 // GetForUser returns a signing key owned by the given user regardless of whether it is published
-// Returns nil if no matching row exists (unknown id or belongs to another user) so a guessed id can't probe another user's keys
+// Returns nil if no matching row exists, including when only other users stored a key with this id, so a guessed id can't probe another user's keys
 func (s *SigningKeyStore) GetForUser(ctx context.Context, userID, id string) (*PublishedSigningKey, error) {
-	rec, err := s.GetByID(ctx, id)
-	if err != nil || rec == nil {
-		return rec, err
-	}
-	if rec.UserID != userID {
+	return s.getOne(ctx,
+		`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
+			FROM v2_published_signing_keys
+			WHERE id = $1 AND user_id = $2`,
+		id, userID,
+	)
+}
+
+// getOne runs a query that selects every column of at most one row, and returns nil if there's no row
+func (s *SigningKeyStore) getOne(ctx context.Context, query string, args ...any) (*PublishedSigningKey, error) {
+	rec := &PublishedSigningKey{}
+	var createdAt, updatedAt int64
+	err := s.db.
+		QueryRow(ctx, query, args...).
+		Scan(&rec.ID, &rec.UserID, &rec.Algorithm, &rec.KeyLabel, &rec.JWK, &rec.PEM, &rec.Published, &rec.PublicationPayload, &rec.PublicationSignatureEs384, &rec.PublicationSignatureMldsa87, &createdAt, &updatedAt)
+	if s.db.IsNoRowsError(err) {
 		return nil, nil
+	} else if err != nil {
+		return nil, err
 	}
+
+	// Set CreatedAt and UpdatedAt
+	rec.CreatedAt = time.Unix(createdAt, 0)
+	rec.UpdatedAt = time.Unix(updatedAt, 0)
+
 	return rec, nil
 }
 
