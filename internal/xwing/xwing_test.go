@@ -1,7 +1,8 @@
 package xwing
 
 import (
-	"crypto/ecdh"
+	"crypto/fips140"
+	"crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
 	"encoding/hex"
 	"encoding/json"
@@ -64,10 +65,15 @@ func TestVectors(t *testing.T) {
 			pub, err := NewPublicKey(pkBytes)
 			require.NoError(t, err)
 			require.Len(t, random, 64)
-			ek, err := ecdh.X25519().NewPrivateKey(random[32:])
+			ek, err := x25519NewPrivateKey(random[32:])
 			require.NoError(t, err)
 			gotSS, gotCT, err := pub.encapsulate(ek, func() ([]byte, []byte) {
-				mSS, mCT, mErr := mlkemtest.Encapsulate768(pub.mlkem, random[:32])
+				// Derandomized encapsulation is refused in FIPS 140-only mode, but it's only used for known answers here
+				var mSS, mCT []byte
+				var mErr error
+				fips140.WithoutEnforcement(func() {
+					mSS, mCT, mErr = mlkemtest.Encapsulate768(pub.mlkem, random[:32])
+				})
 				require.NoError(t, mErr)
 				return mSS, mCT
 			})
@@ -139,19 +145,96 @@ func TestInvalidInputs(t *testing.T) {
 		_, ct, err := pub.Encapsulate()
 		require.NoError(t, err)
 
-		// The all-zero point has order 1, so X25519 with it yields the all-zero secret
-		clear(ct[CiphertextSize-x25519Size:])
-		_, err = priv.Decapsulate(ct)
-		require.Error(t, err)
+		for _, point := range lowOrderX25519Points(t) {
+			t.Run(hex.EncodeToString(point), func(t *testing.T) {
+				mutated := append([]byte(nil), ct...)
+				copy(mutated[CiphertextSize-x25519Size:], point)
+				_, err := priv.Decapsulate(mutated)
+				require.Error(t, err)
+			})
+		}
 	})
 
 	t.Run("low-order X25519 point in public key", func(t *testing.T) {
-		b := pub.Bytes()
-		clear(b[PublicKeySize-x25519Size:])
-		lowOrder, err := NewPublicKey(b)
+		for _, point := range lowOrderX25519Points(t) {
+			t.Run(hex.EncodeToString(point), func(t *testing.T) {
+				b := pub.Bytes()
+				copy(b[PublicKeySize-x25519Size:], point)
+				_, err := NewPublicKey(b)
+				require.ErrorContains(t, err, "low-order point")
+			})
+		}
+	})
+
+	t.Run("low-order X25519 point in a key not parsed by NewPublicKey", func(t *testing.T) {
+		// Encapsulate checks the result of X25519 too, in case a key is built without NewPublicKey
+		xPub, err := x25519NewPublicKey(make([]byte, x25519Size))
 		require.NoError(t, err)
+		lowOrder := &PublicKey{mlkem: pub.mlkem, x: xPub}
 
 		_, _, err = lowOrder.Encapsulate()
 		require.Error(t, err)
 	})
+
+	t.Run("public key that isn't low-order", func(t *testing.T) {
+		// u = 9 is the base point, which has prime order
+		b := pub.Bytes()
+		clear(b[PublicKeySize-x25519Size:])
+		b[PublicKeySize-x25519Size] = 9
+		_, err := NewPublicKey(b)
+		require.NoError(t, err)
+	})
+}
+
+func TestZeroValueKeys(t *testing.T) {
+	t.Run("private key", func(t *testing.T) {
+		var nilKey *PrivateKey
+		for _, k := range []*PrivateKey{nilKey, {}} {
+			_, err := k.Decapsulate(make([]byte, CiphertextSize))
+			require.Error(t, err)
+			assert.Nil(t, k.Bytes())
+			assert.Nil(t, k.PublicKey())
+		}
+	})
+
+	t.Run("public key", func(t *testing.T) {
+		var nilKey *PublicKey
+		ek := newTestEncapsulationKey(t)
+		for _, pk := range []*PublicKey{nilKey, {}, {mlkem: ek}} {
+			_, _, err := pk.Encapsulate()
+			require.Error(t, err)
+			assert.Nil(t, pk.Bytes())
+		}
+	})
+}
+
+// lowOrderX25519Points returns the encodings of X25519 points of low order, from testdata/x25519-low-order-points.json, which the web client's tests read too
+func lowOrderX25519Points(t *testing.T) [][]byte {
+	t.Helper()
+
+	data, err := os.ReadFile("../../testdata/x25519-low-order-points.json")
+	require.NoError(t, err)
+
+	var file struct {
+		Points []string `json:"points"`
+	}
+	err = json.Unmarshal(data, &file)
+	require.NoError(t, err)
+	require.Len(t, file.Points, 14)
+
+	out := make([][]byte, len(file.Points))
+	for i, h := range file.Points {
+		out[i] = mustHex(t, h)
+		require.Len(t, out[i], x25519Size)
+	}
+
+	return out
+}
+
+func newTestEncapsulationKey(t *testing.T) *mlkem.EncapsulationKey768 {
+	t.Helper()
+
+	dk, err := mlkem.GenerateKey768()
+	require.NoError(t, err)
+	return dk.EncapsulationKey()
 }

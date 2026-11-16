@@ -60,6 +60,11 @@ func CanonicalWrappedKeyUpdateMessage(payload *WrappedKeyUpdatePayload) []byte {
 // SECURITY: This is a consistency check between the supplied pubkeys, payload, and signatures
 // Callers MUST take the anchor pubkeys from the user's stored record, and build every payload field from values they trust (the session, the request's wrappers, and the consumed challenge) rather than from the client
 func VerifyHybridWrappedKeyUpdate(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *WrappedKeyUpdatePayload, sigEs384, sigMldsa87 []byte) error {
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalWrappedKeyUpdateMessage(payload)
 	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }

@@ -110,6 +110,19 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
 
 The AES-256-GCM key is HKDF-SHA256 of the X-Wing shared secret, with an empty salt and `info` set to `revaulter/v2/request-enc`. Servers before v3 used other fields and `ecdh-p256+mlkem768+a256gcm`, which are rejected with `unsupported requestEncAlg`.
 
+The AES-256-GCM additional data is the following string, with lines separated by `\n` and no trailing newline:
+
+```text
+algorithm=<algorithm>
+keyLabel=<keyLabel>
+operation=<operation>
+v=1
+```
+
+`operation` is `encrypt`, `decrypt`, or `sign`. `keyLabel` must be lowercase, and signing algorithms must be spelled `ES256`, `Ed25519`, or `Ed25519ph`, because the browser builds the additional data from the values the server stores, which use these spellings. Encryption algorithms are stored as sent.
+
+If the user doesn't have an X-Wing request key yet, because the account was created before v3 and the user hasn't signed in since upgrading, the server responds with `409 Conflict`.
+
 **Response:** `202 Accepted`
 
 ```json
@@ -139,7 +152,7 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
 }
 ```
 
-`clientTransportKey` is required on every operation: it's an X-Wing public key (1216 bytes) that the caller generates for every request, and that the browser encrypts the response to.
+`clientTransportKey` is required on every operation: it's an X-Wing public key (1216 bytes, base64url without padding) that the caller generates for every request, and that the browser encrypts the response to. The web UI refuses requests whose key isn't valid.
 
 `verificationCode` is a random code of 6 characters from `0-9` and `A-Z`, generated for every request. Codes are case-insensitive and the number zero and letter O are considered equivalent). The web UI shows it on the request, as 3 emojis or as text, and clients should show it to the user too, so they can check that the request they approve is theirs. Requests without it can still be approved, but the web UI warns about them. Requests with an invalid code can't be approved.
 
@@ -258,6 +271,15 @@ This endpoint accepts the `resultToken` returned when the request was created, i
 ```
 
 `kemCiphertext` is encapsulated to the `clientTransportKey` of the request (1120 bytes), `nonce` is 12 bytes, and `ciphertext` ends with the 16-byte tag. The AES-256-GCM key is HKDF-SHA256 of the X-Wing shared secret, with an empty salt and `info` set to `revaulter/v2/transport/<state>`.
+
+The AES-256-GCM additional data is the following string, with the same `operation` and `algorithm` as the request's additional data, lines separated by `\n`, and no trailing newline:
+
+```text
+algorithm=<algorithm>
+operation=<operation>
+state=<state>
+v=1
+```
 
 After AES-GCM decryption of the envelope, the plaintext JSON for a `sign` operation has the following shape:
 
@@ -460,18 +482,21 @@ Complete account registration with the WebAuthn credential response.
   "session": {
     "userId": "<uuid>",
     "displayName": "Alice",
-    "requestKey": "AbCdEf0123456789GhIj",
+    "requestKey": "",
     "requestKeyEnabled": true,
     "requestOidcEnabled": false,
     "requestOidcIssuers": [],
+    "anchorFingerprint": "",
     "wrappedKeyEpoch": 1,
     "credentialWrappedKeyEpoch": 1,
-    "pubkeyBundleVersion": 3,
+    "pubkeyBundleVersion": 0,
     "allowedIps": [],
     "ttl": 300
   }
 }
 ```
+
+The account isn't ready until [`POST /v2/auth/finalize-signup`](#post-v2authfinalize-signup) stores its keys, so `requestKey` and `anchorFingerprint` are empty, and `pubkeyBundleVersion` is `0`.
 
 ### Login
 
@@ -515,7 +540,7 @@ Complete login with the WebAuthn assertion response.
   "session": {
     "userId": "<uuid>",
     "displayName": "Alice",
-    "requestKey": "AbCdEf0123456789GhIj",
+    "requestKey": "rvk_AbCdEf0123456789GhIj",
     "requestKeyEnabled": true,
     "requestOidcEnabled": false,
     "requestOidcIssuers": [],
@@ -548,7 +573,7 @@ Get the current session information. Requires an authenticated session.
   "authenticated": true,
   "userId": "<uuid>",
   "displayName": "Alice",
-  "requestKey": "AbCdEf0123456789GhIj",
+  "requestKey": "rvk_AbCdEf0123456789GhIj",
   "requestKeyEnabled": true,
   "requestOidcEnabled": true,
   "requestOidcIssuers": [
@@ -611,7 +636,7 @@ The server verifies both signatures with the anchor public keys stored at signup
 }
 ```
 
-Sending the key that's already stored succeeds again. A different key gets `409 Conflict`, and a bundle that doesn't verify gets `400 Bad Request`.
+Sending the key that's already stored succeeds again, as long as the bundle verifies. A different key gets `409 Conflict`, and a bundle that doesn't verify gets `400 Bad Request`.
 
 #### `POST /v2/auth/logout`
 
@@ -713,7 +738,21 @@ Upload the user's wrapped keys, public encryption key, and anchor public keys af
 
 ```json
 {
-  "ok": true
+  "ok": true,
+  "session": {
+    "userId": "<uuid>",
+    "displayName": "Alice",
+    "requestKey": "rvk_AbCdEf0123456789GhIj",
+    "requestKeyEnabled": true,
+    "requestOidcEnabled": false,
+    "requestOidcIssuers": [],
+    "anchorFingerprint": "<fingerprint>",
+    "wrappedKeyEpoch": 1,
+    "credentialWrappedKeyEpoch": 1,
+    "pubkeyBundleVersion": 3,
+    "allowedIps": [],
+    "ttl": 300
+  }
 }
 ```
 
@@ -758,7 +797,7 @@ Generate a new per-user request key. The old key stops working immediately. Requ
 ```json
 {
   "ok": true,
-  "requestKey": "NewRequestKey1234567"
+  "requestKey": "rvk_NewRequestKey1234567"
 }
 ```
 

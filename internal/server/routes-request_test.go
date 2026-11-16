@@ -294,14 +294,6 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-func TestValidateEnvelopeCiphertextSize(t *testing.T) {
-	err := validateEnvelopeCiphertextSize("responseEnvelope", base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.MaxEnvelopeCiphertextSize)))
-	require.NoError(t, err)
-
-	err = validateEnvelopeCiphertextSize("responseEnvelope", base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.MaxEnvelopeCiphertextSize+1)))
-	require.EqualError(t, err, "Invalid responseEnvelope: ciphertext cannot be larger than 300 KB")
-}
-
 // TestServerV2RequestResultContextCancelClearsSubscription verifies that when the long-poll's request context is canceled, the handler unsubscribes itself
 func TestServerV2RequestResultContextCancelClearsSubscription(t *testing.T) {
 	setTestConfig(t, "v2-result-ctx-cancel.db")

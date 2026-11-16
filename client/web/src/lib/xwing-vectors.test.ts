@@ -22,6 +22,16 @@ const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8')) as {
     }[]
 }
 
+// Encodings of X25519 points of low order, shared with internal/xwing/xwing_test.go
+const lowOrderPoints = (
+    JSON.parse(
+        readFileSync(
+            join(dirname(fileURLToPath(import.meta.url)), '../../../../testdata/x25519-low-order-points.json'),
+            'utf8'
+        )
+    ) as { points: string[] }
+).points
+
 describe('X-Wing vectors', () => {
     it('loads the vectors', () => {
         expect(vectors.vectors.length).toBeGreaterThan(0)
@@ -45,10 +55,33 @@ describe('X-Wing vectors', () => {
         })
     }
 
-    it('rejects a low-order X25519 point, like Go', () => {
+    it('loads the low-order points', () => {
+        expect(lowOrderPoints.length).toBe(14)
+    })
+
+    for (const point of lowOrderPoints) {
+        it(`rejects the low-order X25519 point ${point}, like Go`, () => {
+            const tc = vectors.vectors[0]
+
+            const ciphertext = hexToBytes(tc.ciphertext)
+            ciphertext.set(hexToBytes(point), 1088)
+            expect(() => ml_kem768_x25519.decapsulate(ciphertext, hexToBytes(tc.seed))).toThrow()
+
+            const publicKey = hexToBytes(tc.publicKey)
+            publicKey.set(hexToBytes(point), 1184)
+            expect(() => ml_kem768_x25519.encapsulate(publicKey)).toThrow()
+        })
+    }
+
+    it('returns a different secret for an altered ML-KEM ciphertext, like Go', () => {
+        // ML-KEM returns a secret that doesn't match for an altered ciphertext, so the AEAD that follows fails
         const tc = vectors.vectors[0]
-        const ciphertext = hexToBytes(tc.ciphertext)
-        ciphertext.fill(0, 1088)
-        expect(() => ml_kem768_x25519.decapsulate(ciphertext, hexToBytes(tc.seed))).toThrow()
+        for (const offset of [0, 500, 1087]) {
+            const ciphertext = hexToBytes(tc.ciphertext)
+            ciphertext[offset] ^= 0x01
+            const sharedSecret = ml_kem768_x25519.decapsulate(ciphertext, hexToBytes(tc.seed))
+            expect(sharedSecret.length).toBe(32)
+            expect(bytesToHex(sharedSecret)).not.toBe(tc.sharedSecret)
+        }
     })
 })

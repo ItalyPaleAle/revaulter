@@ -27,6 +27,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 	"github.com/italypaleale/revaulter/internal/xwing"
 )
@@ -974,16 +975,12 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 			return struct{}{}, noSessionResponseError
 		}
 
-		// Repeating the request with the same key succeeds, so a browser that retries, or a second tab, doesn't get an error
-		if user.RequestEncXwingPubkey != "" {
-			if user.RequestEncXwingPubkey == req.RequestEncXwingPubkey {
-				return struct{}{}, nil
-			}
-
+		// A different key is never replaced
+		if user.RequestEncXwingPubkey != "" && user.RequestEncXwingPubkey != req.RequestEncXwingPubkey {
 			return struct{}{}, db.ErrPubkeyBundleAlreadySet
 		}
 
-		// The bundle must be signed by the anchor stored at signup
+		// The bundle must be signed by the anchor stored at signup, including when the request repeats the stored key
 		anchorEs384Pub, mldsa87PubBytes, rErr := parseAnchorPubkeys(user.AnchorEs384PublicKey, user.AnchorMldsa87PublicKey)
 		if rErr != nil {
 			return struct{}{}, fmt.Errorf("invalid stored anchor public key: %w", rErr)
@@ -1006,6 +1003,11 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 		}, sigEs, sigMl)
 		if rErr != nil {
 			return struct{}{}, NewResponseErrorf(http.StatusBadRequest, "pubkey bundle signature verification failed: %v", rErr)
+		}
+
+		// Repeating the request with the same key succeeds, so a browser that retries, or a second tab, doesn't get an error
+		if user.RequestEncXwingPubkey != "" {
+			return struct{}{}, nil
 		}
 
 		_, rErr = tx.AuthStore().SetPubkeyBundle(ctx, db.SetPubkeyBundleInput{
@@ -1054,17 +1056,13 @@ func validateRequestEncXwingPubkey(pubkey string) error {
 		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey is required")
 	}
 
-	b, err := base64.RawURLEncoding.Strict().DecodeString(pubkey)
+	b, err := utils.DecodeBase64URLCanonical(pubkey)
 	if err != nil {
-		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey must be encoded as base64url without padding")
-	}
-	pub, err := xwing.NewPublicKey(b)
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
+		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey must be encoded as canonical base64url without padding")
 	}
 
-	// Encapsulating fails if the X25519 key is a low-order point, which clients couldn't encrypt requests to
-	_, _, err = pub.Encapsulate()
+	// NewPublicKey also rejects low-order X25519 points, which clients couldn't encrypt requests to
+	_, err = xwing.NewPublicKey(b)
 	if err != nil {
 		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
 	}
@@ -2649,7 +2647,7 @@ func parseAnchorPubkeys(es384JWK string, mldsa87PubBase64 string) (*ecdsa.Public
 		return nil, nil, fmt.Errorf("anchorEs384PublicKey: %w", err)
 	}
 
-	mldsa87PubBytes, err := base64.RawURLEncoding.DecodeString(mldsa87PubBase64)
+	mldsa87PubBytes, err := utils.DecodeBase64URLCanonical(mldsa87PubBase64)
 	if err != nil {
 		return nil, nil, fmt.Errorf("anchorMldsa87PublicKey: %w", err)
 	}

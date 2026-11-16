@@ -28,6 +28,7 @@ import {
     performAeadOperation,
     splitAeadCiphertextAndTag,
 } from '$lib/crypto-symmetric'
+import { findRequestDetailMismatch } from '$lib/request-details'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import { v2Cancel, v2Confirm, v2GetRequest } from '$lib/v2-api'
 import type {
@@ -47,16 +48,28 @@ interface Props {
     item: V2PendingRequestItem
     now: number
     primaryKey: Uint8Array
+    // ID of the signed-in user, whose keys the request is approved with
+    userId: string
     onRemoved?: (state: string) => void
 }
 
-let { bulkAction = null, confirmBlocked = false, item, now, primaryKey, onRemoved }: Props = $props()
+let { bulkAction = null, confirmBlocked = false, item, now, primaryKey, userId, onRemoved }: Props = $props()
+
+const DETAIL_MISMATCH_MESSAGE =
+    "The server sent details for this request that don't match the ones shown, so it can't be approved."
 
 let working = $state(false)
 let localStatus = $state<string>('pending')
 let error = $state<string | null>(null)
 let detail = $state<V2RequestDetail | null>(null)
-let payload = $state<PayloadState>({ status: 'loading' })
+let payloadState = $state<PayloadState>({ status: 'loading' })
+// The list stream can update the item after its request was loaded, so the request is checked against the item again whenever either changes
+let payload = $derived.by((): PayloadState => {
+    if (payloadState.status === 'ready' && findRequestDetailMismatch(item, payloadState.req, userId) !== null) {
+        return { status: 'invalid', message: DETAIL_MISMATCH_MESSAGE }
+    }
+    return payloadState
+})
 let payloadLoad: Promise<PayloadState> | null = null
 let removeTimer: ReturnType<typeof setTimeout> | null = null
 // A bulk action issued before this item was mounted targeted the requests listed at the time, so it must not apply to this one
@@ -96,7 +109,7 @@ async function ensureDetail() {
 function loadPayload(): Promise<PayloadState> {
     if (!payloadLoad) {
         payloadLoad = decryptPayload().then((res) => {
-            payload = res
+            payloadState = res
             // Loading the request can fail because of the network, so it's tried again on the next confirmation
             if (res.status === 'error') {
                 payloadLoad = null
@@ -115,10 +128,16 @@ async function decryptPayload(): Promise<PayloadState> {
         return { status: 'error', message: err instanceof Error ? err.message : String(err) }
     }
 
+    // The card shows the listed request, while the one decrypted and executed below comes from another endpoint
+    // The AAD binds the payload to the operation, key label, and algorithm of the request, so those must match what the user sees
+    if (findRequestDetailMismatch(item, req, userId) !== null) {
+        return { status: 'invalid', message: DETAIL_MISMATCH_MESSAGE }
+    }
+
     let input: V2RequestPayloadInner
     try {
         input = await decryptRequestPayload({
-            userId: req.userId,
+            userId,
             primaryKey,
             kemCiphertext: req.encryptedRequest.kemCiphertext,
             nonce: req.encryptedRequest.nonce,
@@ -184,6 +203,10 @@ async function doConfirm() {
         const loaded = await loadPayload()
         if (loaded.status !== 'ready') {
             throw new Error(loaded.status === 'loading' ? 'The request is still loading' : loaded.message)
+        }
+        // The item may have changed while the request was loading
+        if (findRequestDetailMismatch(item, loaded.req, userId) !== null) {
+            throw new Error(DETAIL_MISMATCH_MESSAGE)
         }
         const { envelope, publicKey } = await buildResponseEnvelope(loaded.req, loaded.input)
         const res = await v2Confirm(item.state, envelope, publicKey)
@@ -267,7 +290,7 @@ async function buildResponseEnvelope(
             }
 
             const { secretKey, publicJwk } = await deriveSigningKeyPair({
-                userId: req.userId,
+                userId,
                 keyLabel: req.keyLabel,
                 algorithm: req.algorithm,
                 primaryKey,
@@ -329,7 +352,7 @@ async function buildResponseEnvelope(
             }
 
             const operationKey = await deriveOperationKeyBytes({
-                userId: req.userId,
+                userId,
                 keyLabel: req.keyLabel,
                 algorithm: req.algorithm,
                 primaryKey,
@@ -368,7 +391,7 @@ async function buildResponseEnvelope(
 
         case 'decrypt': {
             const plain = await decryptOperationValue({
-                userId: req.userId,
+                userId,
                 keyLabel: req.keyLabel,
                 algorithm: req.algorithm,
                 primaryKey,

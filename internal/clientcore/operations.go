@@ -73,8 +73,65 @@ type operationRequestBody struct {
 	EncryptedPayload      string `json:"encryptedPayload"`
 }
 
+// maxStateLength is the maximum length of the state the server assigns to a request
+const maxStateLength = 128
+
+// validState reports whether a state returned by the server can be used in the path of a URL
+// The server assigns UUIDs, and a state with other characters could send the client's credential to another endpoint
+func validState(state string) bool {
+	if state == "" || len(state) > maxStateLength {
+		return false
+	}
+
+	for i := range len(state) {
+		ch := state[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_':
+			// All good
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// normalizeRequest validates the operation, the key label, and the algorithm of a request, and returns the request with them in their canonical form
+// The browser builds the AAD of both envelopes from the values the server stores, which are in canonical form, so AAD built from another spelling fails to decrypt
+func normalizeRequest(req Request) (Request, error) {
+	switch req.Operation {
+	case protocolv2.OperationEncrypt, protocolv2.OperationDecrypt:
+		// The server stores encryption algorithms as they're sent, after checking them
+		if !protocolv2.IsSupportedEncryptionAlgorithm(req.Algorithm) {
+			return req, fmt.Errorf("unsupported encryption algorithm %q", req.Algorithm)
+		}
+	case protocolv2.OperationSign:
+		canonical, ok := protocolv2.NormalizeSigningAlgorithm(req.Algorithm)
+		if !ok {
+			return req, fmt.Errorf("unsupported signing algorithm %q", req.Algorithm)
+		}
+		req.Algorithm = canonical
+	default:
+		return req, fmt.Errorf("unsupported operation %q", req.Operation)
+	}
+
+	keyLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(req.KeyLabel)
+	if !ok {
+		return req, fmt.Errorf("invalid key label: must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
+	}
+	req.KeyLabel = keyLabel
+
+	return req, nil
+}
+
 // Execute submits an operation to the server, waits for the user to approve it in the browser, and returns the decrypted response payload
 func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
+	// The transport AAD below is built from the canonical values too
+	req, err := normalizeRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
 	kp, err := NewTransportKeyPair()
 	if err != nil {
 		return nil, err
@@ -106,6 +163,11 @@ func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
 func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKeyPair) (*PendingRequest, error) {
 	if kp == nil {
 		return nil, errors.New("missing transport key pair")
+	}
+
+	req, err := normalizeRequest(req)
+	if err != nil {
+		return nil, err
 	}
 
 	// Fetch the user's request public key alongside the hybrid anchor bundle so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
@@ -169,7 +231,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	} else if err != nil {
 		return nil, err
 	}
-	if !res.Pending || res.State == "" {
+	if !res.Pending || !validState(res.State) {
 		return nil, errors.New("invalid create response")
 	}
 
@@ -185,6 +247,11 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 	if pending == nil || pending.State == "" {
 		return nil, errors.New("missing pending request")
 	}
+
+	if !validState(pending.State) {
+		return nil, errors.New("invalid request state")
+	}
+
 	if kp == nil {
 		return nil, errors.New("missing transport key pair")
 	}

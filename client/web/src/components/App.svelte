@@ -287,13 +287,34 @@ async function checkStoredKeys() {
         // Accounts created before v3 have no X-Wing request key yet, so clients can't encrypt requests to them until it's published
         // The server only accepts a bundle signed by the anchor stored at signup, and only once
         if (session && session.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
+            // If the server stores another anchor, it would pair the published key with that anchor, so the mismatch is shown instead
+            if (serverFingerprint !== fingerprint) {
+                storedKeysCheck = { status: 'mismatch', problems: ['anchor fingerprint'] }
+                return
+            }
+
             const signed = await signRequestEncKeyBundle({ userId, primaryKey: pk, anchor })
-            await v2SetPubkeyBundle({
-                requestEncXwingPubkey: signed.requestEncXwingPubkey,
-                pubkeyBundleSignatureEs384: signed.sigEs384,
-                pubkeyBundleSignatureMldsa87: signed.sigMldsa87,
-                pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
-            })
+            try {
+                await v2SetPubkeyBundle({
+                    requestEncXwingPubkey: signed.requestEncXwingPubkey,
+                    pubkeyBundleSignatureEs384: signed.sigEs384,
+                    pubkeyBundleSignatureMldsa87: signed.sigMldsa87,
+                    pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
+                })
+            } catch (err) {
+                // The server refuses the bundle when it stores another request key (409), or when the anchor it stores didn't sign it (400)
+                // Both mean that the keys the server stores don't match the passkey, and retrying won't change that
+                if (err instanceof ResponseNotOkError && (err.statusCode === 409 || err.statusCode === 400)) {
+                    if (run === storedKeysCheckRun) {
+                        storedKeysCheck = {
+                            status: 'mismatch',
+                            problems: [err.statusCode === 409 ? 'request public key' : 'public key bundle signature'],
+                        }
+                    }
+                    return
+                }
+                throw err
+            }
             if (run !== storedKeysCheckRun) {
                 return
             }

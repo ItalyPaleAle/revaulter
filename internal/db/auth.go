@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
 
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
 )
 
@@ -55,6 +56,12 @@ type User struct {
 	Ready                        bool
 	RequestAuthMethods           RequestAuthMethods
 	RequestOIDC                  []RequestOIDCIssuer
+}
+
+// HasRequestEncKey reports whether the user has published an X-Wing request key in a pubkey bundle of the current version
+// Accounts created before v3 get their request key the first time the user signs in after upgrading
+func (u *User) HasRequestEncKey() bool {
+	return u.RequestEncXwingPubkey != "" && u.PubkeyBundleVersion == protocolv2.PubkeyBundleVersion
 }
 
 type AuthCredentialRecord struct {
@@ -489,7 +496,7 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	return updatedUser, nil
 }
 
-// SetPubkeyBundle stores the request-encryption key and the pubkey bundle signatures of a ready user that has no request-encryption key yet
+// SetPubkeyBundle stores the request-encryption key and the pubkey bundle signatures of an active, ready user that has no request-encryption key yet
 // It's used for accounts created before the v3 protocol, whose browser publishes the new key the first time the user signs in after upgrading
 // The key is set once only: if the user has one already, it returns ErrPubkeyBundleAlreadySet
 func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput) (*User, error) {
@@ -502,7 +509,7 @@ func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput
 				pubkey_bundle_signature_mldsa87 = $3,
 				pubkey_bundle_version = $4,
 				updated_at = $5
-			WHERE id = $6 AND ready = true AND request_enc_xwing_pubkey = ''
+			WHERE id = $6 AND status = 'active' AND ready = true AND request_enc_xwing_pubkey = ''
 			RETURNING `+userColumns,
 			in.RequestEncXwingPubkey,
 			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
@@ -512,7 +519,7 @@ func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput
 
 	if s.db.IsNoRowsError(err) {
 		var exists bool
-		err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND ready = true)`, in.UserID).Scan(&exists)
+		err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND status = 'active' AND ready = true)`, in.UserID).Scan(&exists)
 		if err != nil {
 			return nil, err
 		}

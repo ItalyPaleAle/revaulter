@@ -48,6 +48,20 @@ type SigningKey struct {
 // The key is only returned after its anchor-signed publication proof has been verified against the anchor pinned in the trust store, so a compromised server cannot substitute a key of its choosing
 // When the trust store is disabled there is no trusted anchor to verify against and the key is returned unverified
 func (c *Client) SigningPublicKey(ctx context.Context, keyLabel string, algorithm string) (*SigningKey, error) {
+	// The server returns the canonical label and algorithm, which the checks below and the publication proof compare against
+	canonicalAlgorithm, ok := protocolv2.NormalizeSigningAlgorithm(algorithm)
+	if !ok {
+		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	canonicalKeyLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(keyLabel)
+	if !ok {
+		return nil, fmt.Errorf("invalid key label: must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
+	}
+
+	algorithm = canonicalAlgorithm
+	keyLabel = canonicalKeyLabel
+
 	anchor, err := c.VerifyAnchorTrust(ctx)
 	if err != nil {
 		return nil, err

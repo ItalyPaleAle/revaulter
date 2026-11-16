@@ -357,6 +357,7 @@ function rejectAll() {
                                 {item}
                                 {now}
                                 {primaryKey}
+                                {userId}
                                 onRemoved={onRemoveItem}
                             />
                         </div>

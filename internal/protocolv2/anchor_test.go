@@ -350,6 +350,49 @@ func TestECP384PublicJWKRoundTrip(t *testing.T) {
 	require.True(t, priv.PublicKey.Equal(pub))
 }
 
+func TestHybridVerifiersRejectLineBreaks(t *testing.T) {
+	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	mlPubBytes := mlPriv.PublicKey().Bytes()
+
+	// The signatures cover the exact canonical message, so only the check of the fields can refuse it
+	for _, lineBreak := range []string{"\n", "\r"} {
+		bundle := testBundlePayload()
+		bundle.RequestEncXwingPubkey = bundle.RequestEncXwingPubkey[:4] + lineBreak + bundle.RequestEncXwingPubkey[4:]
+		msg := CanonicalPubkeyBundleMessage(bundle)
+		err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, bundle, signES384Raw(t, esPriv, msg), signMLDSA87(t, mlPriv, msg))
+		require.ErrorContains(t, err, "requestEncXwingPubkey contains a line break")
+
+		attestation := testAttestationPayload()
+		attestation.CredentialID += lineBreak
+		msg = CanonicalAttestationMessage(attestation)
+		err = VerifyHybridAttestation(&esPriv.PublicKey, mlPubBytes, attestation, signES384Raw(t, esPriv, msg), signMLDSA87(t, mlPriv, msg))
+		require.ErrorContains(t, err, "credentialId contains a line break")
+	}
+}
+
+func TestDecodeBase64SignatureRejectsNonCanonical(t *testing.T) {
+	sig := make([]byte, ES384SignatureSize)
+	sig[0] = 0xfb
+	canonical := base64.RawURLEncoding.EncodeToString(sig)
+
+	_, err := DecodeBase64Signature(canonical, ES384SignatureSize)
+	require.NoError(t, err)
+
+	for name, encoded := range map[string]string{
+		"line break":        canonical[:10] + "\n" + canonical[10:],
+		"standard alphabet": base64.RawStdEncoding.EncodeToString(sig),
+		"padding":           base64.URLEncoding.EncodeToString(append(sig, 0)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeBase64Signature(encoded, 0)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestECP384PublicJWKValidateRejectsInvalid(t *testing.T) {
 	validX := base64.RawURLEncoding.EncodeToString(make([]byte, 48))
 	validY := base64.RawURLEncoding.EncodeToString(make([]byte, 48))
@@ -361,6 +404,7 @@ func TestECP384PublicJWKValidateRejectsInvalid(t *testing.T) {
 		{"wrong-curve", ECP384PublicJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY}},
 		{"extra-kid", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX, Y: validY, Kid: "x"}},
 		{"missing-y", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX}},
+		{"line-break-in-x", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX[:8] + "\n" + validX[8:], Y: validY}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

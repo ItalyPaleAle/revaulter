@@ -4,7 +4,7 @@
  * credential attestations and the pubkey bundle; verifiers require both.
  */
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
-import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 
 // Domain-separation prefixes — must match pkg/protocolv2/anchor.go, signing-key-publication.go, and wrapped-key-update.go exactly
 const CRED_ATTEST_PREFIX = 'revaulter/v2/cred-attest\n'
@@ -376,11 +376,12 @@ export async function verifyHybridSignature(
     sigEs384: string,
     sigMldsa87: string
 ): Promise<boolean> {
+    // The CLI and the server only accept the canonical encoding, so a signature in any other is refused here too
     let esSig: Uint8Array
     let mlSig: Uint8Array
     try {
-        esSig = base64UrlToBytes(sigEs384)
-        mlSig = base64UrlToBytes(sigMldsa87)
+        esSig = canonicalBase64UrlToBytes(sigEs384)
+        mlSig = canonicalBase64UrlToBytes(sigMldsa87)
     } catch {
         return false
     }

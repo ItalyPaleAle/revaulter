@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -63,6 +61,12 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		if user == nil {
 			// Should never happen
 			AbortWithErrorJSON(c, errors.New("missing request user in context"))
+			return
+		}
+
+		// Clients encrypt requests to the user's X-Wing request key, so a user without one can't receive requests, nor be notified of them
+		if !user.HasRequestEncKey() {
+			AbortWithErrorJSON(c, errRequestEncKeyNotSetUp)
 			return
 		}
 
@@ -203,11 +207,13 @@ func (s *Server) RouteV2RequestPubkey(c *gin.Context) {
 	sendPubkeyBundle(c, user)
 }
 
+// errRequestEncKeyNotSetUp is the error for users who have no X-Wing request key yet
+var errRequestEncKeyNotSetUp = NewResponseError(http.StatusConflict, "The user's request encryption key isn't set up yet: the user must sign in to Revaulter once, then try again")
+
 // sendPubkeyBundle sends the user's request public keys and the anchor-signed bundle that binds them to the anchor
 func sendPubkeyBundle(c *gin.Context, user *db.User) {
-	// Accounts created before v3 get their request key the first time the user signs in after upgrading
-	if user.RequestEncXwingPubkey == "" || user.PubkeyBundleVersion != protocolv2.PubkeyBundleVersion {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "The user's request encryption key isn't set up yet: the user must sign in to Revaulter once, then try again"))
+	if !user.HasRequestEncKey() {
+		AbortWithErrorJSON(c, errRequestEncKeyNotSetUp)
 		return
 	}
 
@@ -401,29 +407,15 @@ func validateV2CreateBody(op string, body *protocolv2.RequestCreateBody) error {
 	}
 
 	kemCiphertext, nonce, ciphertext, err := protocolv2.ValidateEnvelopeFields(body.KemCiphertext, body.EncryptedPayloadNonce, body.EncryptedPayload)
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid request envelope: %v", err)
-	}
-	if base64.RawURLEncoding.DecodedLen(len(ciphertext)) > protocolv2.MaxEnvelopeCiphertextSize {
+	if errors.Is(err, protocolv2.ErrEnvelopeCiphertextTooLarge) {
 		return NewResponseErrorf(http.StatusRequestEntityTooLarge, "encryptedPayload cannot be larger than %d KB", protocolv2.MaxEnvelopeCiphertextSize>>10)
+	} else if err != nil {
+		return NewResponseErrorf(http.StatusBadRequest, "invalid request envelope: %v", err)
 	}
 
 	body.KemCiphertext = kemCiphertext
 	body.EncryptedPayloadNonce = nonce
 	body.EncryptedPayload = ciphertext
-
-	return nil
-}
-
-// validateEnvelopeCiphertextSize returns an error if the base64-encoded ciphertext of an envelope is larger than allowed
-func validateEnvelopeCiphertextSize(field string, ciphertext string) error {
-	decoded, err := utils.DecodeBase64String(ciphertext)
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "Invalid %s: invalid ciphertext format", field)
-	}
-	if len(decoded) > protocolv2.MaxEnvelopeCiphertextSize {
-		return NewResponseErrorf(http.StatusRequestEntityTooLarge, "Invalid %s: ciphertext cannot be larger than %d KB", field, protocolv2.MaxEnvelopeCiphertextSize>>10)
-	}
 
 	return nil
 }

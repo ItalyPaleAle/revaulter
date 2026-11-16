@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/italypaleale/revaulter/internal/utils"
 )
 
 // ECP384PublicJWK is the public JWK format for the ECDSA leg of the user's hybrid anchor
@@ -146,8 +148,9 @@ func ParseECP384PublicJWKCanonicalBody(body string) (ECP384PublicJWK, error) {
 	return ECP384PublicJWK{Crv: values[0], Kty: values[1], X: values[2], Y: values[3]}, nil
 }
 
+// decodeB64URLFixed decodes a JWK member, which must be canonical base64url without padding, of the given size
 func decodeB64URLFixed(s string, size int) ([]byte, error) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
+	b, err := utils.DecodeBase64URLCanonical(s)
 	if err != nil {
 		return nil, err
 	}

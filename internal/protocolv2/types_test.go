@@ -103,6 +103,20 @@ func TestResponseEnvelopeValidate(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("ciphertext of the maximum size", func(t *testing.T) {
+		env := valid()
+		env.Ciphertext = base64.StdEncoding.EncodeToString(make([]byte, MaxEnvelopeCiphertextSize))
+		err := env.Validate()
+		require.NoError(t, err)
+	})
+
+	t.Run("ciphertext too large", func(t *testing.T) {
+		env := valid()
+		env.Ciphertext = b64(MaxEnvelopeCiphertextSize + 1)
+		err := env.Validate()
+		require.ErrorIs(t, err, ErrEnvelopeCiphertextTooLarge)
+	})
+
 	t.Run("normalizes base64 to base64url without padding", func(t *testing.T) {
 		env := valid()
 		env.Nonce = base64.StdEncoding.EncodeToString(make([]byte, EnvelopeNonceSize))
@@ -125,6 +139,13 @@ func TestResponseEnvelopeValidate(t *testing.T) {
 		{name: "nonce too short", modify: func(env *ResponseEnvelope) { env.Nonce = b64(8) }, errMsg: "nonce must be"},
 		{name: "nonce too long", modify: func(env *ResponseEnvelope) { env.Nonce = b64(24) }, errMsg: "nonce must be"},
 		{name: "ciphertext shorter than the tag", modify: func(env *ResponseEnvelope) { env.Ciphertext = b64(EnvelopeTagSize - 1) }, errMsg: "ciphertext must be"},
+		{
+			name: "ciphertext too large to decode",
+			modify: func(env *ResponseEnvelope) {
+				env.Ciphertext = strings.Repeat("A", base64.StdEncoding.EncodedLen(MaxEnvelopeCiphertextSize)+1)
+			},
+			errMsg: "ciphertext cannot be larger than 300 KB",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

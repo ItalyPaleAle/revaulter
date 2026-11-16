@@ -1,6 +1,7 @@
 package clientcore
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 func newTestAnchorPubkeys(t *testing.T) (*ecdsa.PublicKey, string, []byte, string) {
@@ -219,14 +221,14 @@ func TestVerifyAndPinAnchorBundleVersions(t *testing.T) {
 	t.Run("verifies and pins a v3 bundle", func(t *testing.T) {
 		ts, rErr := LoadTrustStore(path)
 		require.NoError(t, rErr)
-		pinned, rErr := VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5"), ts, acceptAll)
+		pinned, rErr := VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1)), ts, acceptAll)
 		require.NoError(t, rErr)
 		require.True(t, pinned)
 	})
 
 	t.Run("bundle from an older release is refused", func(t *testing.T) {
 		for _, version := range []int64{0, 1, 2} {
-			resp := newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5")
+			resp := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1))
 			resp.PubkeyBundleVersion = version
 			ts, rErr := LoadTrustStore(path)
 			require.NoError(t, rErr)
@@ -237,7 +239,7 @@ func TestVerifyAndPinAnchorBundleVersions(t *testing.T) {
 	})
 
 	t.Run("bundle from a newer release is refused", func(t *testing.T) {
-		resp := newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5")
+		resp := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1))
 		resp.PubkeyBundleVersion = protocolv2.PubkeyBundleVersion + 1
 		ts, rErr := LoadTrustStore(path)
 		require.NoError(t, rErr)
@@ -246,8 +248,8 @@ func TestVerifyAndPinAnchorBundleVersions(t *testing.T) {
 	})
 
 	t.Run("request key that isn't the signed one is refused", func(t *testing.T) {
-		resp := newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5")
-		resp.RequestEncXwingPubkey = "b3RoZXIta2V5"
+		resp := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1))
+		resp.RequestEncXwingPubkey = testXwingPubkey(t, 2)
 		ts, rErr := LoadTrustStore(path)
 		require.NoError(t, rErr)
 		_, rErr = VerifyAndPinAnchor("https://example.test", resp, ts, acceptAll)
@@ -392,6 +394,90 @@ func TestCheckOrPinAnchorCompletesFingerprintPin(t *testing.T) {
 	})
 }
 
+// testXwingPubkey returns the base64url-encoded X-Wing public key derived from a seed filled with b
+func testXwingPubkey(t *testing.T, b byte) string {
+	t.Helper()
+
+	priv, err := xwing.NewPrivateKey(bytes.Repeat([]byte{b}, xwing.SeedSize))
+	require.NoError(t, err)
+	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
+}
+
+// invalidXwingPubkeys returns request keys that are signed in a bundle but that requests can't be encrypted to, by description
+func invalidXwingPubkeys(t *testing.T) map[string]string {
+	t.Helper()
+
+	valid := testXwingPubkey(t, 1)
+	validBytes, err := base64.RawURLEncoding.DecodeString(valid)
+	require.NoError(t, err)
+
+	// A coefficient of 0xFFF in the ML-KEM-768 encapsulation key isn't reduced modulo q, which FIPS 203 requires to be rejected
+	unreduced := bytes.Clone(validBytes)
+	unreduced[0] = 0xFF
+	unreduced[1] |= 0x0F
+
+	// The all-zero X25519 point has order 1
+	lowOrder := bytes.Clone(validBytes)
+	clear(lowOrder[xwing.PublicKeySize-32:])
+
+	// The encoding of 1216 bytes ends with a character that carries 4 unused bits, which must be zero
+	last := valid[len(valid)-1]
+	require.Equal(t, 0, strings.IndexByte(base64URLAlphabet, last)&0x0F)
+	trailingBits := valid[:len(valid)-1] + string(base64URLAlphabet[strings.IndexByte(base64URLAlphabet, last)|0x01])
+
+	return map[string]string{
+		"empty":                  "",
+		"wrong length":           base64.RawURLEncoding.EncodeToString(validBytes[:xwing.PublicKeySize-1]),
+		"unreduced ML-KEM key":   base64.RawURLEncoding.EncodeToString(unreduced),
+		"low-order X25519 key":   base64.RawURLEncoding.EncodeToString(lowOrder),
+		"line feed":              valid[:100] + "\n" + valid[100:],
+		"carriage return":        valid[:100] + "\r" + valid[100:],
+		"padding":                base64.URLEncoding.EncodeToString(validBytes),
+		"standard alphabet":      base64.RawStdEncoding.EncodeToString(validBytes),
+		"non-zero trailing bits": trailingBits,
+	}
+}
+
+const base64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+func TestParseRequestEncXwingPubkey(t *testing.T) {
+	t.Run("valid", func(t *testing.T) {
+		valid := testXwingPubkey(t, 1)
+		pub, err := ParseRequestEncXwingPubkey(valid)
+		require.NoError(t, err)
+		require.Equal(t, valid, base64.RawURLEncoding.EncodeToString(pub.Bytes()))
+	})
+
+	for name, key := range invalidXwingPubkeys(t) {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseRequestEncXwingPubkey(key)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestVerifyAndPinAnchorRefusesInvalidRequestKeys(t *testing.T) {
+	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	acceptAll := func(_, _, _ string) (bool, error) { return true, nil }
+
+	for name, key := range invalidXwingPubkeys(t) {
+		t.Run(name, func(t *testing.T) {
+			// The anchor signs the invalid key, so only the check of the key itself can refuse it
+			resp := newSignedTestBundle(t, esPriv, mlPriv, key)
+			ts, err := LoadTrustStore(filepath.Join(t.TempDir(), "trust.json"))
+			require.NoError(t, err)
+
+			changed, err := VerifyAndPinAnchor("https://example.test", resp, ts, acceptAll)
+			require.ErrorContains(t, err, "request public key")
+			require.False(t, changed)
+			require.Empty(t, ts.Entries, "nothing must be pinned for a key requests can't be encrypted to")
+		})
+	}
+}
+
 // newSignedTestBundle returns a pubkey bundle for user-1 with the given request key, signed by the given anchor
 func newSignedTestBundle(t *testing.T, esPriv *ecdsa.PrivateKey, mlPriv *mldsa.PrivateKey, xwingB64 string) *PubkeyResponse {
 	t.Helper()
@@ -428,7 +514,7 @@ func TestVerifyAndPinAnchorRequestKeys(t *testing.T) {
 	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
 
-	resp := newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5")
+	resp := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1))
 	key := TrustStoreKey("https://example.test", "user-1")
 	acceptAll := func(_, _, _ string) (bool, error) { return true, nil }
 
@@ -448,7 +534,7 @@ func TestVerifyAndPinAnchorRequestKeys(t *testing.T) {
 	require.False(t, changed)
 
 	// A different request key signed by the pinned anchor is refused
-	otherKey := newSignedTestBundle(t, esPriv, mlPriv, "b3RoZXIta2V5")
+	otherKey := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 2))
 	_, err = VerifyAndPinAnchor("https://example.test", otherKey, ts, nil)
 	require.ErrorContains(t, err, "request public key")
 	require.Equal(t, recorded, ts.Entries[key].RequestKeyHash)
@@ -468,7 +554,7 @@ func TestVerifyAndPinAnchorKeepsPinsFromEarlierReleases(t *testing.T) {
 	require.NoError(t, err)
 	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
-	resp := newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5")
+	resp := newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1))
 
 	es384Pub, mlPubBytes, err := ParseAnchorPubkeysFromWire(resp.AnchorEs384PublicKey, resp.AnchorMldsa87PublicKey)
 	require.NoError(t, err)
@@ -504,7 +590,7 @@ func TestVerifyAndPinAnchorKeepsPinsFromEarlierReleases(t *testing.T) {
 	// Another anchor is still refused
 	otherEsPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	_, err = VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, otherEsPriv, mlPriv, "eHdpbmctcHVia2V5"), ts, nil)
+	_, err = VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, otherEsPriv, mlPriv, testXwingPubkey(t, 1)), ts, nil)
 	require.ErrorContains(t, err, "fingerprint mismatch")
 }
 
@@ -522,7 +608,7 @@ func TestVerifyAndPinAnchorWithFingerprintPin(t *testing.T) {
 		_, err = ts.PinFingerprint("https://example.test", "user-1", fp, false)
 		require.NoError(t, err)
 
-		changed, err := VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, esPriv, mlPriv, "eHdpbmctcHVia2V5"), ts, nil)
+		changed, err := VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, esPriv, mlPriv, testXwingPubkey(t, 1)), ts, nil)
 		require.NoError(t, err)
 		require.True(t, changed)
 
@@ -543,7 +629,7 @@ func TestVerifyAndPinAnchorWithFingerprintPin(t *testing.T) {
 		_, err = ts.PinFingerprint("https://example.test", "user-1", fp, false)
 		require.NoError(t, err)
 
-		_, err = VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, otherEsPriv, otherMlPriv, "eHdpbmctcHVia2V5"), ts, nil)
+		_, err = VerifyAndPinAnchor("https://example.test", newSignedTestBundle(t, otherEsPriv, otherMlPriv, testXwingPubkey(t, 1)), ts, nil)
 		require.ErrorContains(t, err, "fingerprint mismatch")
 	})
 }

@@ -38,6 +38,9 @@ const MaxNoteLength = 80
 // Clients limit the value and the additional data of an operation to 100 KB each, and the encrypted payload carries both base64-encoded, together with the client's transport keys, so this allows for both at their maximum size
 const MaxEnvelopeCiphertextSize = 300 << 10
 
+// ErrEnvelopeCiphertextTooLarge is returned by ValidateEnvelopeFields when the ciphertext is larger than MaxEnvelopeCiphertextSize
+var ErrEnvelopeCiphertextTooLarge = fmt.Errorf("ciphertext cannot be larger than %d KB", MaxEnvelopeCiphertextSize>>10)
+
 // SigningAlgES256 is the JWA identifier for ECDSA using P-256 with SHA-256
 const SigningAlgES256 = "ES256"
 
@@ -208,7 +211,14 @@ func (env *ResponseEnvelope) Validate() error {
 
 // ValidateEnvelopeFields checks the sizes of the KEM ciphertext, the nonce, and the ciphertext of a request or response envelope
 // It returns the three values encoded as base64url without padding
+// A ciphertext larger than MaxEnvelopeCiphertextSize returns ErrEnvelopeCiphertextTooLarge
 func ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext string) (kemCiphertextB64 string, nonceB64 string, ciphertextB64 string, err error) {
+	// Refuse an oversized ciphertext before decoding it, so it's never allocated
+	// The limit allows for padded base64, which is the longest accepted encoding
+	if len(ciphertext) > base64.StdEncoding.EncodedLen(MaxEnvelopeCiphertextSize) {
+		return "", "", "", ErrEnvelopeCiphertextTooLarge
+	}
+
 	kemCiphertextBytes, err := utils.DecodeBase64String(kemCiphertext)
 	if err != nil {
 		return "", "", "", errors.New("invalid kemCiphertext format")
@@ -231,6 +241,9 @@ func ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext string) (kemCiphert
 	}
 	if len(ciphertextBytes) < EnvelopeTagSize {
 		return "", "", "", fmt.Errorf("ciphertext must be at least %d bytes", EnvelopeTagSize)
+	}
+	if len(ciphertextBytes) > MaxEnvelopeCiphertextSize {
+		return "", "", "", ErrEnvelopeCiphertextTooLarge
 	}
 
 	kemCiphertextB64 = base64.RawURLEncoding.EncodeToString(kemCiphertextBytes)

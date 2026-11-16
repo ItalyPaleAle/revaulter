@@ -8,7 +8,7 @@ import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
 import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
-import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 import type { Argon2idCost, V2RequestPayloadInner, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
 
 /** Identifies X-Wing (MLKEM768-X25519) with AES-256-GCM, for both request and response envelopes; mirrors protocolv2.TransportAlg */
@@ -21,36 +21,78 @@ export const XWING_CIPHERTEXT_SIZE = 1120
 const ENVELOPE_NONCE_SIZE = 12
 const ENVELOPE_TAG_SIZE = 16
 
+/** Maximum size of the decoded ciphertext of an envelope; mirrors protocolv2.MaxEnvelopeCiphertextSize */
+export const MAX_ENVELOPE_CIPHERTEXT_SIZE = 300 << 10
+
 /** Decodes the fields of a request or response envelope, and checks their sizes */
 function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphertext: string }): {
     kemCiphertext: Uint8Array
     nonce: Uint8Array
     ciphertext: Uint8Array
 } {
-    const kemCiphertext = base64UrlToBytes(env.kemCiphertext ?? '')
+    const kemCiphertext = decodeEnvelopeField(env.kemCiphertext, 'KEM ciphertext')
     if (kemCiphertext.length !== XWING_CIPHERTEXT_SIZE) {
         throw new Error(`Invalid envelope: the KEM ciphertext must be ${XWING_CIPHERTEXT_SIZE} bytes`)
     }
 
-    const nonce = base64UrlToBytes(env.nonce ?? '')
+    const nonce = decodeEnvelopeField(env.nonce, 'nonce')
     if (nonce.length !== ENVELOPE_NONCE_SIZE) {
         throw new Error(`Invalid envelope: the nonce must be ${ENVELOPE_NONCE_SIZE} bytes`)
     }
 
-    const ciphertext = base64UrlToBytes(env.ciphertext ?? '')
+    // Refuse an oversized ciphertext before decoding it, so it's never allocated
+    const tooLarge = `Invalid envelope: the ciphertext cannot be larger than ${MAX_ENVELOPE_CIPHERTEXT_SIZE >> 10} KB`
+    if (
+        typeof env.ciphertext === 'string' &&
+        env.ciphertext.length > Math.ceil((MAX_ENVELOPE_CIPHERTEXT_SIZE * 4) / 3)
+    ) {
+        throw new Error(tooLarge)
+    }
+    const ciphertext = decodeEnvelopeField(env.ciphertext, 'ciphertext')
     if (ciphertext.length < ENVELOPE_TAG_SIZE) {
         throw new Error(`Invalid envelope: the ciphertext must be at least ${ENVELOPE_TAG_SIZE} bytes`)
+    }
+    if (ciphertext.length > MAX_ENVELOPE_CIPHERTEXT_SIZE) {
+        throw new Error(tooLarge)
     }
 
     return { kemCiphertext, nonce, ciphertext }
 }
 
-/** Decodes a base64url-encoded X-Wing public key and checks its size */
-function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
-    const publicKey = base64UrlToBytes(publicKeyB64 ?? '')
+/** Decodes a field of an envelope, which the server and the clients always encode as canonical base64url */
+function decodeEnvelopeField(value: string, name: string): Uint8Array {
+    try {
+        return canonicalBase64UrlToBytes(value ?? '')
+    } catch {
+        throw new Error(`Invalid envelope: the ${name} is not encoded as base64url`)
+    }
+}
+
+/**
+ * Decodes a base64url-encoded X-Wing public key, and checks that a shared secret can be encapsulated to it
+ * Besides the size, this checks the ML-KEM-768 encapsulation key as FIPS 203 requires, and rejects low-order X25519 points, like xwing.NewPublicKey in Go
+ */
+export function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
+    let publicKey: Uint8Array
+    try {
+        publicKey = canonicalBase64UrlToBytes(publicKeyB64 ?? '')
+    } catch {
+        throw new Error('Invalid X-Wing public key: it is not encoded as base64url')
+    }
+
     if (publicKey.length !== XWING_PUBLIC_KEY_SIZE) {
         throw new Error(`Invalid X-Wing public key: it must be ${XWING_PUBLIC_KEY_SIZE} bytes`)
     }
+
+    // Noble checks both halves of the key when encapsulating, so a deterministic encapsulation fails exactly when encrypting to the key would
+    // The checks don't depend on the randomness, and the result is discarded
+    try {
+        const { sharedSecret } = ml_kem768_x25519.encapsulate(publicKey, new Uint8Array(64))
+        sharedSecret.fill(0)
+    } catch {
+        throw new Error('Invalid X-Wing public key: it is not a valid ML-KEM-768 and X25519 key')
+    }
+
     return publicKey
 }
 
@@ -83,7 +125,14 @@ export async function encryptTransportEnvelope(
 ): Promise<V2ResponseEnvelope> {
     // Noble checks the ML-KEM key and rejects a low-order X25519 point
     const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(decodeXwingPublicKey(clientTransportKey))
-    const aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+
+    let aesKey: CryptoKey
+    try {
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+    } finally {
+        sharedSecret.fill(0)
+    }
+
     const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_SIZE))
 
     const ciphertext = await crypto.subtle.encrypt(
@@ -120,7 +169,13 @@ export async function decryptTransportEnvelope(
     }
     const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(env)
     const sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, transportSecretKey)
-    const aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+
+    let aesKey: CryptoKey
+    try {
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+    } finally {
+        sharedSecret.fill(0)
+    }
 
     const plain = await crypto.subtle.decrypt(
         {
@@ -387,6 +442,9 @@ export async function deriveOperationKeyBytes(params: {
     algorithm: string
     primaryKey: Uint8Array
 }): Promise<Uint8Array> {
+    // The server and the CLI always refer to keys by their canonical label, so deriving from any other spelling would produce a key nothing else uses
+    assertCanonicalKeyLabel(params.keyLabel)
+
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
     const canonical = normalizeAeadAlgorithm(params.algorithm) ?? params.algorithm
     const infoObj = new InfoObj(params.userId, params.keyLabel, canonical)
@@ -479,15 +537,10 @@ class InfoObj {
 }
 
 /**
- * Derives the deterministic X-Wing (MLKEM768-X25519) key pair that clients encrypt requests to, from the primary key
- * The browser publishes the public key in the pubkey bundle, which the anchor signs
- *
- * Returns the 32-byte X-Wing seed, which is the private key, and the base64url-encoded public key
+ * Derives the 32-byte seed of the deterministic X-Wing (MLKEM768-X25519) key that clients encrypt requests to, from the primary key
+ * The seed is the X-Wing private key: the caller must zero it once done
  */
-export async function deriveRequestEncXwingKeyPair(params: {
-    userId: string
-    primaryKey: Uint8Array
-}): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
+async function deriveRequestEncXwingSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
     const info = new TextEncoder().encode(`revaulter/v2/requestEncXwingKey\nuserId=${params.userId}\nv=1`)
 
@@ -497,12 +550,67 @@ export async function deriveRequestEncXwingKeyPair(params: {
         XWING_SEED_SIZE * 8
     )
 
+    return new Uint8Array(seedBits)
+}
+
+/**
+ * Derives the deterministic X-Wing (MLKEM768-X25519) key pair that clients encrypt requests to, from the primary key
+ * The browser publishes the public key in the pubkey bundle, which the anchor signs
+ *
+ * Returns the 32-byte X-Wing seed, which is the private key, and the base64url-encoded public key
+ * Callers that only need the public key must zero the secret key
+ */
+export async function deriveRequestEncXwingKeyPair(params: {
+    userId: string
+    primaryKey: Uint8Array
+}): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
+    const seed = await deriveRequestEncXwingSeed(params)
+
     // X-Wing expands the seed with SHAKE256 into the ML-KEM-768 and X25519 keys
-    const { secretKey, publicKey } = ml_kem768_x25519.keygen(new Uint8Array(seedBits))
+    // The secret key noble returns is a copy of the seed
+    try {
+        const { secretKey, publicKey } = ml_kem768_x25519.keygen(seed)
+        return {
+            secretKey,
+            publicKeyB64: bytesToBase64Url(publicKey),
+        }
+    } finally {
+        seed.fill(0)
+    }
+}
+
+/**
+ * Checks the shape of a decrypted request payload
+ * The client that encrypted the payload chose its content, so every field is checked before it's used
+ */
+function parseRequestPayloadInner(plain: ArrayBuffer): V2RequestPayloadInner {
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(new TextDecoder().decode(plain))
+    } catch {
+        throw new Error('Invalid request payload: it is not valid JSON')
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error('Invalid request payload: it is not an object')
+    }
+
+    const obj = parsed as Record<string, unknown>
+    for (const field of ['value', 'nonce', 'tag', 'additionalData', 'verificationCode'] as const) {
+        if (obj[field] !== undefined && typeof obj[field] !== 'string') {
+            throw new Error(`Invalid request payload: ${field} must be a string`)
+        }
+    }
+    if (typeof obj.clientTransportKey !== 'string') {
+        throw new Error('Invalid request payload: clientTransportKey must be a string')
+    }
 
     return {
-        secretKey,
-        publicKeyB64: bytesToBase64Url(publicKey),
+        value: (obj.value as string | undefined) ?? '',
+        nonce: obj.nonce as string | undefined,
+        tag: obj.tag as string | undefined,
+        additionalData: obj.additionalData as string | undefined,
+        clientTransportKey: obj.clientTransportKey,
+        verificationCode: obj.verificationCode as string | undefined,
     }
 }
 
@@ -519,12 +627,20 @@ export async function decryptRequestPayload(params: {
 }): Promise<V2RequestPayloadInner> {
     const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(params)
 
-    const { secretKey } = await deriveRequestEncXwingKeyPair({
+    // The seed is the X-Wing private key, which noble expands when decapsulating
+    const seed = await deriveRequestEncXwingSeed({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
-    const sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, secretKey)
-    const aesKey = await deriveEnvelopeAesKey(sharedSecret, 'revaulter/v2/request-enc')
+    let aesKey: CryptoKey
+    let sharedSecret: Uint8Array | undefined
+    try {
+        sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, seed)
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, 'revaulter/v2/request-enc')
+    } finally {
+        seed.fill(0)
+        sharedSecret?.fill(0)
+    }
 
     const plain = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: asBuf(nonce), additionalData: asBuf(params.aad) },
@@ -532,7 +648,7 @@ export async function decryptRequestPayload(params: {
         asBuf(ciphertext)
     )
 
-    const inner = JSON.parse(new TextDecoder().decode(plain)) as V2RequestPayloadInner
+    const inner = parseRequestPayloadInner(plain)
 
     // The response is encrypted to this key, so check it before the user approves the request
     decodeXwingPublicKey(inner.clientTransportKey)

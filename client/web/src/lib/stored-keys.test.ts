@@ -176,6 +176,45 @@ describe('findStoredKeyMismatches', () => {
         expect(problems).toEqual(['public key bundle signature'])
     })
 
+    it('detects a server that has no anchor fingerprint', async () => {
+        const { primaryKey, anchor, localFingerprint } = await setup()
+        const bundle = await makeBundle(primaryKey, anchor)
+
+        const problems = await findStoredKeyMismatches({
+            userId: USER_ID,
+            primaryKey,
+            anchor,
+            bundle,
+            serverFingerprint: '',
+            localFingerprint,
+        })
+        expect(problems).toEqual(['anchor fingerprint'])
+    })
+
+    it('rejects bundle signatures that are not canonical base64url', async () => {
+        const { primaryKey, anchor, localFingerprint } = await setup()
+        const valid = await makeBundle(primaryKey, anchor)
+
+        // A lenient decoder would decode each of these to the signature's bytes
+        const variants: Partial<V2PubkeyBundle>[] = [
+            { pubkeyBundleSignatureEs384: `${valid.pubkeyBundleSignatureEs384}A` },
+            {
+                pubkeyBundleSignatureEs384: `${valid.pubkeyBundleSignatureEs384.slice(0, 10)}\n${valid.pubkeyBundleSignatureEs384.slice(10)}`,
+            },
+            { pubkeyBundleSignatureMldsa87: `${valid.pubkeyBundleSignatureMldsa87}==` },
+        ]
+        for (const variant of variants) {
+            const problems = await findStoredKeyMismatches({
+                userId: USER_ID,
+                primaryKey,
+                anchor,
+                bundle: { ...valid, ...variant },
+                localFingerprint,
+            })
+            expect(problems).toEqual(['public key bundle signature'])
+        }
+    })
+
     it('detects a bundle for another user', async () => {
         const { primaryKey, anchor, localFingerprint } = await setup()
         const bundle = await makeBundle(primaryKey, anchor)

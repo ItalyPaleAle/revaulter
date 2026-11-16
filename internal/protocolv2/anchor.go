@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/mldsa"
 	"crypto/sha512"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/big"
@@ -106,6 +105,23 @@ type PubkeyBundlePayload struct {
 // This is the body that (with the domain-separation prefix) is signed by both anchor legs
 func (p PubkeyBundlePayload) CanonicalBody() string {
 	return canonicalBodyFromTaggedFields(p)
+}
+
+// checkTaggedFieldValues returns an error if a string field of a canonical payload contains a line break
+// Fields are separated by '\n', so a value with a line break could make the body of one payload read as the body of another
+// Verifiers call it before checking a signature, so a payload like that never verifies
+func checkTaggedFieldValues(payload any) error {
+	v := reflect.Indirect(reflect.ValueOf(payload))
+	t := v.Type()
+
+	for i := range t.NumField() {
+		fieldValue := v.Field(i)
+		if fieldValue.Kind() == reflect.String && strings.ContainsAny(fieldValue.String(), "\r\n") {
+			return fmt.Errorf("field %s contains a line break", t.Field(i).Tag.Get("key"))
+		}
+	}
+
+	return nil
 }
 
 func canonicalBodyFromTaggedFields(payload any) string {
@@ -227,6 +243,11 @@ func CanonicalPubkeyBundleMessage(payload *PubkeyBundlePayload) []byte {
 // Callers MUST independently verify that the anchor pubkeys belong to the expected principal (for example, by matching them against values stored at registration time) AND cross-check the payload fields (UserID, CredentialID, CredentialPublicKeyHash, ...) against an independent source of truth
 // Without those checks an attacker can present attacker-controlled pubkeys and signatures that verify consistently but bind to nothing the server trusts
 func VerifyHybridAttestation(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *AttestationPayload, sigEs384, sigMldsa87 []byte) error {
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalAttestationMessage(payload)
 	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }
@@ -241,8 +262,13 @@ func VerifyHybridBundle(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, paylo
 		return fmt.Errorf("unsupported pubkey bundle version %d", payload.V)
 	}
 
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalPubkeyBundleMessage(payload)
-	err := verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
+	err = verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 	if err != nil {
 		return err
 	}
@@ -343,13 +369,13 @@ func AnchorFingerprint(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte) (strin
 }
 
 // DecodeBase64Signature decodes a base64url-encoded signature of the given size
-// Signatures on the wire are always base64url (raw, no padding).
+// Signatures on the wire are always canonical base64url without padding, and other encodings are refused
 func DecodeBase64Signature(s string, expectedSize int) ([]byte, error) {
 	if s == "" {
 		return nil, errors.New("signature is empty")
 	}
 
-	b, err := base64.RawURLEncoding.DecodeString(s)
+	b, err := utils.DecodeBase64URLCanonical(s)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}

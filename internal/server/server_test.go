@@ -1925,6 +1925,10 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 				clear(b[xwing.PublicKeySize-32:])
 				body["requestEncXwingPubkey"] = base64.RawURLEncoding.EncodeToString(b)
 			},
+			"line break in the key": func(body map[string]any) {
+				// The base64 decoder skips line breaks, but the anchor signs the exact string, so it would be stored with them
+				body["requestEncXwingPubkey"] = requestEncPub[:100] + "\n" + requestEncPub[100:]
+			},
 		}
 		for name, modify := range tests {
 			body := newBody()
@@ -1942,6 +1946,16 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 	t.Run("a session is required", func(t *testing.T) {
 		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", newBody(), func(_ *http.Request) {})
 		require.Equal(t, http.StatusUnauthorized, status)
+	})
+
+	t.Run("requests can't be created before the key is published", func(t *testing.T) {
+		// Clients have no key to encrypt requests to, so the user would get a request that can't be decrypted
+		status, out := do(t, http.MethodPost, "/v2/request/encrypt", map[string]any{
+			"keyLabel":  "label",
+			"algorithm": protocolv2.EncryptionAlgA256GCM,
+		}, withRequestKey)
+		require.Equal(t, http.StatusConflict, status)
+		require.Contains(t, out["error"], "must sign in to Revaulter once")
 	})
 
 	t.Run("stores the bundle", func(t *testing.T) {
@@ -1966,6 +1980,14 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 	t.Run("repeating the request succeeds", func(t *testing.T) {
 		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", newBody(), withSession)
 		require.Equal(t, http.StatusOK, status)
+	})
+
+	t.Run("repeating the request with a signature that doesn't verify fails", func(t *testing.T) {
+		body := newBody()
+		body["pubkeyBundleSignatureEs384"] = base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.ES384SignatureSize))
+		status, out := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", body, withSession)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Contains(t, out["error"], "signature verification failed")
 	})
 
 	t.Run("the key can't be replaced", func(t *testing.T) {

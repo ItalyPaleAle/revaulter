@@ -274,7 +274,7 @@ Key stability:
 
 ```mermaid
 flowchart TD
-    PK[primaryKey] --> HK1[HKDF info: requestEncKey]
+    PK[primaryKey] --> HK1[HKDF info: requestEncXwingKey]
     PK --> HK3[HKDF info: algorithm + keyLabel + userId]
     PK --> HK4[HKDF info: signingKey + algorithm + keyLabel + userId]
     HK1 --> XW[Static X-Wing request key pair]

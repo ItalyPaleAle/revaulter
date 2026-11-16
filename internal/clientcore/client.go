@@ -374,6 +374,10 @@ func (c *Client) newRequest(ctx context.Context, method, pathSuffix string, body
 	return c.newRequestWithAuthorization(ctx, method, authorization, pathSuffix, body)
 }
 
+// maxResponseBodySize is the maximum size of a response from the server
+// The largest response carries a response envelope, whose ciphertext is limited to protocolv2.MaxEnvelopeCiphertextSize before base64 encoding
+const maxResponseBodySize = 1 << 20 // 2MB
+
 // doJSONRequest performs an HTTP request and decodes the JSON response into out
 func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	// #nosec G704 -- redirects are disabled on the client and req targets are built from the validated server URL selected by the caller
@@ -383,11 +387,20 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	}
 	defer res.Body.Close()
 
+	// A server that sends more than any valid response must not make the client allocate it
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBodySize+1))
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(body) > maxResponseBodySize {
+		return fmt.Errorf("response is larger than %d KB", maxResponseBodySize>>10)
+	}
+
 	if res.StatusCode >= 400 {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.NewDecoder(res.Body).Decode(&e)
+		_ = json.Unmarshal(body, &e)
 		if e.Error != "" {
 			return fmt.Errorf("%s (status %d)", e.Error, res.StatusCode)
 		}
@@ -395,7 +408,7 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 		return fmt.Errorf("response status code: %d", res.StatusCode)
 	}
 
-	return json.NewDecoder(res.Body).Decode(out)
+	return json.Unmarshal(body, out)
 }
 
 // doJSON performs an HTTP request with the client's HTTP client and decodes the JSON response into out

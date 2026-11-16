@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
 func TestAuthStoreRegisterUserAndLogin(t *testing.T) {
@@ -845,5 +847,28 @@ func TestSetPubkeyBundle(t *testing.T) {
 			return nil, nil
 		})
 		require.NoError(t, err)
+
+		// A user that isn't active can't get a bundle either
+		_, err = conn.Exec(ctx,
+			`INSERT INTO v2_users (id, display_name, status, webauthn_user_id, request_key, ready, created_at, updated_at)
+				VALUES ('wendy', 'Wendy', 'disabled', 'wa-wendy', 'rk-wendy', true, 100, 200)`,
+		)
+		require.NoError(t, err)
+		_, err = conn.AuthStore().SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "wendy", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+		require.ErrorIs(t, err, ErrUserNotFound)
+
+		user, err := conn.AuthStore().GetUserByID(ctx, "wendy")
+		require.NoError(t, err)
+		require.NotNil(t, user)
+		assert.Empty(t, user.RequestEncXwingPubkey)
 	})
+}
+
+func TestUserHasRequestEncKey(t *testing.T) {
+	assert.True(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
+
+	// Accounts created before v3 have no key, and bundles of earlier versions covered other keys
+	assert.False(t, (&User{PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
+	assert.False(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: 2}).HasRequestEncKey())
+	assert.False(t, (&User{}).HasRequestEncKey())
 }

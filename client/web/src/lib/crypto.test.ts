@@ -1,12 +1,17 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { argon2id } from '@awasm/noble'
 import { ed25519, ed25519ph } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { bytesToHex } from '@noble/curves/utils.js'
+
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { describe, expect, it } from 'vitest'
 
 import {
     computeSigningKeyThumbprint,
+    decodeXwingPublicKey,
     decryptRequestPayload,
     decryptTransportEnvelope,
     deriveOperationKeyBytes,
@@ -15,6 +20,7 @@ import {
     deriveWrappingKey,
     encryptTransportEnvelope,
     generatePrimaryKey,
+    MAX_ENVELOPE_CIPHERTEXT_SIZE,
     parseWrappedPrimaryKeyEnvelope,
     signDigestEd25519ph,
     signDigestEs256,
@@ -28,6 +34,40 @@ import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
+
+// Encodings of X25519 points of low order, shared with internal/xwing/xwing_test.go
+const LOW_ORDER_X25519_POINTS = (
+    JSON.parse(
+        readFileSync(
+            join(dirname(fileURLToPath(import.meta.url)), '../../../../testdata/x25519-low-order-points.json'),
+            'utf8'
+        )
+    ) as { points: string[] }
+).points.map((h) => Uint8Array.from(h.match(/../g) ?? [], (b) => Number.parseInt(b, 16)))
+
+// Returns X-Wing public keys that requests can't be encrypted to, by description
+function invalidXwingPublicKeys(): Record<string, string> {
+    const valid = ml_kem768_x25519.keygen().publicKey
+    const out: Record<string, string> = {}
+
+    // The first 12-bit coefficient of the ML-KEM-768 encapsulation key, set to 0xFFF and to q = 3329, isn't reduced modulo q
+    const unreducedMax = valid.slice()
+    unreducedMax[0] = 0xff
+    unreducedMax[1] |= 0x0f
+    out['ML-KEM coefficient 0xFFF'] = bytesToBase64Url(unreducedMax)
+    const unreducedQ = valid.slice()
+    unreducedQ[0] = 0x01
+    unreducedQ[1] = (unreducedQ[1] & 0xf0) | 0x0d
+    out['ML-KEM coefficient 3329'] = bytesToBase64Url(unreducedQ)
+
+    for (const point of LOW_ORDER_X25519_POINTS) {
+        const lowOrder = valid.slice()
+        lowOrder.set(point, 1184)
+        out[`low-order X25519 point ${bytesToHex(point)}`] = bytesToBase64Url(lowOrder)
+    }
+
+    return out
+}
 
 // Shared test PRF secret: 32 bytes of 0xBB (used for wrapping key derivation tests)
 const TEST_PRF_SECRET = new Uint8Array(32).fill(0xbb)
@@ -385,6 +425,19 @@ describe('deriveOperationKeyBytes', () => {
         expect(key.length).toBe(32)
     })
 
+    it('refuses a key label that is not in canonical form', async () => {
+        for (const keyLabel of ['Disk-Key', 'disk key', '']) {
+            await expect(
+                deriveOperationKeyBytes({
+                    userId: 'user-1',
+                    keyLabel,
+                    algorithm: 'A256GCM',
+                    primaryKey: TEST_PRIMARY_KEY,
+                })
+            ).rejects.toThrow()
+        }
+    })
+
     it('is deterministic', async () => {
         const params = {
             userId: 'user-1',
@@ -560,6 +613,88 @@ describe('decryptRequestPayload', () => {
         ).rejects.toThrow()
     })
 
+    it('rejects envelope fields that are not canonical base64url', async () => {
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        // A 12-byte nonce plus one character decodes to 12 bytes with a lenient decoder
+        await expect(decryptRequestPayload({ ...params, ...env, nonce: `${env.nonce}A` })).rejects.toThrow('base64url')
+        await expect(decryptRequestPayload({ ...params, ...env, nonce: `${env.nonce}==` })).rejects.toThrow('base64url')
+        await expect(
+            decryptRequestPayload({
+                ...params,
+                ...env,
+                kemCiphertext: `${env.kemCiphertext.slice(0, 10)}\n${env.kemCiphertext.slice(10)}`,
+            })
+        ).rejects.toThrow('base64url')
+    })
+
+    it('rejects an oversized ciphertext', async () => {
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        await expect(
+            decryptRequestPayload({
+                ...params,
+                ...env,
+                ciphertext: bytesToBase64Url(new Uint8Array(MAX_ENVELOPE_CIPHERTEXT_SIZE + 1)),
+            })
+        ).rejects.toThrow('cannot be larger than 300 KB')
+        await expect(
+            decryptRequestPayload({ ...params, ...env, ciphertext: 'A'.repeat(MAX_ENVELOPE_CIPHERTEXT_SIZE * 2) })
+        ).rejects.toThrow('cannot be larger than 300 KB')
+    })
+
+    it('rejects a request whose transport key is not a valid X-Wing key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+
+        for (const [name, clientTransportKey] of Object.entries(invalidXwingPublicKeys())) {
+            const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env }),
+                name
+            ).rejects.toThrow('Invalid X-Wing public key')
+        }
+    })
+
+    it('rejects a request whose transport key is not canonical base64url', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const valid = base64UrlToBytes(transportKey)
+        const nonCanonical = [
+            `${transportKey.slice(0, 100)}\n${transportKey.slice(100)}`,
+            `${transportKey}==`,
+            btoa(String.fromCharCode(...valid)),
+        ]
+
+        for (const clientTransportKey of nonCanonical) {
+            const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+            ).rejects.toThrow('Invalid X-Wing public key')
+        }
+    })
+
+    it('rejects a payload that does not have the expected shape', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const payloads: object[] = [
+            [],
+            { value: 'aGVsbG8' },
+            { value: 'aGVsbG8', clientTransportKey: 42 },
+            { value: 42, clientTransportKey: transportKey },
+            { value: 'aGVsbG8', nonce: {}, clientTransportKey: transportKey },
+            { value: 'aGVsbG8', clientTransportKey: transportKey, verificationCode: 123456 },
+        ]
+
+        for (const inner of payloads) {
+            const env = await encryptRequest(publicKeyB64, inner, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+            ).rejects.toThrow('Invalid request payload')
+        }
+    })
+
     it('rejects a request whose transport key is not an X-Wing key', async () => {
         const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(
@@ -571,6 +706,19 @@ describe('decryptRequestPayload', () => {
         await expect(decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })).rejects.toThrow(
             'Invalid X-Wing public key'
         )
+    })
+})
+
+describe('decodeXwingPublicKey', () => {
+    it('accepts a valid key', () => {
+        const { publicKey } = ml_kem768_x25519.keygen()
+        expect(decodeXwingPublicKey(bytesToBase64Url(publicKey))).toEqual(publicKey)
+    })
+
+    it('rejects keys that requests cannot be encrypted to', () => {
+        for (const [name, key] of Object.entries(invalidXwingPublicKeys())) {
+            expect(() => decodeXwingPublicKey(key), name).toThrow('Invalid X-Wing public key')
+        }
     })
 })
 

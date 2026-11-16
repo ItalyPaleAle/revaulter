@@ -785,3 +785,99 @@ func TestClientGetResultRejectsMalformedEnvelope(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeRequest(t *testing.T) {
+	t.Run("canonical forms", func(t *testing.T) {
+		got, err := normalizeRequest(Request{Operation: protocolv2.OperationSign, KeyLabel: "Disk-Key", Algorithm: "ed25519"})
+		require.NoError(t, err)
+		require.Equal(t, "disk-key", got.KeyLabel)
+		require.Equal(t, protocolv2.SigningAlgEd25519, got.Algorithm)
+
+		// The server stores encryption algorithms as they're sent
+		got, err = normalizeRequest(Request{Operation: protocolv2.OperationEncrypt, KeyLabel: "DISK", Algorithm: "aes-256-gcm"})
+		require.NoError(t, err)
+		require.Equal(t, "disk", got.KeyLabel)
+		require.Equal(t, "aes-256-gcm", got.Algorithm)
+	})
+
+	tests := map[string]Request{
+		"unknown operation":            {Operation: "wrap", KeyLabel: "disk", Algorithm: "A256GCM"},
+		"operation in another case":    {Operation: "Encrypt", KeyLabel: "disk", Algorithm: "A256GCM"},
+		"operation that is a path":     {Operation: "../result/x", KeyLabel: "disk", Algorithm: "A256GCM"},
+		"unsupported signing alg":      {Operation: protocolv2.OperationSign, KeyLabel: "disk", Algorithm: "RS256"},
+		"encryption alg for signing":   {Operation: protocolv2.OperationSign, KeyLabel: "disk", Algorithm: "A256GCM"},
+		"unsupported encryption alg":   {Operation: protocolv2.OperationDecrypt, KeyLabel: "disk", Algorithm: "ES256"},
+		"invalid key label":            {Operation: protocolv2.OperationEncrypt, KeyLabel: "disk key", Algorithm: "A256GCM"},
+		"empty key label":              {Operation: protocolv2.OperationEncrypt, Algorithm: "A256GCM"},
+		"key label that is too long":   {Operation: protocolv2.OperationEncrypt, KeyLabel: strings.Repeat("a", protocolv2.MaxKeyLabelLength+1), Algorithm: "A256GCM"},
+		"line break in the key label":  {Operation: protocolv2.OperationEncrypt, KeyLabel: "disk\nv=2", Algorithm: "A256GCM"},
+		"line break in the algorithm":  {Operation: protocolv2.OperationSign, KeyLabel: "disk", Algorithm: "ES256\nv=2"},
+		"missing operation and fields": {},
+	}
+	for name, req := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := normalizeRequest(req)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestValidState(t *testing.T) {
+	require.True(t, validState("3f1c2a7e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"))
+	require.True(t, validState("s1"))
+	require.True(t, validState(strings.Repeat("a", maxStateLength)))
+
+	for _, state := range []string{"", "../pubkey", "a/b", "a?b=c", "a#b", "a%2Fb", "a b", strings.Repeat("a", maxStateLength+1)} {
+		require.False(t, validState(state), state)
+	}
+}
+
+func TestClientRefusesInvalidState(t *testing.T) {
+	_, pubkeyResp := newTestRequestKey(t)
+	var posts atomic.Int32
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var err error
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			err = json.NewEncoder(w).Encode(protocolv2.RequestCreateResponse{State: "../pubkey?x=", Pending: true})
+		} else {
+			err = json.NewEncoder(w).Encode(pubkeyResp)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}))
+	defer srv.Close()
+	client := newTestClient(t, srv, "request-key-123")
+
+	kp, err := NewTransportKeyPair()
+	require.NoError(t, err)
+	_, err = client.CreateRequest(t.Context(), Request{Operation: "encrypt", KeyLabel: "disk-key", Algorithm: "A256GCM"}, kp)
+	require.ErrorContains(t, err, "invalid create response")
+	require.EqualValues(t, 1, posts.Load())
+
+	_, err = client.GetResult(t.Context(), &PendingRequest{State: "../pubkey"}, kp, nil, 0)
+	require.ErrorContains(t, err, "invalid request state")
+
+	// Neither call used the state the server sent in a path
+	require.Equal(t, []string{"/v2/request/pubkey", "/v2/request/encrypt"}, paths)
+}
+
+func TestClientRefusesOversizedResponses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A valid JSON response, larger than any the server sends
+		_, _ = w.Write([]byte(`{"state":"s1","error":"`))
+		_, _ = w.Write([]byte(strings.Repeat("a", maxResponseBodySize)))
+		_, _ = w.Write([]byte(`"}`))
+	}))
+	defer srv.Close()
+	client := newTestClient(t, srv, "request-key-123")
+
+	kp, err := NewTransportKeyPair()
+	require.NoError(t, err)
+	_, err = client.GetResult(t.Context(), &PendingRequest{State: "s1"}, kp, nil, 0)
+	require.ErrorContains(t, err, "response is larger than")
+}

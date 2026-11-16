@@ -106,6 +106,11 @@ func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKe
 		return fmt.Errorf("signature must be %d bytes, got %d", SigningKeySignatureSize, len(sig))
 	}
 
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalSigningKeyPossessionMessage(payload)
 
 	switch algorithm {
@@ -170,6 +175,11 @@ func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKe
 // It does NOT by itself establish trust in the anchor pubkeys or in the payload's bindings
 // Callers MUST independently bind the anchor pubkeys to the principal they represent (e.g., by comparing them against values pinned at registration time) AND cross-check payload fields (UserID, KeyID, Algorithm, KeyLabel, WrappedKeyEpoch, V) against an independent source of truth before trusting the publication claim
 func VerifyHybridSigningKeyPublication(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *SigningKeyPublicationPayload, sigEs384, sigMldsa87 []byte) error {
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalSigningKeyPublicationMessage(payload)
 	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }

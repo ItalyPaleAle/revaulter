@@ -44,7 +44,8 @@ export async function findStoredKeyMismatches(params: {
     if (bundle.userId !== userId) {
         problems.push('user ID')
     }
-    if (params.serverFingerprint && params.serverFingerprint !== params.localFingerprint) {
+    // An empty fingerprint means the server has no valid anchor stored for the user
+    if (params.serverFingerprint !== undefined && params.serverFingerprint !== params.localFingerprint) {
         problems.push('anchor fingerprint')
     }
 
@@ -58,7 +59,8 @@ export async function findStoredKeyMismatches(params: {
 
     // Request public key, which is derived from the primary key
     // The CLI verifies the bundle signature over the exact string, so it must be the canonical encoding too
-    const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId, primaryKey })
+    const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId, primaryKey })
+    secretKey.fill(0)
     if (bundle.requestEncXwingPubkey !== publicKeyB64) {
         problems.push('request public key')
     }
@@ -109,10 +111,11 @@ export async function signRequestEncKeyBundle(params: {
     primaryKey: Uint8Array
     anchor: AnchorKeyPair
 }): Promise<{ requestEncXwingPubkey: string; sigEs384: string; sigMldsa87: string }> {
-    const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+    const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
+    secretKey.fill(0)
     const sig = await signPubkeyBundleHybrid(
         params.anchor,
         pubkeyBundlePayload(params.userId, publicKeyB64, params.anchor)

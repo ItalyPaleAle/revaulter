@@ -205,13 +205,11 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 		return
 	}
 	err = req.ResponseEnvelope.Validate()
-	if err != nil {
-		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "Invalid responseEnvelope: %v", err))
+	if errors.Is(err, protocolv2.ErrEnvelopeCiphertextTooLarge) {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusRequestEntityTooLarge, "Invalid responseEnvelope: %v", err))
 		return
-	}
-	err = validateEnvelopeCiphertextSize("responseEnvelope", req.ResponseEnvelope.Ciphertext)
-	if err != nil {
-		AbortWithErrorJSON(c, err)
+	} else if err != nil {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "Invalid responseEnvelope: %v", err))
 		return
 	}
 

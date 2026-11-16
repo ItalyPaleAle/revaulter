@@ -3,13 +3,13 @@ package clientcore
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
@@ -210,13 +210,14 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 	}, nil
 }
 
-// ParseRequestEncXwingPubkey decodes the base64url-encoded X-Wing request public key
+// ParseRequestEncXwingPubkey decodes the base64url-encoded X-Wing request public key, and checks that it's a key requests can be encrypted to
+// The anchor signs the exact string, so it must be the canonical encoding of the key
 func ParseRequestEncXwingPubkey(b64 string) (*xwing.PublicKey, error) {
 	if b64 == "" {
 		return nil, errors.New("the server did not return the user's request public key")
 	}
 
-	b, err := base64.RawURLEncoding.DecodeString(b64)
+	b, err := utils.DecodeBase64URLCanonical(b64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid request public key encoding: %w", err)
 	}
@@ -262,6 +263,13 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 
 	// Bundles of other versions cover other keys, so they're refused
 	err = resp.checkVersion()
+	if err != nil {
+		return false, err
+	}
+
+	// The hash of the request key is recorded with the pin, and any later change to it is treated as a compromise of the anchor
+	// A key that requests can't be encrypted to must never be recorded, or the trust store would stay stuck on it
+	_, err = ParseRequestEncXwingPubkey(resp.RequestEncXwingPubkey)
 	if err != nil {
 		return false, err
 	}
@@ -312,7 +320,7 @@ func ParseAnchorPubkeysFromWire(es384JWK string, mldsa87PubB64 string) (*ecdsa.P
 		return nil, nil, fmt.Errorf("ES384 pubkey: %w", err)
 	}
 
-	mldsa87PubBytes, err := base64.RawURLEncoding.DecodeString(mldsa87PubB64)
+	mldsa87PubBytes, err := utils.DecodeBase64URLCanonical(mldsa87PubB64)
 	if err != nil {
 		return nil, nil, fmt.Errorf("ML-DSA-87 pubkey base64: %w", err)
 	}
