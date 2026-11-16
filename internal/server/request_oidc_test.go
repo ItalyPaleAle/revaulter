@@ -3,8 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -125,12 +123,7 @@ func enableOIDCForUser(t *testing.T, srv *Server, userID string, iss *requestjwt
 func newTestCreateBody(t *testing.T) map[string]any {
 	t.Helper()
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
-	return newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
+	return newV2CreateRequestBody("disk-key", "A256GCM")
 }
 
 func TestServerRequestOIDCAuthentication(t *testing.T) {
@@ -390,15 +383,11 @@ func TestServerRequestResultToken(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 
 	// Confirm the request, then retrieve the result with the result token
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	//nolint:bodyclose
 	res, body = doSessionPostJSON(t, client, "/v2/api/confirm", sessionCookie, map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 	})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 

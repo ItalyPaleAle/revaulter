@@ -90,14 +90,8 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
   "algorithm": "A256GCM",
   "timeout": "5m",
   "note": "boot unlock",
-  "requestEncAlg": "ecdh-p256+mlkem768+a256gcm",
-  "cliEphemeralPublicKey": {
-    "kty": "EC",
-    "crv": "P-256",
-    "x": "<base64url>",
-    "y": "<base64url>"
-  },
-  "mlkemCiphertext": "<base64url>",
+  "requestEncAlg": "xwing+a256gcm",
+  "kemCiphertext": "<base64url>",
   "encryptedPayloadNonce": "<base64url>",
   "encryptedPayload": "<base64url>"
 }
@@ -106,14 +100,15 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
 | Field | Required | Description |
 | --- | --- | --- |
 | `keyLabel` | Yes | Logical key label for key derivation: 1-24 characters, letters, digits, and `_ . + -` (case-insensitive) |
-| `algorithm` | Yes | Algorithm identifier (max 64 chars). Encrypt and decrypt accept `A256GCM` (alias `aes-256-gcm`) and `C20P` (alias `chacha20-poly1305`). Sign accepts `ES256`, `Ed25519`, and `Ed25519ph` |
+| `algorithm` | Yes | Algorithm identifier (max 64 chars). Encrypt and decrypt accept `XC20P` (alias `xchacha20-poly1305`), `A256GCM` (alias `aes-256-gcm`), and `C20P` (alias `chacha20-poly1305`). Sign accepts `ES256`, `Ed25519`, and `Ed25519ph` |
 | `timeout` | No | Request timeout as seconds or Go duration (default: server `requestTimeout`, max: 24h) |
 | `note` | No | Note displayed in the web UI: up to 80 letters, digits, spaces, and `. / _ -` |
-| `requestEncAlg` | Yes | Must be `ecdh-p256+mlkem768+a256gcm` |
-| `cliEphemeralPublicKey` | Yes | Ephemeral P-256 public key as JWK (public fields only) |
-| `mlkemCiphertext` | Yes | ML-KEM-768 ciphertext (base64url) |
-| `encryptedPayloadNonce` | Yes | AES-GCM nonce for the encrypted payload (base64url) |
-| `encryptedPayload` | Yes | The encrypted request payload (base64url) |
+| `requestEncAlg` | Yes | Must be `xwing+a256gcm` |
+| `kemCiphertext` | Yes | X-Wing ciphertext encapsulated to the user's request public key: 1120 bytes (base64url) |
+| `encryptedPayloadNonce` | Yes | AES-GCM nonce for the encrypted payload: 12 bytes (base64url) |
+| `encryptedPayload` | Yes | The encrypted request payload, followed by the 16-byte AES-GCM tag (base64url) |
+
+The AES-256-GCM key is HKDF-SHA256 of the X-Wing shared secret, with an empty salt and `info` set to `revaulter/v2/request-enc`. Servers before v3 used other fields and `ecdh-p256+mlkem768+a256gcm`, which are rejected with `unsupported requestEncAlg`.
 
 **Response:** `202 Accepted`
 
@@ -129,7 +124,7 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
 
 ### Inner payload
 
-The `encryptedPayload` field carries a JSON object encrypted end-to-end to the user's public keys, so the server can't read it. The browser decrypts it when it shows the request, and validates it after the user approves.
+The `encryptedPayload` field carries a JSON object encrypted end-to-end to the user's public key, so the server can't read it. The browser decrypts it when it shows the request, and validates it after the user approves.
 
 The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` fields are base64url-encoded.
 
@@ -139,26 +134,25 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
   "nonce": "<base64url>",
   "tag": "<base64url>",
   "additionalData": "<base64url>",
-  "clientTransportEcdhKey": { "kty": "EC", "crv": "P-256", "x": "<base64url>", "y": "<base64url>" },
-  "clientTransportMlkemKey": "<base64url>",
+  "clientTransportKey": "<base64url>",
   "verificationCode": "K7F3QX"
 }
 ```
 
-`clientTransportEcdhKey` and `clientTransportMlkemKey` are required on every operation: they are the per-request ephemeral public keys the browser uses to encrypt the response back to the caller.
+`clientTransportKey` is required on every operation: it's an X-Wing public key (1216 bytes) that the caller generates for every request, and that the browser encrypts the response to.
 
 `verificationCode` is a random code of 6 characters from `0-9` and `A-Z`, generated for every request. Codes are case-insensitive and the number zero and letter O are considered equivalent). The web UI shows it on the request, as 3 emojis or as text, and clients should show it to the user too, so they can check that the request they approve is theirs. Requests without it can still be approved, but the web UI warns about them. Requests with an invalid code can't be approved.
 
 **Encrypt-specific behavior:**
 
-- `algorithm` must be one of the AEAD primitives accepted by the server: `A256GCM` or `C20P` (or an alias)
+- `algorithm` must be one of the AEAD primitives accepted by the server: `XC20P`, `A256GCM`, or `C20P` (or an alias)
 - `value` carries the plaintext bytes to encrypt (base64url); `additionalData` is optional
 - `nonce` and `tag` must be empty
 - The approved response envelope carries the ciphertext, nonce, and tag. See `GET /v2/request/result/:state` below
 
 **Decrypt-specific behavior:**
 
-- `algorithm` must be one of the AEAD primitives accepted by the server: `A256GCM` or `C20P` (or an alias). It must match what was used at encryption time
+- `algorithm` must be one of the AEAD primitives accepted by the server: `XC20P`, `A256GCM`, or `C20P` (or an alias). It must match what was used at encryption time
 - `value`, `nonce`, and `tag` carry the ciphertext, nonce, and authentication tag respectively (base64url); `additionalData` must match what was used at encryption time
 - The approved response envelope carries the recovered plaintext
 
@@ -177,34 +171,25 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
 
 ### `GET /v2/request/pubkey`
 
-Get the user's public encryption keys, along with the hybrid anchor public keys and the signatures over them. The CLI uses the encryption keys to encrypt request payloads end-to-end, pins the anchor keys (TOFU), and verifies both signatures, to detect a server that substitutes its own keys.
+Get the user's public encryption key, along with the hybrid anchor public keys and the signatures over them. The CLI uses the encryption key to encrypt request payloads end-to-end, pins the anchor keys (TOFU), and verifies both signatures, to detect a server that substitutes its own key.
 
 **Response:** `200 OK`
 
 ```json
 {
   "userId": "<uuid>",
-  "ecdhP256": {
-    "kty": "EC",
-    "crv": "P-256",
-    "x": "<base64url>",
-    "y": "<base64url>"
-  },
-  "mlkem768": "<base64url>",
+  "requestEncXwingPubkey": "<base64url>",
   "anchorEs384PublicKey": "<canonical JWK body>",
   "anchorMldsa87PublicKey": "<base64url>",
-  "wrappedKeyEpoch": 1,
-  "pubkeyBundleVersion": 2,
+  "pubkeyBundleVersion": 3,
   "pubkeyBundleSignatureEs384": "<base64url>",
   "pubkeyBundleSignatureMldsa87": "<base64url>"
 }
 ```
 
-`pubkeyBundleVersion` tells the verifier which canonical payload the signatures cover: `1` (legacy, the payload includes `wrappedKeyEpoch`) or `2` (the payload includes an explicit `v` line instead). The bundle is signed once at signup and never signed again.
+`requestEncXwingPubkey` is the user's X-Wing (ML-KEM-768 + X25519) public key, 1216 bytes. The signatures cover the payload of version `3`, the only version clients accept. Servers before v3 returned version `1` or `2`, with P-256 and ML-KEM-768 keys.
 
-`wrappedKeyEpoch` is kept for older CLIs that verify version-1 bundles: it's the epoch included in version-1 signatures, which is always `1`. It doesn't track the user's current wrapped key epoch, which increases on password changes.
-
-Returns `409 Conflict` if the user has not completed signup (no encryption keys configured).
+Returns `409 Conflict` if the user doesn't have a request encryption key: either the signup isn't complete, or the account was created before v3 and the user hasn't signed in to the web UI since the upgrade.
 
 ---
 
@@ -263,20 +248,16 @@ This endpoint accepts the `resultToken` returned when the request was created, i
   "state": "<uuid>",
   "done": true,
   "responseEnvelope": {
-    "transportAlg": "ecdh-p256+mlkem768+a256gcm",
-    "browserEphemeralPublicKey": {
-      "kty": "EC",
-      "crv": "P-256",
-      "x": "<base64url>",
-      "y": "<base64url>"
-    },
-    "mlkemCiphertext": "<base64url>",
+    "transportAlg": "xwing+a256gcm",
+    "kemCiphertext": "<base64url>",
     "nonce": "<base64url>",
     "ciphertext": "<base64url>",
     "resultType": "bytes"
   }
 }
 ```
+
+`kemCiphertext` is encapsulated to the `clientTransportKey` of the request (1120 bytes), `nonce` is 12 bytes, and `ciphertext` ends with the 16-byte tag. The AES-256-GCM key is HKDF-SHA256 of the X-Wing shared secret, with an empty salt and `info` set to `revaulter/v2/transport/<state>`.
 
 After AES-GCM decryption of the envelope, the plaintext JSON for a `sign` operation has the following shape:
 
@@ -361,8 +342,7 @@ Get full details of a specific request, including the encrypted request envelope
   "expiry": 1713200300,
   "note": "boot unlock",
   "encryptedRequest": {
-    "cliEphemeralPublicKey": { "kty": "EC", "crv": "P-256", "x": "...", "y": "..." },
-    "mlkemCiphertext": "<base64url>",
+    "kemCiphertext": "<base64url>",
     "nonce": "<base64url>",
     "ciphertext": "<base64url>"
   }
@@ -384,20 +364,16 @@ Approve or cancel a pending request.
   "state": "<uuid>",
   "confirm": true,
   "responseEnvelope": {
-    "transportAlg": "ecdh-p256+mlkem768+a256gcm",
-    "browserEphemeralPublicKey": {
-      "kty": "EC",
-      "crv": "P-256",
-      "x": "<base64url>",
-      "y": "<base64url>"
-    },
-    "mlkemCiphertext": "<base64url>",
+    "transportAlg": "xwing+a256gcm",
+    "kemCiphertext": "<base64url>",
     "nonce": "<base64url>",
     "ciphertext": "<base64url>",
     "resultType": "bytes"
   }
 }
 ```
+
+The server rejects a response envelope whose `kemCiphertext` isn't 1120 bytes, whose `nonce` isn't 12 bytes, or whose `ciphertext` is shorter than the 16-byte tag.
 
 **Approve response:** `200 OK`
 
@@ -488,7 +464,9 @@ Complete account registration with the WebAuthn credential response.
     "requestKeyEnabled": true,
     "requestOidcEnabled": false,
     "requestOidcIssuers": [],
-    "wrappedKeyEpoch": 0,
+    "wrappedKeyEpoch": 1,
+    "credentialWrappedKeyEpoch": 1,
+    "pubkeyBundleVersion": 3,
     "allowedIps": [],
     "ttl": 300
   }
@@ -543,6 +521,8 @@ Complete login with the WebAuthn assertion response.
     "requestOidcIssuers": [],
     "anchorFingerprint": "<fingerprint>",
     "wrappedKeyEpoch": 1,
+    "credentialWrappedKeyEpoch": 1,
+    "pubkeyBundleVersion": 3,
     "allowedIps": [],
     "ttl": 300
   },
@@ -583,10 +563,16 @@ Get the current session information. Requires an authenticated session.
   ],
   "anchorFingerprint": "<fingerprint>",
   "wrappedKeyEpoch": 1,
+  "credentialWrappedKeyEpoch": 1,
+  "pubkeyBundleVersion": 3,
   "allowedIps": [],
   "ttl": 280
 }
 ```
+
+`wrappedKeyEpoch` advances on every password change. `credentialWrappedKeyEpoch` is the epoch of the passkey the session signed in with, which is older if that passkey missed the last password change. Passkeys added in the session must be signed with it: see [`POST /v2/auth/credentials/add/finish`](#post-v2authcredentialsaddfinish).
+
+`pubkeyBundleVersion` is `0` when the account was created before v3 and doesn't have an X-Wing request key yet. The web UI then publishes it with [`POST /v2/auth/pubkey-bundle`](#post-v2authpubkey-bundle).
 
 `anchorFingerprint` is computed by the server from the anchor public keys it stores. Clients shouldn't show it to users as the fingerprint to compare: the web UI computes its own from the anchor it unwraps with the passkey.
 
@@ -597,6 +583,35 @@ Get the public key bundle that [`GET /v2/request/pubkey`](#get-v2requestpubkey) 
 The web UI calls it after every unlock to check that the keys the server stores match the keys derived from the passkey.
 
 **Response:** `200 OK`, with the same body as `GET /v2/request/pubkey`.
+
+#### `POST /v2/auth/pubkey-bundle`
+
+Store the X-Wing request public key and the pubkey bundle of an account created before v3. The web UI calls it the first time the user signs in after the upgrade, when the session's `pubkeyBundleVersion` is `0`. Requires an authenticated session.
+
+The server verifies both signatures with the anchor public keys stored at signup, and stores the key once only, so it can't replace a key that's already set.
+
+**Request body:**
+
+```json
+{
+  "requestEncXwingPubkey": "<base64url>",
+  "pubkeyBundleSignatureEs384": "<base64url>",
+  "pubkeyBundleSignatureMldsa87": "<base64url>",
+  "pubkeyBundleVersion": 3
+}
+```
+
+`requestEncXwingPubkey` must be base64url without padding, since the signatures cover the exact string.
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true
+}
+```
+
+Sending the key that's already stored succeeds again. A different key gets `409 Conflict`, and a bundle that doesn't verify gets `400 Bad Request`.
 
 #### `POST /v2/auth/logout`
 
@@ -672,25 +687,19 @@ For `update-wrapped-key`, they only allow the passkey you signed in with.
 
 #### `POST /v2/auth/finalize-signup`
 
-Upload the user's wrapped keys, public encryption keys, and anchor public keys after registration. The browser calls this after creating the keys and wrapping them with the WebAuthn PRF output.
+Upload the user's wrapped keys, public encryption key, and anchor public keys after registration. The browser calls this after creating the keys and wrapping them with the WebAuthn PRF output.
 
 **Request body:**
 
 ```json
 {
-  "requestEncEcdhPubkey": {
-    "kty": "EC",
-    "crv": "P-256",
-    "x": "<base64url>",
-    "y": "<base64url>"
-  },
-  "requestEncMlkemPubkey": "<base64url>",
+  "requestEncXwingPubkey": "<base64url>",
   "wrappedPrimaryKey": "<base64url>",
   "anchorEs384PublicKey": "<canonical JWK body>",
   "anchorMldsa87PublicKey": "<base64url>",
   "pubkeyBundleSignatureEs384": "<base64url>",
   "pubkeyBundleSignatureMldsa87": "<base64url>",
-  "pubkeyBundleVersion": 2,
+  "pubkeyBundleVersion": 3,
   "wrappedAnchorKey": "<base64url>",
   "attestationPayload": "<canonical body>",
   "attestationSignatureEs384": "<base64url>",
@@ -698,7 +707,7 @@ Upload the user's wrapped keys, public encryption keys, and anchor public keys a
 }
 ```
 
-`pubkeyBundleVersion` selects the canonical payload the signatures cover: `1` (legacy, includes `wrappedKeyEpoch`, which is always `1` at signup) or `2` (includes an explicit `v` line instead). Current clients always sign version `2`. When omitted, `1` is assumed for compatibility with older clients.
+`requestEncXwingPubkey` is the X-Wing public key derived from the primary key, encoded as base64url without padding. `pubkeyBundleVersion` must be `3`: web clients before v3 signed bundles that covered other keys, which the server rejects.
 
 **Response:** `200 OK`
 
@@ -712,7 +721,7 @@ Upload the user's wrapped keys, public encryption keys, and anchor public keys a
 
 #### `POST /v2/auth/allowed-ips`
 
-Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses. Requires a [passkey confirmation](#passkey-confirmation).
+Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses. The list can have at most 32 entries, after removing duplicates; a longer one gets `400 Bad Request`. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
@@ -973,6 +982,8 @@ Complete adding a new credential.
 ```
 
 The attestation, signed by the user's anchor key, proves that the user approved the new passkey.
+
+The new passkey's keys are wrapped with the password of the passkey the session signed in with, so the attestation's `wrappedKeyEpoch` must be that passkey's epoch, the `credentialWrappedKeyEpoch` of the session. The new passkey is stored with it, so a passkey added from one that missed a password change is reported as stale too. Sessions that don't record which passkey they signed in with get `403 Forbidden`, and must sign in again.
 
 **Response:** `200 OK`
 

@@ -44,8 +44,7 @@ type User struct {
 	Status                       string
 	WebAuthnUserID               string
 	RequestKey                   string
-	RequestEncEcdhPubkey         string
-	RequestEncMlkemPubkey        string
+	RequestEncXwingPubkey        string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -110,8 +109,7 @@ type FinalizeSignupInput struct {
 	UserID                       string
 	WrappedPrimaryKey            string
 	WrappedAnchorKey             string
-	RequestEncEcdhPubkey         string
-	RequestEncMlkemPubkey        string
+	RequestEncXwingPubkey        string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -120,6 +118,15 @@ type FinalizeSignupInput struct {
 	AttestationPayload           string
 	AttestationSignatureEs384    string
 	AttestationSignatureMldsa87  string
+}
+
+// SetPubkeyBundleInput is the input for SetPubkeyBundle
+type SetPubkeyBundleInput struct {
+	UserID                       string
+	RequestEncXwingPubkey        string
+	PubkeyBundleSignatureEs384   string
+	PubkeyBundleSignatureMldsa87 string
+	PubkeyBundleVersion          int64
 }
 
 // MaxDisplayNameLength is the maximum length of a user's or passkey's display name, in bytes
@@ -139,6 +146,7 @@ var (
 	ErrWrappedKeyEpochChanged = errors.New("wrapped key epoch changed")
 	ErrWrappedKeyTooLarge     = errors.New("wrapped key is too large")
 	ErrWrappedKeyEmpty        = errors.New("wrapped key is empty")
+	ErrPubkeyBundleAlreadySet = errors.New("pubkey bundle is already set")
 )
 
 func NewAuthStore(db adapter.Querier, kind BackendKind) (*AuthStore, error) {
@@ -223,15 +231,15 @@ func (s *AuthStore) getUser(ctx context.Context, column string, value string) (*
 // Keep the two lists and userColumnCount in sync with each other and with scanUser
 const (
 	// userColumns is for queries on v2_users alone
-	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_ecdh_pubkey, request_enc_mlkem_pubkey, ` +
+	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_xwing_pubkey, ` +
 		`anchor_es384_public_key, anchor_mldsa87_public_key, pubkey_bundle_signature_es384, pubkey_bundle_signature_mldsa87, ` +
 		`pubkey_bundle_version, wrapped_key_epoch, allowed_ips, ready, request_key_enabled, request_oidc_enabled, request_oidc`
 	// userColumnsAliasU is for queries that join v2_users with the alias "u"
-	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_ecdh_pubkey, u.request_enc_mlkem_pubkey, ` +
+	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_xwing_pubkey, ` +
 		`u.anchor_es384_public_key, u.anchor_mldsa87_public_key, u.pubkey_bundle_signature_es384, u.pubkey_bundle_signature_mldsa87, ` +
 		`u.pubkey_bundle_version, u.wrapped_key_epoch, u.allowed_ips, u.ready, u.request_key_enabled, u.request_oidc_enabled, u.request_oidc`
 	// userColumnCount is the number of columns in the lists above
-	userColumnCount = 18
+	userColumnCount = 17
 )
 
 // scanUser reads a row whose first columns are userColumns into a User
@@ -245,7 +253,7 @@ func scanUser(scanner interface{ Scan(dest ...any) error }, extra ...any) (*User
 	)
 	dest := make([]any, 0, userColumnCount+len(extra))
 	dest = append(dest,
-		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncEcdhPubkey, &user.RequestEncMlkemPubkey,
+		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncXwingPubkey,
 		&user.AnchorEs384PublicKey, &user.AnchorMldsa87PublicKey, &user.PubkeyBundleSignatureEs384, &user.PubkeyBundleSignatureMldsa87,
 		&user.PubkeyBundleVersion, &user.WrappedKeyEpoch, &allowedIPsCSV, &user.Ready, &user.RequestAuthMethods.RequestKey, &user.RequestAuthMethods.OIDC, &requestOIDC,
 	)
@@ -430,18 +438,17 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	updatedUser, err := scanUser(s.db.
 		QueryRow(ctx,
 			`UPDATE v2_users
-			SET request_enc_ecdh_pubkey = $1,
-				request_enc_mlkem_pubkey = $2,
-				anchor_es384_public_key = $3,
-				anchor_mldsa87_public_key = $4,
-				pubkey_bundle_signature_es384 = $5,
-				pubkey_bundle_signature_mldsa87 = $6,
-				pubkey_bundle_version = $7,
+			SET request_enc_xwing_pubkey = $1,
+				anchor_es384_public_key = $2,
+				anchor_mldsa87_public_key = $3,
+				pubkey_bundle_signature_es384 = $4,
+				pubkey_bundle_signature_mldsa87 = $5,
+				pubkey_bundle_version = $6,
 				ready = true,
-				updated_at = $8
-			WHERE id = $9 AND ready = false
+				updated_at = $7
+			WHERE id = $8 AND ready = false
 			RETURNING `+userColumns,
-			in.RequestEncEcdhPubkey, in.RequestEncMlkemPubkey,
+			in.RequestEncXwingPubkey,
 			in.AnchorEs384PublicKey, in.AnchorMldsa87PublicKey,
 			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
 			in.PubkeyBundleVersion, now, in.UserID,
@@ -476,6 +483,44 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 		in.UserID,
 	)
 	if err != nil {
+		return nil, err
+	}
+
+	return updatedUser, nil
+}
+
+// SetPubkeyBundle stores the request-encryption key and the pubkey bundle signatures of a ready user that has no request-encryption key yet
+// It's used for accounts created before the v3 protocol, whose browser publishes the new key the first time the user signs in after upgrading
+// The key is set once only: if the user has one already, it returns ErrPubkeyBundleAlreadySet
+func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput) (*User, error) {
+	now := time.Now().Unix()
+	updatedUser, err := scanUser(s.db.
+		QueryRow(ctx,
+			`UPDATE v2_users
+			SET request_enc_xwing_pubkey = $1,
+				pubkey_bundle_signature_es384 = $2,
+				pubkey_bundle_signature_mldsa87 = $3,
+				pubkey_bundle_version = $4,
+				updated_at = $5
+			WHERE id = $6 AND ready = true AND request_enc_xwing_pubkey = ''
+			RETURNING `+userColumns,
+			in.RequestEncXwingPubkey,
+			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
+			in.PubkeyBundleVersion, now, in.UserID,
+		),
+	)
+
+	if s.db.IsNoRowsError(err) {
+		var exists bool
+		err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND ready = true)`, in.UserID).Scan(&exists)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrUserNotFound
+		}
+		return nil, ErrPubkeyBundleAlreadySet
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -633,8 +678,9 @@ func (s *AuthStore) GetCredentialByCredentialID(ctx context.Context, credentialI
 	return &rec, nil
 }
 
-// AddCredential adds a credential to an active user, if the user's wrapped key epoch is still in.WrappedKeyEpoch
-// It returns ErrUserNotFound if the user doesn't exist or isn't active, and ErrWrappedKeyEpochChanged if the epoch is different
+// AddCredential adds a credential to an active user
+// in.WrappedKeyEpoch is the epoch of the password the credential's keys are wrapped with, which is older than the user's when the credential was added from a passkey that missed a password change
+// It returns ErrUserNotFound if the user doesn't exist or isn't active, and ErrWrappedKeyEpochChanged if in.WrappedKeyEpoch is newer than the user's epoch
 func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) error {
 	if len(in.WrappedPrimaryKey) > 512 {
 		return errors.New("wrappedPrimaryKey is too large")
@@ -645,9 +691,12 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 	if len(in.AttestationPayload) > 4<<10 {
 		return errors.New("attestationPayload is too large")
 	}
+	if in.WrappedKeyEpoch < 1 {
+		return errors.New("wrappedKeyEpoch must be positive")
+	}
 
-	// Insert only if the user is active and still at the epoch the credential was created for
-	// The credential stores that epoch, so key material wrapped with an older password is never marked as current
+	// Insert only if the user is active and the credential's epoch isn't newer than the user's
+	// The credential stores that epoch, so key material wrapped with an older password shows as not updated by the last password change
 	now := time.Now().Unix()
 	affected, err := s.db.Exec(ctx,
 		`INSERT INTO v2_user_credentials (
@@ -656,7 +705,7 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 				attestation_payload, attestation_signature_es384, attestation_signature_mldsa87,
 				wrapped_key_epoch, created_at, last_used_at
 			) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13
-			WHERE EXISTS (SELECT 1 FROM v2_users WHERE id = $2 AND status = 'active' AND wrapped_key_epoch = $12)`,
+			WHERE EXISTS (SELECT 1 FROM v2_users WHERE id = $2 AND status = 'active' AND wrapped_key_epoch >= $12)`,
 		uuid.NewV4().String(), in.UserID, in.CredentialID, in.DisplayName, in.PublicKey, in.SignCount,
 		in.WrappedPrimaryKey, in.WrappedAnchorKey,
 		in.AttestationPayload, in.AttestationSignatureEs384, in.AttestationSignatureMldsa87,
@@ -670,7 +719,7 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 		return nil
 	}
 
-	// Nothing was inserted, so find out whether the user is gone or the epoch changed
+	// Nothing was inserted, so find out whether the user is gone or the epoch is newer than the user's
 	var exists bool
 	err = s.db.
 		QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND status = 'active')`, in.UserID).
@@ -820,9 +869,17 @@ FROM v2_user_credentials WHERE user_id = $2
 	return ErrLastCredential
 }
 
+// MaxAllowedIPs is the maximum number of IP addresses and ranges a user can allow
+// Every request authenticated with a request key or OIDC token checks the client's address against all of them, so the list is capped
+const MaxAllowedIPs = 32
+
+// ErrTooManyAllowedIPs is returned when a list of allowed IPs has more than MaxAllowedIPs distinct entries
+var ErrTooManyAllowedIPs = fmt.Errorf("at most %d allowed IP addresses or ranges can be set", MaxAllowedIPs)
+
+// NormalizeAllowedIPs validates a list of IP addresses and CIDR ranges, and returns their canonical forms without duplicates or empty entries
 func NormalizeAllowedIPs(allowedIPs []string) ([]string, error) {
-	seen := make(map[string]struct{}, len(allowedIPs))
-	normalized := make([]string, 0, len(allowedIPs))
+	seen := make(map[string]struct{}, min(len(allowedIPs), MaxAllowedIPs))
+	normalized := make([]string, 0, min(len(allowedIPs), MaxAllowedIPs))
 
 	for _, entry := range allowedIPs {
 		entry = strings.TrimSpace(entry)
@@ -848,6 +905,9 @@ func NormalizeAllowedIPs(allowedIPs []string) ([]string, error) {
 		_, ok := seen[canonical]
 		if ok {
 			continue
+		}
+		if len(normalized) == MaxAllowedIPs {
+			return nil, ErrTooManyAllowedIPs
 		}
 		seen[canonical] = struct{}{}
 		normalized = append(normalized, canonical)

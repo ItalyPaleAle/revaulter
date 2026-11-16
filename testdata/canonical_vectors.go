@@ -36,11 +36,11 @@ type AttestationVector struct {
 	Message       string                        `json:"message"`
 }
 
-type PubkeyBundleV2Vector struct {
-	Name          string                           `json:"name"`
-	Payload       protocolv2.PubkeyBundlePayloadV2 `json:"payload"`
-	CanonicalBody string                           `json:"canonicalBody"`
-	Message       string                           `json:"message"`
+type PubkeyBundleVector struct {
+	Name          string                         `json:"name"`
+	Payload       protocolv2.PubkeyBundlePayload `json:"payload"`
+	CanonicalBody string                         `json:"canonicalBody"`
+	Message       string                         `json:"message"`
 }
 
 type SigningKeyPublicationVector struct {
@@ -90,6 +90,41 @@ type RequestEncAadVector struct {
 	Aad       string `json:"aad"`
 }
 
+// RequestEncKeyVector is a primary key and the X-Wing request key derived from it
+// Binary values are base64url-encoded
+type RequestEncKeyVector struct {
+	Name       string `json:"name"`
+	UserID     string `json:"userId"`
+	PrimaryKey string `json:"primaryKey"`
+	Seed       string `json:"seed"`
+	PublicKey  string `json:"publicKey"`
+}
+
+// RequestEnvelopeVector is a request envelope encrypted to the request key derived from PrimaryKey, and the JSON payload it contains
+type RequestEnvelopeVector struct {
+	Name          string `json:"name"`
+	UserID        string `json:"userId"`
+	PrimaryKey    string `json:"primaryKey"`
+	Algorithm     string `json:"algorithm"`
+	KeyLabel      string `json:"keyLabel"`
+	Operation     string `json:"operation"`
+	KemCiphertext string `json:"kemCiphertext"`
+	Nonce         string `json:"nonce"`
+	Ciphertext    string `json:"ciphertext"`
+	Plaintext     string `json:"plaintext"`
+}
+
+// ResponseEnvelopeVector is a response envelope encrypted to the transport key with the given X-Wing seed, and the payload it contains
+type ResponseEnvelopeVector struct {
+	Name          string                      `json:"name"`
+	TransportSeed string                      `json:"transportSeed"`
+	State         string                      `json:"state"`
+	Algorithm     string                      `json:"algorithm"`
+	Operation     string                      `json:"operation"`
+	Envelope      protocolv2.ResponseEnvelope `json:"envelope"`
+	Plaintext     string                      `json:"plaintext"`
+}
+
 type JwkThumbprintVector struct {
 	Name         string     `json:"name"`
 	JWK          SigningJwk `json:"jwk"`
@@ -119,12 +154,15 @@ type VerificationCodeVector struct {
 type CanonicalVectors struct {
 	ES384JwkCanonicalBody []ES384JwkVector              `json:"es384JwkCanonicalBody"`
 	Attestation           []AttestationVector           `json:"attestation"`
-	PubkeyBundleV2        []PubkeyBundleV2Vector        `json:"pubkeyBundleV2"`
+	PubkeyBundle          []PubkeyBundleVector          `json:"pubkeyBundle"`
 	SigningKeyPublication []SigningKeyPublicationVector `json:"signingKeyPublication"`
 	SigningKeyPossession  []SigningKeyPossessionVector  `json:"signingKeyPossession"`
 	WrappedKeyUpdate      []WrappedKeyUpdateVector      `json:"wrappedKeyUpdate"`
 	TransportAad          []TransportAadVector          `json:"transportAad"`
 	RequestEncAad         []RequestEncAadVector         `json:"requestEncAad"`
+	RequestEncKey         []RequestEncKeyVector         `json:"requestEncKey"`
+	RequestEnvelope       []RequestEnvelopeVector       `json:"requestEnvelope"`
+	ResponseEnvelope      []ResponseEnvelopeVector      `json:"responseEnvelope"`
 	JwkThumbprint         []JwkThumbprintVector         `json:"jwkThumbprint"`
 	KeyLabel              []KeyLabelVector              `json:"keyLabel"`
 	VerificationCode      []VerificationCodeVector      `json:"verificationCode"`

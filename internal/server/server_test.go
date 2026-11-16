@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -40,6 +39,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils/bufconn"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const (
@@ -149,14 +149,8 @@ func TestServerV2RequestLifecycle(t *testing.T) {
 
 	sessionCookie, aliceUser := seedV2SessionCookie(t, srv, "user-alice", "Alice")
 
-	// Build JWK for client transport key
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	// Create request
-	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM", clientJWK))
+	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, res.StatusCode)
 	state, _ := createResp["state"].(string)
 	require.NotEmpty(t, state)
@@ -191,17 +185,13 @@ func TestServerV2RequestLifecycle(t *testing.T) {
 	require.Equal(t, db.RequestorAuthRequestKey, detail["requestorAuth"])
 	reqObj, ok := detail["encryptedRequest"].(map[string]any)
 	require.True(t, ok)
-	require.NotNil(t, reqObj["cliEphemeralPublicKey"])
+	require.NotEmpty(t, reqObj["kemCiphertext"])
 
 	// Confirm with a valid-looking encrypted response envelope
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	res, confirmResp := doPostJSON(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 	}, sessionCookie)
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Equal(t, true, confirmResp["confirmed"])
@@ -303,17 +293,12 @@ func TestServerV2APIListScopesToSignedInUser(t *testing.T) {
 	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-alice-list", "Alice")
 	bobCookie, bobUser := seedV2SessionCookie(t, srv, "user-bob-list", "Bob")
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	// Create a pending request on the given user's request-key endpoint and return the state
 	// The handler is API-to-server, so no session cookie is required
 	createRequest := func(t *testing.T, user *db.User, label string) string {
 		t.Helper()
 		//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
-		res, out := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", user.RequestKey, newV2CreateRequestBody(label, "A256GCM", clientJWK))
+		res, out := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", user.RequestKey, newV2CreateRequestBody(label, "A256GCM"))
 		require.Equal(t, http.StatusAccepted, res.StatusCode)
 		state, _ := out["state"].(string)
 		require.NotEmpty(t, state)
@@ -599,16 +584,11 @@ func TestServerV2FinalizeSignupRefreshesSessionForReadyAPI(t *testing.T) {
 
 	sessionCookie, user := seedV2SessionCookie(t, srv, "user-finalize-refresh", "Refresh User")
 
-	requestEncPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	requestEncJWK, err := protocolv2.ECP256PublicJWKFromECDH(requestEncPriv.PublicKey())
-	require.NoError(t, err)
-	requestEncJWKJSON, err := json.Marshal(requestEncJWK)
+	requestEncPriv, err := xwing.GenerateKey()
 	require.NoError(t, err)
 
 	body, err := json.Marshal(map[string]any{
-		"requestEncEcdhPubkey":         json.RawMessage(requestEncJWKJSON),
-		"requestEncMlkemPubkey":        base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-pubkey-refresh")),
+		"requestEncXwingPubkey":        base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
 		"anchorEs384PublicKey":         map[string]any{},
 		"anchorMldsa87PublicKey":       "test-anchor-ml-dsa",
 		"pubkeyBundleSignatureEs384":   "sig-es384",
@@ -718,28 +698,35 @@ func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
 	}
 	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-alice", "Alice")
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
-	// Reject malformed client transport JWK (private material present).
-	invalidCreateBody := newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
-	invalidCreateBody["cliEphemeralPublicKey"] = map[string]any{
-		"kty": "EC", "crv": "P-256",
-		"x": clientJWK.X, "y": clientJWK.Y,
-		"d": "forbidden",
+	// Reject malformed request envelopes
+	for name, modify := range map[string]func(body map[string]any){
+		"request algorithm of an earlier release": func(body map[string]any) { body["requestEncAlg"] = "ecdh-p256+mlkem768+a256gcm" },
+		"missing KEM ciphertext":                  func(body map[string]any) { delete(body, "kemCiphertext") },
+		"ML-KEM ciphertext only": func(body map[string]any) {
+			body["kemCiphertext"] = base64.RawURLEncoding.EncodeToString(make([]byte, 1088))
+		},
+		"short nonce": func(body map[string]any) {
+			body["encryptedPayloadNonce"] = base64.RawURLEncoding.EncodeToString(make([]byte, 8))
+		},
+		"ciphertext shorter than the tag": func(body map[string]any) {
+			body["encryptedPayload"] = base64.RawURLEncoding.EncodeToString(make([]byte, 15))
+		},
+	} {
+		invalidCreateBody := newV2CreateRequestBody("disk-key", "A256GCM")
+		modify(invalidCreateBody)
+		// doRequestKeyJSON closes the body
+		//nolint:bodyclose
+		res, _ := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, invalidCreateBody)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, name)
 	}
-	res, _ := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, invalidCreateBody)
-	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 
-	invalidNoteBody := newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
+	invalidNoteBody := newV2CreateRequestBody("disk-key", "A256GCM")
 	invalidNoteBody["note"] = "boot unlock!"
-	res, _ = doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, invalidNoteBody)
+	res, _ := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, invalidNoteBody)
 	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 
 	// Create a valid request targeted to alice.
-	res, create := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM", clientJWK))
+	res, create := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, res.StatusCode)
 	state, _ := create["state"].(string)
 	require.NotEmpty(t, state)
@@ -760,26 +747,27 @@ func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Equal(t, state, list[0]["state"])
 
-	// Reject malformed response envelope from Alice.
-	invalidEnvelope := newV2ResponseEnvelope(clientJWK)
-	invalidEnvelope["browserEphemeralPublicKey"] = map[string]any{
-		"kty": "EC", "crv": "P-256",
-		"x": clientJWK.X, "y": clientJWK.Y,
-		"d": "forbidden",
+	// Reject response envelopes from Alice with fields of the wrong sizes
+	for name, modify := range map[string]func(env map[string]any){
+		"transport algorithm of an earlier release": func(env map[string]any) { env["transportAlg"] = "ecdh-p256+mlkem768+a256gcm" },
+		"ML-KEM ciphertext only": func(env map[string]any) {
+			env["kemCiphertext"] = base64.RawURLEncoding.EncodeToString(make([]byte, 1088))
+		},
+		"nonce for XChaCha20":             func(env map[string]any) { env["nonce"] = base64.RawURLEncoding.EncodeToString(make([]byte, 24)) },
+		"ciphertext shorter than the tag": func(env map[string]any) { env["ciphertext"] = base64.RawURLEncoding.EncodeToString(make([]byte, 15)) },
+	} {
+		invalidEnvelope := newV2ResponseEnvelope()
+		modify(invalidEnvelope)
+		res, _ = doPostJSON(t, "/v2/api/confirm", map[string]any{
+			"state":            state,
+			"confirm":          true,
+			"responseEnvelope": invalidEnvelope,
+		}, aliceCookie)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, name)
 	}
-	res, _ = doPostJSON(t, "/v2/api/confirm", map[string]any{
-		"state":            state,
-		"confirm":          true,
-		"responseEnvelope": invalidEnvelope,
-	}, aliceCookie)
-	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 
 	// Reject response envelope with malformed transport fields.
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
-	invalidNonceEnvelope := newV2ResponseEnvelope(browserJWK)
+	invalidNonceEnvelope := newV2ResponseEnvelope()
 	invalidNonceEnvelope["nonce"] = "!!!!"
 	res, _ = doPostJSON(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
@@ -789,7 +777,7 @@ func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 
 	// Expiry path: short timeout should transition to failed/expired on result polling.
-	expiringCreateBody := newV2CreateRequestBody("expiring-key", "A256GCM", clientJWK)
+	expiringCreateBody := newV2CreateRequestBody("expiring-key", "A256GCM")
 	expiringCreateBody["timeout"] = "1s"
 	res, create = doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, expiringCreateBody)
 	require.Equal(t, http.StatusAccepted, res.StatusCode)
@@ -814,14 +802,9 @@ func TestServerV2CreateRequestSendsWebhook(t *testing.T) {
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	_, aliceUser := seedV2SessionCookie(t, srv, "user-alice", "Alice")
 
-	createBody := newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
+	createBody := newV2CreateRequestBody("disk-key", "A256GCM")
 	createBody["note"] = "boot unlock"
 	body, err := json.Marshal(createBody)
 	require.NoError(t, err)
@@ -862,14 +845,9 @@ func TestServerV2CreateRequestSkipsWebhookWhenDisabled(t *testing.T) {
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	_, aliceUser := seedV2SessionCookie(t, srv, "user-alice-disabled-webhook", "Alice")
 
-	createBody := newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
+	createBody := newV2CreateRequestBody("disk-key", "A256GCM")
 	body, err := json.Marshal(createBody)
 	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/request/encrypt", testServerPort), bytes.NewReader(body))
@@ -1077,11 +1055,7 @@ func seedV2User(t *testing.T, srv *Server, userID string, displayName string, cr
 		})
 		require.NoError(t, err)
 
-		requestEncPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-		require.NoError(t, err)
-		requestEncJWK, err := protocolv2.ECP256PublicJWKFromECDH(requestEncPriv.PublicKey())
-		require.NoError(t, err)
-		requestEncJWKJSON, err := json.Marshal(requestEncJWK)
+		requestEncPriv, err := xwing.GenerateKey()
 		require.NoError(t, err)
 		_, err = as.FinalizeSignup(
 			ctx,
@@ -1089,10 +1063,8 @@ func seedV2User(t *testing.T, srv *Server, userID string, displayName string, cr
 				UserID:                userID,
 				WrappedPrimaryKey:     testValidWrappedPrimaryKeyEnvelope(t),
 				WrappedAnchorKey:      testValidWrappedAnchorEnvelope(t),
-				RequestEncEcdhPubkey:  string(requestEncJWKJSON),
-				RequestEncMlkemPubkey: base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-pubkey")),
-				// Use legacy version
-				PubkeyBundleVersion: 1,
+				RequestEncXwingPubkey: base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
+				PubkeyBundleVersion:   protocolv2.PubkeyBundleVersion,
 			},
 		)
 		require.NoError(t, err)
@@ -1140,7 +1112,7 @@ func seedTestRequest(t *testing.T, srv *Server, userID string, state string, exp
 			CreatedAt:   time.Now(),
 			ExpiresAt:   expiresAt,
 		},
-		EncryptedRequest: `{"cliEphemeralPublicKey":{"kty":"EC","crv":"P-256","x":"test","y":"test"},"nonce":"bm9uY2U","ciphertext":"Y3Q"}`,
+		EncryptedRequest: `{"kemCiphertext":"a2Vt","nonce":"bm9uY2U","ciphertext":"Y3Q"}`,
 	})
 	require.NoError(t, err)
 }
@@ -1241,18 +1213,11 @@ func signSigningKeyPublication(t *testing.T, anchor *testAnchorKeyPair, payload 
 	return canonicalBody, sigEsB64, sigMlB64
 }
 
-// signPubkeyBundle signs a legacy (v1) pubkey-bundle payload under the supplied anchor and returns base64url ES384 + ML-DSA-87 signatures, mirroring what the browser produces at signup
+// signPubkeyBundle signs a pubkey-bundle payload under the supplied anchor and returns base64url ES384 + ML-DSA-87 signatures, mirroring what the browser produces
 func signPubkeyBundle(t *testing.T, anchor *testAnchorKeyPair, payload *protocolv2.PubkeyBundlePayload) (sigEsB64, sigMlB64 string) {
 	t.Helper()
 
 	return signHybridMessage(t, anchor, protocolv2.CanonicalPubkeyBundleMessage(payload))
-}
-
-// signPubkeyBundleV2 signs a v2 pubkey-bundle payload under the supplied anchor and returns base64url ES384 + ML-DSA-87 signatures, mirroring what the browser produces at signup
-func signPubkeyBundleV2(t *testing.T, anchor *testAnchorKeyPair, payload *protocolv2.PubkeyBundlePayloadV2) (sigEsB64, sigMlB64 string) {
-	t.Helper()
-
-	return signHybridMessage(t, anchor, protocolv2.CanonicalPubkeyBundleMessageV2(payload))
 }
 
 // signHybridMessage signs a canonical (already domain-separated) message with both anchor legs and returns base64url-encoded signatures
@@ -1339,36 +1304,27 @@ func clientForListener(ln net.Listener) *http.Client {
 	}
 }
 
-func newV2CreateRequestBody(keyLabel string, algorithm string, cliJWK protocolv2.ECP256PublicJWK) map[string]any {
+// newV2CreateRequestBody returns the body of a request to create an operation, with envelope fields of the right sizes
+// The server can't decrypt the envelope, so its contents don't matter
+func newV2CreateRequestBody(keyLabel string, algorithm string) map[string]any {
 	return map[string]any{
-		"keyLabel":      keyLabel,
-		"algorithm":     algorithm,
-		"requestEncAlg": protocolv2.TransportAlg,
-		"cliEphemeralPublicKey": map[string]any{
-			"kty": cliJWK.Kty,
-			"crv": cliJWK.Crv,
-			"x":   cliJWK.X,
-			"y":   cliJWK.Y,
-		},
-		"mlkemCiphertext":       base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-ciphertext")),
+		"keyLabel":              keyLabel,
+		"algorithm":             algorithm,
+		"requestEncAlg":         protocolv2.TransportAlg,
+		"kemCiphertext":         base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize)),
 		"encryptedPayloadNonce": base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
 		"encryptedPayload":      base64.RawURLEncoding.EncodeToString([]byte("test-request-ciphertext")),
 	}
 }
 
-func newV2ResponseEnvelope(browserJWK protocolv2.ECP256PublicJWK) map[string]any {
+// newV2ResponseEnvelope returns a response envelope with fields of the right sizes
+func newV2ResponseEnvelope() map[string]any {
 	return map[string]any{
-		"transportAlg": protocolv2.TransportAlg,
-		"browserEphemeralPublicKey": map[string]any{
-			"kty": browserJWK.Kty,
-			"crv": browserJWK.Crv,
-			"x":   browserJWK.X,
-			"y":   browserJWK.Y,
-		},
-		"mlkemCiphertext": base64.RawURLEncoding.EncodeToString([]byte("test-response-mlkem-ciphertext")),
-		"nonce":           base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
-		"ciphertext":      base64.RawURLEncoding.EncodeToString([]byte("test-response-ciphertext")),
-		"resultType":      "bytes",
+		"transportAlg":  protocolv2.TransportAlg,
+		"kemCiphertext": base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize)),
+		"nonce":         base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
+		"ciphertext":    base64.RawURLEncoding.EncodeToString([]byte("test-response-ciphertext")),
+		"resultType":    "bytes",
 	}
 }
 
@@ -1671,8 +1627,49 @@ func TestServerV2CredentialLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, res2.StatusCode)
 }
 
-// Regression test for https://github.com/ItalyPaleAle/revaulter/issues/23
-// The pubkey bundle is signed once at signup with wrappedKeyEpoch=1 and never re-signed, so after the user's live epoch advances (e.g. a password change rotated the wrapped keys) the /v2/request/pubkey response must still advertise the epoch the signature was created over, or the CLI's verification of the otherwise-valid bundle fails
+// signStoredPubkeyBundle signs the pubkey bundle of the user's stored request key with the anchor, and stores the signatures like finalize-signup does
+func signStoredPubkeyBundle(t *testing.T, srv *Server, user *db.User, anchor *testAnchorKeyPair) {
+	t.Helper()
+
+	sigEsB64, sigMlB64 := signPubkeyBundle(t, anchor, testPubkeyBundlePayload(t, user.ID, user.RequestEncXwingPubkey, anchor))
+	_, err := srv.db.Exec(t.Context(),
+		`UPDATE v2_users SET pubkey_bundle_signature_es384 = $1, pubkey_bundle_signature_mldsa87 = $2 WHERE id = $3`,
+		sigEsB64, sigMlB64, user.ID,
+	)
+	require.NoError(t, err)
+}
+
+// testPubkeyBundlePayload returns the pubkey bundle payload for the request key and the anchor
+func testPubkeyBundlePayload(t *testing.T, userID string, requestEncXwingPubkey string, anchor *testAnchorKeyPair) *protocolv2.PubkeyBundlePayload {
+	t.Helper()
+
+	es384JWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(anchor.Es384JWKBody)
+	require.NoError(t, err)
+
+	return &protocolv2.PubkeyBundlePayload{
+		UserID:                 userID,
+		RequestEncXwingPubkey:  requestEncXwingPubkey,
+		AnchorEs384Crv:         es384JWK.Crv,
+		AnchorEs384Kty:         es384JWK.Kty,
+		AnchorEs384X:           es384JWK.X,
+		AnchorEs384Y:           es384JWK.Y,
+		AnchorMldsa87PublicKey: anchor.Mldsa87PubBase64,
+		V:                      protocolv2.PubkeyBundleVersion,
+	}
+}
+
+// clearRequestEncKey removes the user's request key and bundle like the migration to v3 does, so the user looks like one created by an earlier release
+func clearRequestEncKey(t *testing.T, srv *Server, userID string) {
+	t.Helper()
+
+	_, err := srv.db.Exec(t.Context(),
+		`UPDATE v2_users SET request_enc_xwing_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 0 WHERE id = $1`,
+		userID,
+	)
+	require.NoError(t, err)
+}
+
+// The pubkey bundle doesn't bind the wrapped-key epoch, so it keeps verifying after the user's epoch advances
 func TestServerV2RequestPubkeyBundleVerifiesAfterEpochAdvance(t *testing.T) {
 	setTestConfig(t, "v2-pubkey-epoch.db")
 
@@ -1684,32 +1681,12 @@ func TestServerV2RequestPubkeyBundleVerifiesAfterEpochAdvance(t *testing.T) {
 
 	_, user := seedV2SessionCookie(t, srv, "user-pubkey-epoch", "Pubkey Epoch")
 	anchor := seedV2AnchorForUser(t, srv, user.ID)
-
-	// Sign the bundle over the stored request-enc pubkeys at the bundle epoch, as the browser does at signup, and store the signatures like finalize-signup would
-	es384JWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(anchor.Es384JWKBody)
-	require.NoError(t, err)
-	signedPayload := &protocolv2.PubkeyBundlePayload{
-		UserID:                 user.ID,
-		RequestEncEcdhPubkey:   user.RequestEncEcdhPubkey,
-		RequestEncMlkemPubkey:  user.RequestEncMlkemPubkey,
-		AnchorEs384Crv:         es384JWK.Crv,
-		AnchorEs384Kty:         es384JWK.Kty,
-		AnchorEs384X:           es384JWK.X,
-		AnchorEs384Y:           es384JWK.Y,
-		AnchorMldsa87PublicKey: anchor.Mldsa87PubBase64,
-		WrappedKeyEpoch:        protocolv2.PubkeyBundleWrappedKeyEpoch,
-	}
-	sigEsB64, sigMlB64 := signPubkeyBundle(t, anchor, signedPayload)
-	_, err = srv.db.Exec(t.Context(),
-		`UPDATE v2_users SET pubkey_bundle_signature_es384 = $1, pubkey_bundle_signature_mldsa87 = $2 WHERE id = $3`,
-		sigEsB64, sigMlB64, user.ID,
-	)
-	require.NoError(t, err)
+	signStoredPubkeyBundle(t, srv, user, anchor)
 
 	// Advance the user's wrapped-key epoch, like a password change with advanceEpoch does
 	newEpoch, err := srv.db.AuthStore().AdvanceWrappedKeyEpoch(t.Context(), user.ID)
 	require.NoError(t, err)
-	require.Greater(t, newEpoch, protocolv2.PubkeyBundleWrappedKeyEpoch)
+	require.Greater(t, newEpoch, int64(1))
 
 	// Fetch the pubkey bundle like the CLI does
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/request/pubkey", testServerPort), nil)
@@ -1726,92 +1703,15 @@ func TestServerV2RequestPubkeyBundleVerifiesAfterEpochAdvance(t *testing.T) {
 	var resp v2RequestPubkeyResponse
 	err = json.NewDecoder(res.Body).Decode(&resp)
 	require.NoError(t, err)
+	require.Equal(t, protocolv2.PubkeyBundleVersion, resp.PubkeyBundleVersion)
+	require.Equal(t, user.RequestEncXwingPubkey, resp.RequestEncXwingPubkey)
 
-	// The advertised epoch must be the one bound into the signature, not the advanced live epoch, and the row seeded without an explicit version must advertise the legacy v1 format
-	require.Equal(t, protocolv2.PubkeyBundleWrappedKeyEpoch, resp.WrappedKeyEpoch)
-	require.Equal(t, protocolv2.PubkeyBundleVersion1, resp.PubkeyBundleVersion)
-
-	// Reconstruct the payload from the response exactly like a CLI that trusts the advertised epoch, and verify both signature legs
+	// Reconstruct the payload from the response like the CLI does, and verify both signature legs
 	respJWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(resp.AnchorEs384PublicKey)
 	require.NoError(t, err)
 	verifyPayload := &protocolv2.PubkeyBundlePayload{
 		UserID:                 resp.UserID,
-		RequestEncEcdhPubkey:   string(resp.EcdhP256),
-		RequestEncMlkemPubkey:  resp.Mlkem768,
-		AnchorEs384Crv:         respJWK.Crv,
-		AnchorEs384Kty:         respJWK.Kty,
-		AnchorEs384X:           respJWK.X,
-		AnchorEs384Y:           respJWK.Y,
-		AnchorMldsa87PublicKey: resp.AnchorMldsa87PublicKey,
-		WrappedKeyEpoch:        resp.WrappedKeyEpoch,
-	}
-	es384Pub, mldsa87PubBytes, err := parseAnchorPubkeys(resp.AnchorEs384PublicKey, resp.AnchorMldsa87PublicKey)
-	require.NoError(t, err)
-	sigEs, sigMl, err := parseHybridSignatures(resp.PubkeyBundleSignatureEs384, resp.PubkeyBundleSignatureMldsa87)
-	require.NoError(t, err)
-	require.NoError(t, protocolv2.VerifyHybridBundle(es384Pub, mldsa87PubBytes, verifyPayload, sigEs, sigMl))
-}
-
-// Same regression scenario as above, but for a user whose bundle was signed with the v2 payload (explicit v line, no epoch): the response must advertise version 2 and the reconstructed v2 payload must verify regardless of the user's live epoch
-func TestServerV2RequestPubkeyBundleV2VerifiesAfterEpochAdvance(t *testing.T) {
-	setTestConfig(t, "v2-pubkey-epoch-v2.db")
-
-	srv := newTestServer(t, nil, nil, nil)
-	require.NotNil(t, srv)
-
-	startTestServer(t, srv)
-	client := clientForListener(srv.appListener)
-
-	_, user := seedV2SessionCookie(t, srv, "user-pubkey-epoch-v2", "Pubkey Epoch V2")
-	anchor := seedV2AnchorForUser(t, srv, user.ID)
-
-	es384JWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(anchor.Es384JWKBody)
-	require.NoError(t, err)
-	signedPayload := &protocolv2.PubkeyBundlePayloadV2{
-		UserID:                 user.ID,
-		RequestEncEcdhPubkey:   user.RequestEncEcdhPubkey,
-		RequestEncMlkemPubkey:  user.RequestEncMlkemPubkey,
-		AnchorEs384Crv:         es384JWK.Crv,
-		AnchorEs384Kty:         es384JWK.Kty,
-		AnchorEs384X:           es384JWK.X,
-		AnchorEs384Y:           es384JWK.Y,
-		AnchorMldsa87PublicKey: anchor.Mldsa87PubBase64,
-		V:                      protocolv2.PubkeyBundleVersion2,
-	}
-	sigEsB64, sigMlB64 := signPubkeyBundleV2(t, anchor, signedPayload)
-	_, err = srv.db.Exec(t.Context(),
-		`UPDATE v2_users SET pubkey_bundle_signature_es384 = $1, pubkey_bundle_signature_mldsa87 = $2, pubkey_bundle_version = $3 WHERE id = $4`,
-		sigEsB64, sigMlB64, protocolv2.PubkeyBundleVersion2, user.ID,
-	)
-	require.NoError(t, err)
-
-	// Advance the user's wrapped-key epoch, like a password change with advanceEpoch does
-	_, err = srv.db.AuthStore().AdvanceWrappedKeyEpoch(t.Context(), user.ID)
-	require.NoError(t, err)
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/request/pubkey", testServerPort), nil)
-	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+user.RequestKey)
-	res, err := client.Do(req)
-	require.NoError(t, err)
-	defer func() {
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-	}()
-	require.Equal(t, http.StatusOK, res.StatusCode)
-
-	var resp v2RequestPubkeyResponse
-	err = json.NewDecoder(res.Body).Decode(&resp)
-	require.NoError(t, err)
-	require.Equal(t, protocolv2.PubkeyBundleVersion2, resp.PubkeyBundleVersion)
-
-	// Reconstruct the v2 payload from the response exactly like the CLI does and verify both signature legs
-	respJWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(resp.AnchorEs384PublicKey)
-	require.NoError(t, err)
-	verifyPayload := &protocolv2.PubkeyBundlePayloadV2{
-		UserID:                 resp.UserID,
-		RequestEncEcdhPubkey:   string(resp.EcdhP256),
-		RequestEncMlkemPubkey:  resp.Mlkem768,
+		RequestEncXwingPubkey:  resp.RequestEncXwingPubkey,
 		AnchorEs384Crv:         respJWK.Crv,
 		AnchorEs384Kty:         respJWK.Kty,
 		AnchorEs384X:           respJWK.X,
@@ -1823,106 +1723,63 @@ func TestServerV2RequestPubkeyBundleV2VerifiesAfterEpochAdvance(t *testing.T) {
 	require.NoError(t, err)
 	sigEs, sigMl, err := parseHybridSignatures(resp.PubkeyBundleSignatureEs384, resp.PubkeyBundleSignatureMldsa87)
 	require.NoError(t, err)
-	require.NoError(t, protocolv2.VerifyHybridBundleV2(es384Pub, mldsa87PubBytes, verifyPayload, sigEs, sigMl))
+	err = protocolv2.VerifyHybridBundle(es384Pub, mldsa87PubBytes, verifyPayload, sigEs, sigMl)
+	require.NoError(t, err)
 }
 
-// TestVerifySignupPubkeyBundle exercises the version dispatch used by /v2/auth/finalize-signup: an omitted version means the legacy v1 payload, version 2 selects the v-line payload, anything else is rejected, and signatures over the wrong payload version fail
+// TestVerifySignupPubkeyBundle exercises the bundle check used by /v2/auth/finalize-signup: only v3 bundles are accepted, and only with signatures over the submitted keys
 func TestVerifySignupPubkeyBundle(t *testing.T) {
-	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	require.NoError(t, err)
-	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
-	require.NoError(t, err)
-	mlPubBytes := mlPriv.PublicKey().Bytes()
-	anchor := &testAnchorKeyPair{Es384Priv: esPriv, Mldsa87Priv: mlPriv}
+	setTestConfig(t, "v2-verify-signup-bundle.db")
 
-	es384JWK, err := protocolv2.ECP384PublicJWKFromECDSA(&esPriv.PublicKey)
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	_, user := seedV2SessionCookie(t, srv, "user-verify-signup-bundle", "Verify Bundle")
+	anchor := seedV2AnchorForUser(t, srv, user.ID)
+	es384Pub, mldsa87PubBytes, err := parseAnchorPubkeys(anchor.Es384JWKBody, anchor.Mldsa87PubBase64)
 	require.NoError(t, err)
-	es384Body := es384JWK.CanonicalBody()
-	mlPubB64 := base64.RawURLEncoding.EncodeToString(mlPubBytes)
 
-	const userID = "user-bundle-versions"
-	ecdhJSON := `{"kty":"EC","crv":"P-256","x":"xxx","y":"yyy"}`
-	mlkemB64 := base64.RawURLEncoding.EncodeToString([]byte("mlkem-pub-bytes"))
+	sigEsB64, sigMlB64 := signPubkeyBundle(t, anchor, testPubkeyBundlePayload(t, user.ID, user.RequestEncXwingPubkey, anchor))
+	sigEs, sigMl, err := parseHybridSignatures(sigEsB64, sigMlB64)
+	require.NoError(t, err)
 
-	newVals := func(version int64, sigEsB64, sigMlB64 string) finalizeSetupVals {
-		sigEs, sigErr := base64.RawURLEncoding.DecodeString(sigEsB64)
-		require.NoError(t, sigErr)
-		sigMl, sigErr := base64.RawURLEncoding.DecodeString(sigMlB64)
-		require.NoError(t, sigErr)
+	newVals := func(version int64, requestEncXwingPubkey string) finalizeSetupVals {
 		return finalizeSetupVals{
-			userID: userID,
+			userID: user.ID,
 			req: &v2AuthFinalizeSignupRequest{
-				RequestEncEcdhPubkey:   json.RawMessage(ecdhJSON),
-				RequestEncMlkemPubkey:  mlkemB64,
-				AnchorEs384PublicKey:   es384Body,
-				AnchorMldsa87PublicKey: mlPubB64,
+				RequestEncXwingPubkey:  requestEncXwingPubkey,
+				AnchorEs384PublicKey:   anchor.Es384JWKBody,
+				AnchorMldsa87PublicKey: anchor.Mldsa87PubBase64,
 				PubkeyBundleVersion:    version,
 			},
-			anchorEs384Pub:  &esPriv.PublicKey,
-			mldsa87PubBytes: mlPubBytes,
+			anchorEs384Pub:  es384Pub,
+			mldsa87PubBytes: mldsa87PubBytes,
 			bundleSigEs:     sigEs,
 			bundleSigMl:     sigMl,
 		}
 	}
 
-	sigV1Es, sigV1Ml := signPubkeyBundle(t, anchor, &protocolv2.PubkeyBundlePayload{
-		UserID:                 userID,
-		RequestEncEcdhPubkey:   ecdhJSON,
-		RequestEncMlkemPubkey:  mlkemB64,
-		AnchorEs384Crv:         es384JWK.Crv,
-		AnchorEs384Kty:         es384JWK.Kty,
-		AnchorEs384X:           es384JWK.X,
-		AnchorEs384Y:           es384JWK.Y,
-		AnchorMldsa87PublicKey: mlPubB64,
-		WrappedKeyEpoch:        protocolv2.PubkeyBundleWrappedKeyEpoch,
-	})
-	sigV2Es, sigV2Ml := signPubkeyBundleV2(t, anchor, &protocolv2.PubkeyBundlePayloadV2{
-		UserID:                 userID,
-		RequestEncEcdhPubkey:   ecdhJSON,
-		RequestEncMlkemPubkey:  mlkemB64,
-		AnchorEs384Crv:         es384JWK.Crv,
-		AnchorEs384Kty:         es384JWK.Kty,
-		AnchorEs384X:           es384JWK.X,
-		AnchorEs384Y:           es384JWK.Y,
-		AnchorMldsa87PublicKey: mlPubB64,
-		V:                      protocolv2.PubkeyBundleVersion2,
-	})
-
-	t.Run("v1 signature with omitted version", func(t *testing.T) {
-		version, vErr := verifySignupPubkeyBundle(newVals(0, sigV1Es, sigV1Ml))
+	t.Run("v3 bundle", func(t *testing.T) {
+		version, vErr := verifySignupPubkeyBundle(newVals(protocolv2.PubkeyBundleVersion, user.RequestEncXwingPubkey))
 		require.NoError(t, vErr)
-		require.Equal(t, protocolv2.PubkeyBundleVersion1, version)
+		require.Equal(t, protocolv2.PubkeyBundleVersion, version)
 	})
 
-	t.Run("v1 signature with explicit version", func(t *testing.T) {
-		version, vErr := verifySignupPubkeyBundle(newVals(1, sigV1Es, sigV1Ml))
-		require.NoError(t, vErr)
-		require.Equal(t, protocolv2.PubkeyBundleVersion1, version)
+	t.Run("versions of earlier releases are rejected", func(t *testing.T) {
+		for _, version := range []int64{0, 1, 2} {
+			_, vErr := verifySignupPubkeyBundle(newVals(version, user.RequestEncXwingPubkey))
+			require.ErrorContains(t, vErr, "unsupported pubkeyBundleVersion")
+		}
 	})
 
-	t.Run("v2 signature with version 2", func(t *testing.T) {
-		version, vErr := verifySignupPubkeyBundle(newVals(2, sigV2Es, sigV2Ml))
-		require.NoError(t, vErr)
-		require.Equal(t, protocolv2.PubkeyBundleVersion2, version)
-	})
-
-	t.Run("v1 signature claimed as version 2 fails", func(t *testing.T) {
-		_, vErr := verifySignupPubkeyBundle(newVals(2, sigV1Es, sigV1Ml))
+	t.Run("signature over another key fails", func(t *testing.T) {
+		other, kErr := xwing.GenerateKey()
+		require.NoError(t, kErr)
+		_, vErr := verifySignupPubkeyBundle(newVals(protocolv2.PubkeyBundleVersion, base64.RawURLEncoding.EncodeToString(other.PublicKey().Bytes())))
 		require.ErrorContains(t, vErr, "signature verification failed")
-	})
-
-	t.Run("v2 signature claimed as version 1 fails", func(t *testing.T) {
-		_, vErr := verifySignupPubkeyBundle(newVals(1, sigV2Es, sigV2Ml))
-		require.ErrorContains(t, vErr, "signature verification failed")
-	})
-
-	t.Run("unsupported version rejected", func(t *testing.T) {
-		_, vErr := verifySignupPubkeyBundle(newVals(3, sigV2Es, sigV2Ml))
-		require.ErrorContains(t, vErr, "unsupported pubkeyBundleVersion")
 	})
 }
 
-// The web client checks the bundle the CLI receives against the keys it derives from the passkey, so /v2/auth/pubkey-bundle must return exactly what /v2/request/pubkey returns
 func TestServerV2AuthPubkeyBundle(t *testing.T) {
 	setTestConfig(t, "v2-auth-pubkey-bundle.db")
 
@@ -1934,6 +1791,7 @@ func TestServerV2AuthPubkeyBundle(t *testing.T) {
 
 	sessionCookie, user := seedV2SessionCookie(t, srv, "user-pubkey-bundle", "Pubkey Bundle")
 	anchor := seedV2AnchorForUser(t, srv, user.ID)
+	signStoredPubkeyBundle(t, srv, user, anchor)
 
 	doGet := func(t *testing.T, path string, prepare func(req *http.Request)) (int, []byte) {
 		t.Helper()
@@ -1959,10 +1817,10 @@ func TestServerV2AuthPubkeyBundle(t *testing.T) {
 	err := json.Unmarshal(sessionBody, &resp)
 	require.NoError(t, err)
 	require.Equal(t, user.ID, resp.UserID)
-	require.JSONEq(t, user.RequestEncEcdhPubkey, string(resp.EcdhP256))
-	require.Equal(t, user.RequestEncMlkemPubkey, resp.Mlkem768)
+	require.Equal(t, user.RequestEncXwingPubkey, resp.RequestEncXwingPubkey)
 	require.Equal(t, anchor.Es384JWKBody, resp.AnchorEs384PublicKey)
 	require.Equal(t, anchor.Mldsa87PubBase64, resp.AnchorMldsa87PublicKey)
+	require.Equal(t, protocolv2.PubkeyBundleVersion, resp.PubkeyBundleVersion)
 
 	// The response must match what the CLI receives
 	status, requestBody := doGet(t, "/v2/request/pubkey", func(req *http.Request) {
@@ -1974,4 +1832,158 @@ func TestServerV2AuthPubkeyBundle(t *testing.T) {
 	// A session is required
 	status, _ = doGet(t, "/v2/auth/pubkey-bundle", func(_ *http.Request) {})
 	require.Equal(t, http.StatusUnauthorized, status)
+}
+
+// Accounts created before v3 have no X-Wing request key until the browser publishes one, the first time the user signs in after upgrading
+func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
+	setTestConfig(t, "v2-auth-set-pubkey-bundle.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	sessionCookie, user := seedV2SessionCookie(t, srv, "user-set-pubkey-bundle", "Set Pubkey Bundle")
+	anchor := seedV2AnchorForUser(t, srv, user.ID)
+	clearRequestEncKey(t, srv, user.ID)
+
+	do := func(t *testing.T, method string, path string, body any, prepare func(req *http.Request)) (int, map[string]any) {
+		t.Helper()
+
+		var reqBody io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reqBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reqBody)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		prepare(req)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
+	}
+	withSession := func(req *http.Request) {
+		req.AddCookie(sessionCookie)
+	}
+	withRequestKey := func(req *http.Request) {
+		req.Header.Set("Authorization", "Bearer "+user.RequestKey)
+	}
+
+	// Until the key is published, clients can't get it, and the session says the bundle is missing
+	status, out := do(t, http.MethodGet, "/v2/request/pubkey", nil, withRequestKey)
+	require.Equal(t, http.StatusConflict, status)
+	require.Contains(t, out["error"], "must sign in to Revaulter once")
+	status, out = do(t, http.MethodGet, "/v2/auth/session", nil, withSession)
+	require.Equal(t, http.StatusOK, status)
+	require.EqualValues(t, 0, out["pubkeyBundleVersion"])
+
+	requestEncPriv, err := xwing.GenerateKey()
+	require.NoError(t, err)
+	requestEncPub := base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes())
+	sigEs, sigMl := signPubkeyBundle(t, anchor, testPubkeyBundlePayload(t, user.ID, requestEncPub, anchor))
+	newBody := func() map[string]any {
+		return map[string]any{
+			"requestEncXwingPubkey":        requestEncPub,
+			"pubkeyBundleSignatureEs384":   sigEs,
+			"pubkeyBundleSignatureMldsa87": sigMl,
+			"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion,
+		}
+	}
+
+	t.Run("invalid bundles are rejected", func(t *testing.T) {
+		otherAnchor := &testAnchorKeyPair{}
+		*otherAnchor = *anchor
+		otherAnchor.Es384Priv, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		require.NoError(t, err)
+		otherSigEs, _ := signPubkeyBundle(t, otherAnchor, testPubkeyBundlePayload(t, user.ID, requestEncPub, anchor))
+
+		tests := map[string]func(body map[string]any){
+			"signed by another anchor": func(body map[string]any) { body["pubkeyBundleSignatureEs384"] = otherSigEs },
+			"version of an earlier release": func(body map[string]any) {
+				body["pubkeyBundleVersion"] = 2
+			},
+			"missing key": func(body map[string]any) { delete(body, "requestEncXwingPubkey") },
+			"invalid key": func(body map[string]any) {
+				body["requestEncXwingPubkey"] = base64.RawURLEncoding.EncodeToString(make([]byte, 100))
+			},
+			"padded encoding": func(body map[string]any) {
+				body["requestEncXwingPubkey"] = base64.URLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes())
+			},
+			"standard base64": func(body map[string]any) {
+				body["requestEncXwingPubkey"] = base64.RawStdEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()) + "+/"
+			},
+			"missing signature": func(body map[string]any) { delete(body, "pubkeyBundleSignatureMldsa87") },
+			"low-order X25519 point": func(body map[string]any) {
+				b := requestEncPriv.PublicKey().Bytes()
+				clear(b[xwing.PublicKeySize-32:])
+				body["requestEncXwingPubkey"] = base64.RawURLEncoding.EncodeToString(b)
+			},
+		}
+		for name, modify := range tests {
+			body := newBody()
+			modify(body)
+			status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", body, withSession)
+			require.Equal(t, http.StatusBadRequest, status, name)
+		}
+
+		// Nothing was stored
+		stored, err := srv.db.AuthStore().GetUserByID(t.Context(), user.ID)
+		require.NoError(t, err)
+		require.Empty(t, stored.RequestEncXwingPubkey)
+	})
+
+	t.Run("a session is required", func(t *testing.T) {
+		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", newBody(), func(_ *http.Request) {})
+		require.Equal(t, http.StatusUnauthorized, status)
+	})
+
+	t.Run("stores the bundle", func(t *testing.T) {
+		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", newBody(), withSession)
+		require.Equal(t, http.StatusOK, status)
+
+		status, out := do(t, http.MethodGet, "/v2/request/pubkey", nil, withRequestKey)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, requestEncPub, out["requestEncXwingPubkey"])
+		require.Equal(t, sigEs, out["pubkeyBundleSignatureEs384"])
+		require.EqualValues(t, protocolv2.PubkeyBundleVersion, out["pubkeyBundleVersion"])
+
+		status, out = do(t, http.MethodGet, "/v2/auth/session", nil, withSession)
+		require.Equal(t, http.StatusOK, status)
+		require.EqualValues(t, protocolv2.PubkeyBundleVersion, out["pubkeyBundleVersion"])
+
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: user.ID, EventType: db.AuditAuthPubkeyBundleSet}, 10, "")
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+	})
+
+	t.Run("repeating the request succeeds", func(t *testing.T) {
+		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", newBody(), withSession)
+		require.Equal(t, http.StatusOK, status)
+	})
+
+	t.Run("the key can't be replaced", func(t *testing.T) {
+		other, err := xwing.GenerateKey()
+		require.NoError(t, err)
+		otherPub := base64.RawURLEncoding.EncodeToString(other.PublicKey().Bytes())
+		otherSigEs, otherSigMl := signPubkeyBundle(t, anchor, testPubkeyBundlePayload(t, user.ID, otherPub, anchor))
+
+		status, _ := do(t, http.MethodPost, "/v2/auth/pubkey-bundle", map[string]any{
+			"requestEncXwingPubkey":        otherPub,
+			"pubkeyBundleSignatureEs384":   otherSigEs,
+			"pubkeyBundleSignatureMldsa87": otherSigMl,
+			"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion,
+		}, withSession)
+		require.Equal(t, http.StatusConflict, status)
+
+		stored, err := srv.db.AuthStore().GetUserByID(t.Context(), user.ID)
+		require.NoError(t, err)
+		require.Equal(t, requestEncPub, stored.RequestEncXwingPubkey)
+	})
 }

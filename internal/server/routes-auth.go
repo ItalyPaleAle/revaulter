@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -28,8 +27,8 @@ import (
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 type v2AuthRegisterBeginRequest struct {
@@ -61,16 +60,18 @@ type v2AuthRegisterBeginResponse struct {
 }
 
 type v2AuthSessionInfo struct {
-	UserID             string                 `json:"userId"`
-	DisplayName        string                 `json:"displayName"`
-	RequestKey         string                 `json:"requestKey"`
-	RequestKeyEnabled  bool                   `json:"requestKeyEnabled"`
-	RequestOIDCEnabled bool                   `json:"requestOidcEnabled"`
-	RequestOIDCIssuers []db.RequestOIDCIssuer `json:"requestOidcIssuers"`
-	AnchorFingerprint  string                 `json:"anchorFingerprint"`
-	WrappedKeyEpoch    int64                  `json:"wrappedKeyEpoch"`
-	AllowedIPs         []string               `json:"allowedIps"`
-	TTL                int                    `json:"ttl"`
+	UserID                    string                 `json:"userId"`
+	DisplayName               string                 `json:"displayName"`
+	RequestKey                string                 `json:"requestKey"`
+	RequestKeyEnabled         bool                   `json:"requestKeyEnabled"`
+	RequestOIDCEnabled        bool                   `json:"requestOidcEnabled"`
+	RequestOIDCIssuers        []db.RequestOIDCIssuer `json:"requestOidcIssuers"`
+	AnchorFingerprint         string                 `json:"anchorFingerprint"`
+	WrappedKeyEpoch           int64                  `json:"wrappedKeyEpoch"`
+	CredentialWrappedKeyEpoch int64                  `json:"credentialWrappedKeyEpoch"`
+	PubkeyBundleVersion       int64                  `json:"pubkeyBundleVersion"`
+	AllowedIPs                []string               `json:"allowedIps"`
+	TTL                       int                    `json:"ttl"`
 }
 
 type v2AuthRegisterFinishResponse struct {
@@ -97,9 +98,9 @@ type v2AuthLoginFinishResponse struct {
 }
 
 type v2AuthFinalizeSignupRequest struct {
-	RequestEncEcdhPubkey  json.RawMessage `json:"requestEncEcdhPubkey"`
-	RequestEncMlkemPubkey string          `json:"requestEncMlkemPubkey"`
-	WrappedPrimaryKey     string          `json:"wrappedPrimaryKey,omitempty"`
+	// Base64url-encoded X-Wing public key that clients encrypt requests to
+	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
+	WrappedPrimaryKey     string `json:"wrappedPrimaryKey,omitempty"`
 
 	// Hybrid anchor (long-lived identity root)
 	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey"`
@@ -115,6 +116,14 @@ type v2AuthFinalizeSignupRequest struct {
 	AttestationPayload          string `json:"attestationPayload"`
 	AttestationSignatureEs384   string `json:"attestationSignatureEs384"`
 	AttestationSignatureMldsa87 string `json:"attestationSignatureMldsa87"`
+}
+
+// v2AuthSetPubkeyBundleRequest is the body of POST /v2/auth/pubkey-bundle
+type v2AuthSetPubkeyBundleRequest struct {
+	RequestEncXwingPubkey        string `json:"requestEncXwingPubkey"`
+	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
+	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
+	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
 }
 
 type v2AuthFinalizeSignupResponse struct {
@@ -538,6 +547,9 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 	}
 	if res.user != nil {
 		resp.Session = sessionInfoFromUser(res.user, ttl)
+		if res.cred != nil {
+			resp.Session.CredentialWrappedKeyEpoch = res.cred.WrappedKeyEpoch
+		}
 	} else {
 		resp.Session = sessionInfoFromSignup(res.signup, ttl)
 	}
@@ -560,7 +572,7 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 			)
 
 			setRetryAfter(c, retryAfter)
-			AbortWithErrorJSON(c, NewResponseError(http.StatusTooManyRequests, "Too many login attempts; please retry later"))
+			AbortWithErrorJSON(c, NewResponseError(http.StatusTooManyRequests, "Too many login attempts - please retry later"))
 			return
 		}
 
@@ -694,28 +706,9 @@ func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
 }
 
 func validateV2AuthFinalizeSignupRequest(req *v2AuthFinalizeSignupRequest) error {
-	if len(req.RequestEncEcdhPubkey) == 0 {
-		return NewResponseError(http.StatusBadRequest, "requestEncEcdhPubkey is required")
-	}
-	if req.RequestEncMlkemPubkey == "" {
-		return NewResponseError(http.StatusBadRequest, "requestEncMlkemPubkey is required")
-	}
-
-	// Validate the ECDH public key is a valid P-256 JWK
-	var ecdhPubkey protocolv2.ECP256PublicJWK
-	err := json.Unmarshal(req.RequestEncEcdhPubkey, &ecdhPubkey)
+	err := validateRequestEncXwingPubkey(req.RequestEncXwingPubkey)
 	if err != nil {
-		return NewResponseError(http.StatusBadRequest, "invalid requestEncEcdhPubkey")
-	}
-	err = ecdhPubkey.ValidatePublic()
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncEcdhPubkey: %v", err)
-	}
-
-	// Validate the ML-KEM public key is valid base64
-	mlkemKey, err := utils.DecodeBase64String(req.RequestEncMlkemPubkey)
-	if err != nil || len(mlkemKey) != mlkem.EncapsulationKeySize768 {
-		return NewResponseError(http.StatusBadRequest, "invalid requestEncMlkemPubkey")
+		return err
 	}
 
 	err = validateWrappedPrimaryKeyEnvelope(req.WrappedPrimaryKey)
@@ -784,7 +777,7 @@ func (s *Server) RouteV2AuthAllowedIPs(c *gin.Context) {
 
 		return ips, nil
 	})
-	if errors.Is(err, db.ErrInvalidIP) || errors.Is(err, db.ErrInvalidCIDR) {
+	if errors.Is(err, db.ErrInvalidIP) || errors.Is(err, db.ErrInvalidCIDR) || errors.Is(err, db.ErrTooManyAllowedIPs) {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, err.Error()))
 		return
 	} else if err != nil {
@@ -890,8 +883,24 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 		}
 	}
 
-	// Send response
 	info := sessionInfoFromUser(user, ttl)
+
+	// Report the epoch of the passkey the session signed in with, which changes when that passkey's password does
+	sessionCredentialID := c.GetString(contextKeyCredentialID)
+	if sessionCredentialID != "" {
+		var cred *db.AuthCredentialRecord
+		cred, err = s.db.AuthStore().GetCredentialByCredentialID(c.Request.Context(), sessionCredentialID, userID)
+		if err != nil {
+			AbortWithErrorJSON(c, err)
+			return
+		}
+
+		if cred != nil {
+			info.CredentialWrappedKeyEpoch = cred.WrappedKeyEpoch
+		}
+	}
+
+	// Send response
 	c.JSON(http.StatusOK, v2AuthSessionResponse{
 		Authenticated:     true,
 		v2AuthSessionInfo: *info,
@@ -919,6 +928,148 @@ func (s *Server) RouteV2AuthPubkeyBundle(c *gin.Context) {
 	}
 
 	sendPubkeyBundle(c, user)
+}
+
+// RouteV2AuthSetPubkeyBundle is the handler for POST /v2/auth/pubkey-bundle
+// Accounts created before the v3 protocol don't have an X-Wing request key: the web client derives it from the primary key the first time the user signs in after upgrading, signs the pubkey bundle with the anchor, and stores it with this route
+// The bundle is verified with the anchor public keys stored at signup, and it can be set once only, so a session alone can't replace the keys clients encrypt requests to
+func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
+	userID := c.GetString(contextKeyUserID)
+	if userID == "" {
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
+	}
+
+	// Parse and validate the request body
+	var req v2AuthSetPubkeyBundleRequest
+	err := c.ShouldBindJSON(&req)
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "Invalid request body"))
+		return
+	}
+
+	err = validateRequestEncXwingPubkey(req.RequestEncXwingPubkey)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	if req.PubkeyBundleVersion != protocolv2.PubkeyBundleVersion {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "unsupported pubkeyBundleVersion %d", req.PubkeyBundleVersion))
+		return
+	}
+
+	sigEs, sigMl, err := parseHybridSignatures(req.PubkeyBundleSignatureEs384, req.PubkeyBundleSignatureMldsa87)
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid pubkeyBundleSignature: %v", err))
+		return
+	}
+
+	_, err = db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
+		user, rErr := tx.AuthStore().GetUserByIDForUpdate(ctx, userID)
+		if rErr != nil {
+			return struct{}{}, rErr
+		}
+		if user == nil || user.Status != "active" || !user.Ready {
+			return struct{}{}, noSessionResponseError
+		}
+
+		// Repeating the request with the same key succeeds, so a browser that retries, or a second tab, doesn't get an error
+		if user.RequestEncXwingPubkey != "" {
+			if user.RequestEncXwingPubkey == req.RequestEncXwingPubkey {
+				return struct{}{}, nil
+			}
+
+			return struct{}{}, db.ErrPubkeyBundleAlreadySet
+		}
+
+		// The bundle must be signed by the anchor stored at signup
+		anchorEs384Pub, mldsa87PubBytes, rErr := parseAnchorPubkeys(user.AnchorEs384PublicKey, user.AnchorMldsa87PublicKey)
+		if rErr != nil {
+			return struct{}{}, fmt.Errorf("invalid stored anchor public key: %w", rErr)
+		}
+
+		es384JWK, rErr := protocolv2.ParseECP384PublicJWKCanonicalBody(user.AnchorEs384PublicKey)
+		if rErr != nil {
+			return struct{}{}, fmt.Errorf("invalid stored anchor public key: %w", rErr)
+		}
+
+		rErr = protocolv2.VerifyHybridBundle(anchorEs384Pub, mldsa87PubBytes, &protocolv2.PubkeyBundlePayload{
+			UserID:                 user.ID,
+			RequestEncXwingPubkey:  req.RequestEncXwingPubkey,
+			AnchorEs384Crv:         es384JWK.Crv,
+			AnchorEs384Kty:         es384JWK.Kty,
+			AnchorEs384X:           es384JWK.X,
+			AnchorEs384Y:           es384JWK.Y,
+			AnchorMldsa87PublicKey: user.AnchorMldsa87PublicKey,
+			V:                      protocolv2.PubkeyBundleVersion,
+		}, sigEs, sigMl)
+		if rErr != nil {
+			return struct{}{}, NewResponseErrorf(http.StatusBadRequest, "pubkey bundle signature verification failed: %v", rErr)
+		}
+
+		_, rErr = tx.AuthStore().SetPubkeyBundle(ctx, db.SetPubkeyBundleInput{
+			UserID:                       user.ID,
+			RequestEncXwingPubkey:        req.RequestEncXwingPubkey,
+			PubkeyBundleSignatureEs384:   req.PubkeyBundleSignatureEs384,
+			PubkeyBundleSignatureMldsa87: req.PubkeyBundleSignatureMldsa87,
+			PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
+		})
+		if rErr != nil {
+			return struct{}{}, rErr
+		}
+
+		rErr = s.auditEventTx(c, tx, auditFields{
+			EventType:    db.AuditAuthPubkeyBundleSet,
+			Outcome:      db.AuditOutcomeSuccess,
+			AuthMethod:   db.AuditAuthMethodSession,
+			ActorUserID:  user.ID,
+			TargetUserID: user.ID,
+		})
+		if rErr != nil {
+			return struct{}{}, rErr
+		}
+
+		return struct{}{}, nil
+	})
+	switch {
+	case errors.Is(err, db.ErrPubkeyBundleAlreadySet):
+		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "The user already has a different request encryption key"))
+		return
+	case errors.Is(err, db.ErrUserNotFound):
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
+	case err != nil:
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// validateRequestEncXwingPubkey checks that a request-encryption key is a valid X-Wing public key, in canonical base64url encoding without padding
+// Clients verify the anchor's signature over the exact string, so it's stored as received, and other encodings are rejected
+func validateRequestEncXwingPubkey(pubkey string) error {
+	if pubkey == "" {
+		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey is required")
+	}
+
+	b, err := base64.RawURLEncoding.Strict().DecodeString(pubkey)
+	if err != nil {
+		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey must be encoded as base64url without padding")
+	}
+	pub, err := xwing.NewPublicKey(b)
+	if err != nil {
+		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
+	}
+
+	// Encapsulating fails if the X25519 key is a low-order point, which clients couldn't encrypt requests to
+	_, _, err = pub.Encapsulate()
+	if err != nil {
+		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
+	}
+
+	return nil
 }
 
 // RouteV2AuthLogout is the handler for POST /v2/auth/logout
@@ -1366,6 +1517,13 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	}
 	req.CredentialName = strings.TrimSpace(req.CredentialName)
 
+	// The new passkey is wrapped with the password of the passkey the session signed in with, so it takes that passkey's epoch
+	sessionCredentialID := c.GetString(contextKeyCredentialID)
+	if sessionCredentialID == "" {
+		AbortWithErrorJSON(c, sessionMissingCredentialResponseError)
+		return
+	}
+
 	// Parse the bundle signature
 	attestSigEs, attestSigMl, err := parseHybridSignatures(req.AttestationSignatureEs384, req.AttestationSignatureMldsa87)
 	if err != nil {
@@ -1416,12 +1574,13 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	// This must be executed in a transaction
 	_, err = db.ExecuteInTransaction(c.Request.Context(), s.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (addCredentialFinishRes, error) {
 		return s.addCredentialFinish(c, tx, addCredentialFinishVals{
-			userID:        userID,
-			req:           &req,
-			payload:       &payload,
-			attestSigEs:   attestSigEs,
-			attestSigMl:   attestSigMl,
-			attestPayload: &attestPayload,
+			userID:              userID,
+			sessionCredentialID: sessionCredentialID,
+			req:                 &req,
+			payload:             &payload,
+			attestSigEs:         attestSigEs,
+			attestSigMl:         attestSigMl,
+			attestPayload:       &attestPayload,
 		})
 	})
 	if err != nil {
@@ -1441,12 +1600,13 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 }
 
 type addCredentialFinishVals struct {
-	userID        string
-	req           *v2AuthAddCredentialFinishRequest
-	payload       *v2AddCredentialChallengePayload
-	attestSigEs   []byte
-	attestSigMl   []byte
-	attestPayload *protocolv2.AttestationPayload
+	userID              string
+	sessionCredentialID string
+	req                 *v2AuthAddCredentialFinishRequest
+	payload             *v2AddCredentialChallengePayload
+	attestSigEs         []byte
+	attestSigMl         []byte
+	attestPayload       *protocolv2.AttestationPayload
 }
 type addCredentialFinishRes struct{}
 
@@ -1478,6 +1638,17 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 	// Re-check the stored user to reject accounts disabled or un-readied after the session was issued
 	if storedUser.Status != "active" || !storedUser.Ready {
 		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "User account is not active")
+	}
+
+	// The browser wraps the new passkey's keys with the password of the passkey the session signed in with, which may predate the last password change
+	// So the new passkey takes that passkey's epoch rather than the user's: if the source is stale, the new passkey shows as stale too
+	// The user lock above also stops a password change from updating the source passkey until the new one is stored
+	sourceCredential, err := as.GetCredentialByCredentialID(c.Request.Context(), vals.sessionCredentialID, vals.userID)
+	if err != nil {
+		return addCredentialFinishRes{}, err
+	}
+	if sourceCredential == nil {
+		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "The passkey you signed in with was deleted: sign in again to add a passkey")
 	}
 
 	// Load the user record with existing credentials for the verification
@@ -1545,8 +1716,8 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 	if vals.attestPayload.CredentialPublicKeyHash != expectedCredentialPublicKeyHash {
 		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload credentialPublicKeyHash does not match registered credential")
 	}
-	if vals.attestPayload.WrappedKeyEpoch != storedUser.WrappedKeyEpoch {
-		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload wrappedKeyEpoch does not match current user epoch")
+	if vals.attestPayload.WrappedKeyEpoch != sourceCredential.WrappedKeyEpoch {
+		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload wrappedKeyEpoch does not match the epoch of the passkey you signed in with")
 	}
 
 	// Use the credential name from the finish request, falling back to the begin request
@@ -1566,7 +1737,7 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 		AttestationPayload:          vals.req.AttestationPayload,
 		AttestationSignatureEs384:   vals.req.AttestationSignatureEs384,
 		AttestationSignatureMldsa87: vals.req.AttestationSignatureMldsa87,
-		WrappedKeyEpoch:             storedUser.WrappedKeyEpoch,
+		WrappedKeyEpoch:             sourceCredential.WrappedKeyEpoch,
 	})
 	if errors.Is(err, db.ErrWrappedKeyEpochChanged) {
 		return addCredentialFinishRes{}, NewResponseError(http.StatusConflict, "The password changed while the passkey was being added, try again")
@@ -2133,8 +2304,7 @@ func (s *Server) finalizeSetup(c *gin.Context, vals finalizeSetupVals) (finalize
 		UserID:                       vals.userID,
 		WrappedPrimaryKey:            vals.req.WrappedPrimaryKey,
 		WrappedAnchorKey:             vals.req.WrappedAnchorKey,
-		RequestEncEcdhPubkey:         string(vals.req.RequestEncEcdhPubkey),
-		RequestEncMlkemPubkey:        vals.req.RequestEncMlkemPubkey,
+		RequestEncXwingPubkey:        vals.req.RequestEncXwingPubkey,
 		AnchorEs384PublicKey:         vals.req.AnchorEs384PublicKey,
 		AnchorMldsa87PublicKey:       vals.req.AnchorMldsa87PublicKey,
 		PubkeyBundleSignatureEs384:   vals.req.PubkeyBundleSignatureEs384,
@@ -2170,56 +2340,35 @@ func (s *Server) finalizeSetup(c *gin.Context, vals finalizeSetupVals) (finalize
 	}, nil
 }
 
-// verifySignupPubkeyBundle reconstructs the canonical pubkey-bundle payload for the version requested at signup and verifies both hybrid signature legs
-// Returns the normalized version (an omitted version means the legacy v1 payload) that must be stored alongside the signatures, so verifiers can later rebuild the exact signed bytes
+// verifySignupPubkeyBundle reconstructs the canonical pubkey-bundle payload submitted at signup and verifies both hybrid signature legs
+// Returns the version, which is stored alongside the signatures so verifiers can later rebuild the exact signed bytes
 func verifySignupPubkeyBundle(vals finalizeSetupVals) (int64, error) {
 	es384JWK, err := protocolv2.ParseECP384PublicJWKCanonicalBody(vals.req.AnchorEs384PublicKey)
 	if err != nil {
 		return 0, NewResponseErrorf(http.StatusBadRequest, "invalid anchorEs384PublicKey: %v", err)
 	}
 
-	// If the client did not provide a bundle version, assume legacy version 1
-	version := vals.req.PubkeyBundleVersion
-	if version == 0 {
-		version = protocolv2.PubkeyBundleVersion1
+	// Web clients from releases before v3 sign bundles that cover other keys
+	if vals.req.PubkeyBundleVersion != protocolv2.PubkeyBundleVersion {
+		return 0, NewResponseErrorf(http.StatusBadRequest, "unsupported pubkeyBundleVersion %d", vals.req.PubkeyBundleVersion)
 	}
 
-	switch version {
-	case protocolv2.PubkeyBundleVersion1:
-		// Legacy payload: binds the wrapped-key epoch, which is always 1 at signup and stays 1 in the signed bytes forever (the live epoch advances on password changes but the bundle is never re-signed)
-		bundlePayload := &protocolv2.PubkeyBundlePayload{
-			UserID:                 vals.userID,
-			RequestEncEcdhPubkey:   string(vals.req.RequestEncEcdhPubkey),
-			RequestEncMlkemPubkey:  vals.req.RequestEncMlkemPubkey,
-			AnchorEs384Crv:         es384JWK.Crv,
-			AnchorEs384Kty:         es384JWK.Kty,
-			AnchorEs384X:           es384JWK.X,
-			AnchorEs384Y:           es384JWK.Y,
-			AnchorMldsa87PublicKey: vals.req.AnchorMldsa87PublicKey,
-			WrappedKeyEpoch:        protocolv2.PubkeyBundleWrappedKeyEpoch,
-		}
-		err = protocolv2.VerifyHybridBundle(vals.anchorEs384Pub, vals.mldsa87PubBytes, bundlePayload, vals.bundleSigEs, vals.bundleSigMl)
-	case protocolv2.PubkeyBundleVersion2:
-		bundlePayload := &protocolv2.PubkeyBundlePayloadV2{
-			UserID:                 vals.userID,
-			RequestEncEcdhPubkey:   string(vals.req.RequestEncEcdhPubkey),
-			RequestEncMlkemPubkey:  vals.req.RequestEncMlkemPubkey,
-			AnchorEs384Crv:         es384JWK.Crv,
-			AnchorEs384Kty:         es384JWK.Kty,
-			AnchorEs384X:           es384JWK.X,
-			AnchorEs384Y:           es384JWK.Y,
-			AnchorMldsa87PublicKey: vals.req.AnchorMldsa87PublicKey,
-			V:                      protocolv2.PubkeyBundleVersion2,
-		}
-		err = protocolv2.VerifyHybridBundleV2(vals.anchorEs384Pub, vals.mldsa87PubBytes, bundlePayload, vals.bundleSigEs, vals.bundleSigMl)
-	default:
-		return 0, NewResponseErrorf(http.StatusBadRequest, "unsupported pubkeyBundleVersion %d", version)
+	bundlePayload := &protocolv2.PubkeyBundlePayload{
+		UserID:                 vals.userID,
+		RequestEncXwingPubkey:  vals.req.RequestEncXwingPubkey,
+		AnchorEs384Crv:         es384JWK.Crv,
+		AnchorEs384Kty:         es384JWK.Kty,
+		AnchorEs384X:           es384JWK.X,
+		AnchorEs384Y:           es384JWK.Y,
+		AnchorMldsa87PublicKey: vals.req.AnchorMldsa87PublicKey,
+		V:                      protocolv2.PubkeyBundleVersion,
 	}
+	err = protocolv2.VerifyHybridBundle(vals.anchorEs384Pub, vals.mldsa87PubBytes, bundlePayload, vals.bundleSigEs, vals.bundleSigMl)
 	if err != nil {
 		return 0, NewResponseErrorf(http.StatusBadRequest, "pubkey bundle signature verification failed: %v", err)
 	}
 
-	return version, nil
+	return protocolv2.PubkeyBundleVersion, nil
 }
 
 func (s *Server) validateAuthenticatorSignCount(c *gin.Context, userRecord *v2WebAuthnUser, cred *webauthnlib.Credential) error {
@@ -2469,7 +2618,7 @@ func decodeStoredCredential(ctx context.Context, userID string, credentialID str
 	// Reject the credential and log it instead of narrowing
 	if signCount < 0 || signCount > math.MaxUint32 {
 		logging.LogFromContext(ctx).WarnContext(ctx,
-			"Credential sign count out of uint32 range; skipping credential",
+			"Credential sign count out of uint32 range - skipping credential",
 			slog.String("user_id", userID),
 			slog.String("credential_id", credentialID),
 			slog.Int64("sign_count", signCount),

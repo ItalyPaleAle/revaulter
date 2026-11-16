@@ -3,11 +3,14 @@ title: "Cryptography Architecture"
 weight: 30
 ---
 
-This document describes the cryptography Revaulter v2 uses in the browser client, the CLI protocol, and the server's storage model.
+This document describes the cryptography Revaulter v3 uses in the browser client, the CLI protocol, and the server's storage model.
 It focuses on how WebAuthn PRF, WebCrypto, optional passwords, the primary key, and request and response envelopes fit together.
 
 Revaulter is designed so the server relays and stores encrypted material, while the browser performs the sensitive cryptographic operations.
 The server never derives the user's primary key, never performs the requested encryption or decryption itself, and never sees plaintext payloads.
+
+> The strings that domain-separate signatures and key derivations start with `revaulter/v2/` even in Revaulter v3.  
+> Revaulter improves the v2 protocol (you could call it "v2.5") rather than replacing it: the design is the same, with some algorithms changed, such as X-Wing for request and response envelopes.
 
 ## High-level model
 
@@ -27,7 +30,7 @@ flowchart TD
     B --> D[AES-256-GCM unwrap]
     S[Wrapped primary key<br/>stored on server] --> D
     D --> E[Primary key<br/>32 random bytes]
-    E --> F[Static request decryption keys<br/>P-256 ECDH and ML-KEM-768]
+    E --> F[Static request decryption key<br/>X-Wing: ML-KEM-768 and X25519]
     E --> G[Per-operation encryption keys]
     E --> I[Signing keys<br/>ES256, Ed25519, Ed25519ph]
     E --> H[Other credential wrappers<br/>same root key, different wrapping blobs]
@@ -49,14 +52,14 @@ The browser uses WebCrypto for:
 Outside WebCrypto, the browser uses:
 
 - WebAuthn with the PRF extension to get `prfSecret`
-- [`@awasm/noble`](https://github.com/paulmillr/awasm-noble) for Argon2id (password stretching) and ChaCha20-Poly1305 (application encrypt/decrypt operations)
-- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for ML-KEM-768 in the hybrid request and response encryption, and ML-DSA-87 for the anchor key
-- [`@noble/curves`](https://github.com/paulmillr/noble-curves) for P-256 ECDH, and for signing with ES256, Ed25519 and Ed25519ph
+- [`@awasm/noble`](https://github.com/paulmillr/awasm-noble) for Argon2id (password stretching), and XChaCha20-Poly1305 and ChaCha20-Poly1305 (application encrypt/decrypt operations)
+- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for X-Wing (ML-KEM-768 with X25519) in the request and response encryption, and ML-DSA-87 for the anchor key
+- [`@noble/curves`](https://github.com/paulmillr/noble-curves) for signing with ES256, Ed25519 and Ed25519ph
 
 Why the split:
 
 - WebCrypto covers AES-GCM, HKDF, and ES384 with the browser's native implementation
-- WebCrypto doesn't offer ChaCha20-Poly1305, Argon2id, ML-KEM, or ML-DSA, so those come from `@awasm/noble` and `@noble/post-quantum`
+- WebCrypto doesn't offer XChaCha20-Poly1305, ChaCha20-Poly1305, Argon2id, X-Wing, or ML-DSA, so those come from `@awasm/noble` and `@noble/post-quantum`
 - WebCrypto always hashes its input before signing, so ECDSA P-256 signing uses `@noble/curves` to sign the 32-byte SHA-256 digest as is, which matches standard ES256 verification
 
 ## WebCrypto security notes
@@ -198,30 +201,20 @@ At sign-in, a successful AES-GCM unwrap is both the passkey check and the passwo
 After unwrapping the `primaryKey`, the browser derives every other account-level key from it with HKDF-SHA-256.
 Each derivation uses an empty HKDF salt and a purpose-specific `info` string.
 
-### Request decryption ECDH key pair
+### Request decryption key pair
 
-The browser derives a stable request-encryption P-256 ECDH private scalar from the `primaryKey`.
-
-Process:
-
-1. HKDF derives 384 bits with `info = revaulter/v2/requestEncKey\nuserId={userId}\nv=1`
-2. The 384-bit output is reduced to a valid P-256 scalar using the FIPS 186-5 candidate-reduction method
-3. The scalar is used directly as the P-256 ECDH private key, through `@noble/curves`
-4. The corresponding public key is stored on the server during signup finalization
-
-Deriving 384 bits instead of 256 is deliberate: it keeps the modular reduction bias negligible when mapping the HKDF output into the P-256 scalar field.
-
-### Request decryption ML-KEM key pair
-
-The browser also derives a stable ML-KEM-768 key pair from the same `primaryKey`.
+The browser derives a stable [X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) key pair from the `primaryKey`. X-Wing combines ML-KEM-768 and X25519, so an attacker has to break both to read a request.
 
 Process:
 
-1. HKDF derives 512 bits with `info = revaulter/v2/requestEncMlkemSeed\nuserId={userId}\nv=1`
-2. That seed is used to deterministically derive the ML-KEM-768 key pair
-3. The public key is stored on the server during signup finalization
+1. HKDF derives 256 bits with `info = revaulter/v2/requestEncXwingKey\nuserId={userId}\nv=1`
+2. That 32-byte value is the X-Wing private key: X-Wing expands it with SHAKE256 into the ML-KEM-768 and X25519 keys
+3. The public key is stored on the server in the [public key bundle](#anchor-key), signed by the anchor, at signup
 
-These two static public keys let the CLI encrypt request payloads end-to-end to the browser without the server being able to decrypt them.
+This static public key lets the CLI encrypt request payloads end-to-end to the browser without the server being able to decrypt them.
+
+> Accounts created before v3 had separate P-256 and ML-KEM-768 request keys. The first time the user signs in after upgrading, the browser derives the X-Wing key, signs a new public key bundle with the anchor, and stores it.  
+> The server accepts it only if it's signed by the anchor stored at signup, and only once. Until then, clients created in v2 can't send requests to the user.
 
 ### Operation keys
 
@@ -233,13 +226,18 @@ info = "algorithm={algorithm}\nkeyLabel={keyLabel}\nuserId={userId}\nv=1"
 
 Each combination of label and algorithm gets its own deterministic operation key from the same root key.
 
-The browser and the server both accept JOSE-style (`A256GCM`, `C20P`) and long-form (`aes-256-gcm`, `chacha20-poly1305`) algorithm names, case-insensitively.
+The browser and the server both accept JOSE-style (`XC20P`, `A256GCM`, `C20P`) and long-form (`xchacha20-poly1305`, `aes-256-gcm`, `chacha20-poly1305`) algorithm names, case-insensitively.
 
-Before the algorithm name goes into the HKDF `info`, it's converted to its long form (`aes-256-gcm` or `chacha20-poly1305`).
+Before the algorithm name goes into the HKDF `info`, it's converted to its long form (`xchacha20-poly1305`, `aes-256-gcm`, or `chacha20-poly1305`).
 So encrypt and decrypt can use different accepted spellings and still derive the same operation key.
 The AAD strings (transport AAD and request-encryption AAD) still use the name exactly as given, so the CLI and the browser must use the same spelling within a single request.
 
-AES-256-GCM comes from WebCrypto, while ChaCha20-Poly1305 is provided by `@awasm/noble`.
+AES-256-GCM comes from WebCrypto, while XChaCha20-Poly1305 and ChaCha20-Poly1305 are provided by `@awasm/noble`.
+
+Every encryption uses a random nonce, and the operation key for a label never changes:
+
+- `XC20P` (XChaCha20-Poly1305) uses a 24-byte nonce, which is large enough that a label can encrypt any number of messages. It's the default for `revaulter-cli encrypt`, the Go library, and new `revaulter-edit` files.
+- `A256GCM` and `C20P` use a random 12-byte nonce. If using those, make sure to not encrypt more than about 2^32 (~4 billion) messages with the same label and algorithm.
 
 ### Signing keys
 
@@ -264,7 +262,7 @@ For Ed25519 and Ed25519ph:
 2. Ed25519 signs the message itself
 3. Ed25519ph signs the 64-byte SHA-512 digest of the message, as defined in RFC 8032, without hashing it again
 
-This `info` string differs from `revaulter/v2/requestEncKey`, `revaulter/v2/requestEncMlkemSeed`, and the operation-key format, so signing keys are independent of every other kind of key.
+This `info` string differs from `revaulter/v2/requestEncXwingKey` and the operation-key format, so signing keys are independent of every other kind of key.
 Deriving the same scalar as another kind of key is computationally infeasible.
 
 Key stability:
@@ -277,11 +275,9 @@ Key stability:
 ```mermaid
 flowchart TD
     PK[primaryKey] --> HK1[HKDF info: requestEncKey]
-    PK --> HK2[HKDF info: requestEncMlkemSeed]
     PK --> HK3[HKDF info: algorithm + keyLabel + userId]
     PK --> HK4[HKDF info: signingKey + algorithm + keyLabel + userId]
-    HK1 --> ECDH[Static P-256 request key pair]
-    HK2 --> MLKEM[Static ML-KEM-768 request key pair]
+    HK1 --> XW[Static X-Wing request key pair]
     HK3 --> OP[Per-operation encryption key]
     HK4 --> SIG[Deterministic signing key<br/>ES256, Ed25519, Ed25519ph]
 ```
@@ -310,7 +306,7 @@ The server stores the anchor public keys.
 
 The anchor signs:
 
-- The public key bundle: the account's static request public keys (ECDH and ML-KEM), together with the anchor public keys
+- The public key bundle: the account's static X-Wing request public key, together with the anchor public keys
 - An attestation for each passkey, covering the credential ID and a hash of the credential's public key
 - Signing key publications, which tie a published signing key ID to the account
 - Updates of a passkey's wrapped keys, such as after a password change, covering hashes of the new wrapped blobs
@@ -320,7 +316,8 @@ Each signed message starts with a fixed prefix (`revaulter/v2/pubkey-bundle\n`, 
 The server verifies each of these signatures when it receives it.  
 Clients such as `revaulter-cli`, `revaulter-edit`, and the Go library pin the anchor, either from the fingerprint shown in the web UI or the first time they connect to a server.  
 Before encrypting each request, they check that the public key bundle is signed by the pinned anchor, so a server can't swap in request keys of its own.  
-They also record the request public keys, which never change, and refuse to proceed if the pinned anchor later signs different ones.
+They also record the request public key, which never changes, and refuse to proceed if the pinned anchor later signs a different one.  
+Pins made by earlier releases stay valid, since the anchor doesn't change: the first time a client connects after the upgrade, it records the new X-Wing key.
 
 The anchor fingerprint is the hex-encoded SHA-256 of the ES384 public key (as an uncompressed point) followed by the ML-DSA-87 public key.  
 The web UI computes the fingerprint it shows from the anchor it unwraps with your passkey, so a server can't make it show the fingerprint of an anchor of its own.  
@@ -354,7 +351,7 @@ sequenceDiagram
     Note over B: generate random primaryKey and anchor key pair
     Note over B: derive wrappingKey from prfSecret and optional password
     Note over B: wrap primaryKey and anchor key
-    Note over B: derive static request ECDH and ML-KEM key pairs
+    Note over B: derive static X-Wing request key pair
     Note over B: sign the public key bundle and the credential attestation with the anchor
     B->>S: /v2/auth/finalize-signup
     Note over S: verify the signatures, then create the user and credential records
@@ -362,7 +359,7 @@ sequenceDiagram
 
 After finalization the server stores:
 
-- A user record with request routing metadata, the user-level `wrappedKeyEpoch`, the static request public keys, the anchor public keys, and the signed public key bundle
+- A user record with request routing metadata, the user-level `wrappedKeyEpoch`, the static request public key, the anchor public keys, and the signed public key bundle
 - A credential record with that credential's `wrappedPrimaryKey`, `wrappedAnchorKey`, and attestation
 
 ## Login and unlock flow
@@ -464,12 +461,15 @@ Behavior when the password is set, changed, or removed:
 - Only the wrapper of the credential used to make the change is updated
 - Other credentials keep their existing wrapper, so they keep unlocking with the password they had before, or with no password
 - To update another credential, sign in with it, unlock it with its current password, and change the password again from that session
-- A credential added while signed in is wrapped with the password of the session it was added from
+- A credential added while signed in is wrapped with the password of the credential the session signed in with, and gets that credential's epoch, so a credential added from a stale one is stale too
 
 > ⚠️ **Warning:** Changing the password doesn't revoke the old password on other passkeys. Anyone who has one of those passkeys and knows its old password can still unlock the primary key. If a password may have leaked, change it while signed in with each passkey, and delete any passkey you can't update.
+>
+> Changing the password doesn't revoke old wrappers of the passkey you change it on either. The `primaryKey` and the passkey's `prfSecret` never change, so a copy of the old wrapper, from a database backup or kept by a compromised server, still unlocks with that passkey and the old password. If a passkey may be compromised, delete it: changing its password isn't enough.
 
 The user record stores a `wrappedKeyEpoch` that advances on every password change, and each credential records the epoch of its wrapper.  
 When a credential's epoch is older than the user's, the server reports it as stale, meaning the most recent password change was made with a different credential.  
+When a credential is added, the anchor-signed attestation carries the epoch of the credential the session signed in with, and the server only accepts that epoch.  
 It doesn't re-wrap stale credentials automatically: unlocking a stale wrapper requires its old password, so re-wrapping it at that point wouldn't apply the new one.
 
 ```mermaid
@@ -491,14 +491,14 @@ Instead, it encrypts it to the browser's static request keys, which are derived 
 
 At a high level:
 
-1. Browser derives static request private keys from `primaryKey`
-2. CLI uses the corresponding server-stored public keys to build an end-to-end encrypted request payload
+1. Browser derives the static request private key from `primaryKey`
+2. CLI uses the corresponding server-stored public key to build an end-to-end encrypted request payload
 3. Server stores and relays that ciphertext
 4. Browser decrypts the request locally when it shows it, and performs the operation after the user approves it
 
-To encrypt a request, the CLI generates an ephemeral P-256 key pair and runs ECDH against the account's static ECDH public key.  
-It also encapsulates to the account's static ML-KEM-768 public key.  
-The two shared secrets are concatenated and expanded with HKDF-SHA-256 (`info = "revaulter/v2/request-enc"`) into an AES-256-GCM key.
+To encrypt a request, the CLI encapsulates a shared secret to the account's static X-Wing public key.  
+X-Wing derives the shared secret from both the ML-KEM-768 and the X25519 secrets, and binds the X25519 ciphertext and public key into it.  
+The shared secret is expanded with HKDF-SHA-256 (`info = "revaulter/v2/request-enc"`) into an AES-256-GCM key.
 
 The request AAD is deterministic:
 
@@ -519,7 +519,7 @@ In every case, the server only sees the encrypted payload.
 
 ### Verification codes
 
-The request public keys aren't secret, so anyone who has them, including the server, can create a request that looks like a real one.
+The request public key isn't secret, so anyone who has them, including the server, can create a request that looks like a real one.
 To tell them apart, the CLI generates a random verification code for every request, puts it inside the encrypted payload, and prints it.
 The web UI shows the same code on the request (as 3 emojis or as 6 characters).
 
@@ -531,13 +531,12 @@ The note, the requester's IP, and the OIDC issuer and subject come from the serv
 The browser sends the result back to the CLI through a separate transport envelope.
 This path uses:
 
-- Hybrid key agreement with P-256 ECDH and ML-KEM-768
+- X-Wing (ML-KEM-768 and X25519) key encapsulation
 - Key derivation with HKDF-SHA-256
 - Encryption with AES-256-GCM
 
-The browser generates a fresh ephemeral P-256 key pair for each response.
-It also encapsulates to the CLI's ML-KEM public key.
-The ECDH shared secret and ML-KEM shared secret are concatenated and expanded with HKDF into an AES-256-GCM key.
+The CLI generates a new X-Wing key pair for every request, and sends its public key inside the encrypted request payload.
+The browser encapsulates a shared secret to it, and expands it with HKDF into an AES-256-GCM key.
 
 The transport HKDF `info` is:
 
@@ -557,22 +556,23 @@ sequenceDiagram
     participant S as Server
     participant B as Browser
 
-    CLI->>S: Request with transport public keys and encrypted payload
+    CLI->>S: Request with encrypted payload, which carries the transport public key
     S-->>B: Pending request notification and ciphertext
-    Note over B: derive static request private keys from primaryKey
+    Note over B: derive static request private key from primaryKey
     Note over B: decrypt request payload locally
     Note over B: derive operation or signing key from primaryKey
     Note over B: perform the requested encrypt, decrypt, or sign operation
-    Note over B: generate ephemeral P-256 key pair
-    Note over B: encapsulate to CLI ML-KEM key
-    Note over B: HKDF(ECDH secret || ML-KEM secret) -> transport AES key
+    Note over B: encapsulate to the CLI's X-Wing transport key
+    Note over B: HKDF(X-Wing secret) -> transport AES key
     Note over B: encrypt result with AES-256-GCM
     B->>S: transport envelope
     S-->>CLI: same envelope
     Note over CLI: decrypt envelope locally
 ```
 
-Because both shared secrets feed the key derivation, an attacker has to break both P-256 ECDH and ML-KEM-768 to read a response.
+Because X-Wing combines both shared secrets, an attacker has to break both X25519 and ML-KEM-768 to read a request or a response.
+
+Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byte nonce, and a ciphertext at least as long as the 16-byte tag. The server and every client reject anything else.
 
 ## Algorithms in use
 
@@ -582,13 +582,13 @@ Because both shared secrets feed the key derivation, an attacker has to break bo
 | Password stretching | Argon2id (`m=128 MiB`, `t=4`, `p=1`, `hashLen=32`) |
 | Key derivation | HKDF-SHA-256 |
 | Wrapped primary key encryption | AES-256-GCM |
-| Application encrypt/decrypt operation | AES-256-GCM (via WebCrypto) or ChaCha20-Poly1305 (via `@awasm/noble`), named JOSE-style (`A256GCM`, `C20P`) or long-form (`aes-256-gcm`, `chacha20-poly1305`), case-insensitive |
+| Application encrypt/decrypt operation | XChaCha20-Poly1305 (via `@awasm/noble`), AES-256-GCM (via WebCrypto), or ChaCha20-Poly1305 (via `@awasm/noble`), named JOSE-style (`XC20P`, `A256GCM`, `C20P`) or long-form (`xchacha20-poly1305`, `aes-256-gcm`, `chacha20-poly1305`), case-insensitive |
 | Application sign operation | ES256 (ECDSA P-256), Ed25519, or Ed25519ph, via `@noble/curves` |
 | Published signing key ID | RFC 7638 JWK thumbprint (SHA-256, base64url) |
 | Anchor signatures | ES384 (ECDSA P-384, via WebCrypto) and ML-DSA-87 (via `@noble/post-quantum`), both required |
-| Request key agreement | Hybrid ECDH P-256 and ML-KEM-768 |
+| Request key agreement | X-Wing (ML-KEM-768 and X25519), via `@noble/post-quantum` in the browser |
 | Request payload AEAD | AES-256-GCM |
-| Response transport key agreement | Hybrid ECDH P-256 and ML-KEM-768 |
+| Response transport key agreement | X-Wing (ML-KEM-768 and X25519) |
 | Response transport AEAD | AES-256-GCM |
 
 ## Security properties and consequences

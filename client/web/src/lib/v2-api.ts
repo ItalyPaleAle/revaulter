@@ -1,7 +1,6 @@
 import ndjson from '$lib/ndjson'
 import { Request, ResponseNotOkError } from '$lib/request'
 import type {
-    EcP256PublicJwk,
     V2AddCredentialBeginResponse,
     V2AuditEventsResponse,
     V2AuthSessionInfo,
@@ -58,13 +57,12 @@ export async function v2LoginFinish(args: { challengeId: string; credential: unk
 }
 
 /**
- * Finalizes the signup by storing the transport pubkeys, the wrapped primary key,
+ * Finalizes the signup by storing the X-Wing request public key, the wrapped primary key,
  * the user's long-lived hybrid anchor pubkeys + self-signatures over the pubkey
  * bundle, and the first credential's wrapped anchor + hybrid attestation.
  */
 export async function v2FinalizeSignup(args: {
-    requestEncEcdhPubkey: EcP256PublicJwk
-    requestEncMlkemPubkey: string
+    requestEncXwingPubkey: string
     wrappedPrimaryKey?: string
     anchorEs384PublicKey: string
     anchorMldsa87PublicKey: string
@@ -77,8 +75,7 @@ export async function v2FinalizeSignup(args: {
     attestationSignatureMldsa87: string
 }) {
     const body: Record<string, unknown> = {
-        requestEncEcdhPubkey: args.requestEncEcdhPubkey,
-        requestEncMlkemPubkey: args.requestEncMlkemPubkey,
+        requestEncXwingPubkey: args.requestEncXwingPubkey,
         anchorEs384PublicKey: args.anchorEs384PublicKey,
         anchorMldsa87PublicKey: args.anchorMldsa87PublicKey,
         pubkeyBundleSignatureEs384: args.pubkeyBundleSignatureEs384,
@@ -170,6 +167,22 @@ export async function v2Session() {
 /** Returns the public key bundle the server presents to the CLI for the signed-in user */
 export async function v2PubkeyBundle() {
     const res = await Request<V2PubkeyBundle>('/v2/auth/pubkey-bundle')
+    return res.data
+}
+
+/**
+ * Stores the X-Wing request public key and the anchor's signatures over the pubkey bundle, for accounts created before v3
+ * The server accepts it once only, and checks the signatures against the anchor stored at signup
+ */
+export async function v2SetPubkeyBundle(args: {
+    requestEncXwingPubkey: string
+    pubkeyBundleSignatureEs384: string
+    pubkeyBundleSignatureMldsa87: string
+    pubkeyBundleVersion: number
+}) {
+    const res = await Request<{ ok: boolean }>('/v2/auth/pubkey-bundle', {
+        postData: args,
+    })
     return res.data
 }
 

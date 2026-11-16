@@ -20,10 +20,10 @@ export const SIGNING_KEY_PUBLICATION_VERSION = 1
 // Version mirrored from pkg/protocolv2.WrappedKeyUpdateVersion
 export const WRAPPED_KEY_UPDATE_VERSION = 1
 
-// Version mirrored from pkg/protocolv2.PubkeyBundleVersion2
-// New signups always sign the v2 payload, which binds an explicit `v` line instead of the legacy wrappedKeyEpoch (that epoch tracked unrelated key re-wraps and was always 1 in the signed bytes)
-// The version is sent alongside the signatures at finalize-signup so the server and CLI reconstruct the exact signed payload
-export const PUBKEY_BUNDLE_VERSION = 2
+// Version mirrored from pkg/protocolv2.PubkeyBundleVersion
+// v3 bundles cover the X-Wing request key; bundles of earlier versions covered the P-256 and ML-KEM-768 keys it replaced, and are no longer accepted
+// The version is sent alongside the signatures so the server and CLI reconstruct the exact signed payload
+export const PUBKEY_BUNDLE_VERSION = 3
 
 // Fixed sizes mirrored from pkg/protocolv2.
 const P384_COORD_SIZE = 48
@@ -59,13 +59,10 @@ export type AttestationPayload = {
     createdAt: number
 }
 
-// PubkeyBundlePayload mirrors pkg/protocolv2.PubkeyBundlePayloadV2
-// The web client only ever produces new bundles, so it always signs the v2 shape
-// The legacy v1 shape (wrappedKeyEpoch line instead of v) exists only on rows created by older releases and is verified server- and CLI-side
+// PubkeyBundlePayload mirrors pkg/protocolv2.PubkeyBundlePayload
 export type PubkeyBundlePayload = {
     userId: string
-    requestEncEcdhPubkey: string
-    requestEncMlkemPubkey: string
+    requestEncXwingPubkey: string
     anchorEs384Crv: string
     anchorEs384Kty: string
     anchorEs384X: string
@@ -352,11 +349,10 @@ export function canonicalAttestationMessage(body: string): Uint8Array {
  * This is the body that (with the domain-separation prefix) is signed by both anchor legs
  */
 export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): string {
-    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayloadV2 canonical body
+    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayload canonical body
     return [
         `userId=${payload.userId}`,
-        `requestEncEcdhPubkey=${payload.requestEncEcdhPubkey}`,
-        `requestEncMlkemPubkey=${payload.requestEncMlkemPubkey}`,
+        `requestEncXwingPubkey=${payload.requestEncXwingPubkey}`,
         `anchorEs384Crv=${payload.anchorEs384Crv}`,
         `anchorEs384Kty=${payload.anchorEs384Kty}`,
         `anchorEs384X=${payload.anchorEs384X}`,
@@ -368,30 +364,6 @@ export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): 
 
 export function canonicalPubkeyBundleMessage(body: string): Uint8Array {
     return new TextEncoder().encode(PUBKEY_BUNDLE_PREFIX + body)
-}
-
-// Legacy v1 shape of the pubkey-bundle payload, mirrored from pkg/protocolv2.PubkeyBundlePayload
-// Accounts created by older releases have a bundle signed over it, always with wrappedKeyEpoch=1
-export type PubkeyBundlePayloadV1 = Omit<PubkeyBundlePayload, 'v'>
-
-/**
- * Serialize the legacy v1 pubkey-bundle payload as ordered `key=value` lines separated by `\n`, with no trailing newline
- * The web client never signs it anymore, but verifies it on accounts created by older releases
- */
-export function pubkeyBundlePayloadV1CanonicalBody(payload: PubkeyBundlePayloadV1): string {
-    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayload canonical body
-    // The epoch is always 1 in v1 bundles, mirroring pkg/protocolv2.PubkeyBundleWrappedKeyEpoch
-    return [
-        `userId=${payload.userId}`,
-        `requestEncEcdhPubkey=${payload.requestEncEcdhPubkey}`,
-        `requestEncMlkemPubkey=${payload.requestEncMlkemPubkey}`,
-        `anchorEs384Crv=${payload.anchorEs384Crv}`,
-        `anchorEs384Kty=${payload.anchorEs384Kty}`,
-        `anchorEs384X=${payload.anchorEs384X}`,
-        `anchorEs384Y=${payload.anchorEs384Y}`,
-        `anchorMldsa87PublicKey=${payload.anchorMldsa87PublicKey}`,
-        'wrappedKeyEpoch=1',
-    ].join('\n')
 }
 
 /**

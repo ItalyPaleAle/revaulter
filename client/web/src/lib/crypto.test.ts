@@ -2,14 +2,15 @@ import { argon2id } from '@awasm/noble'
 import { ed25519, ed25519ph } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { bytesToHex } from '@noble/curves/utils.js'
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { describe, expect, it } from 'vitest'
 
 import {
     computeSigningKeyThumbprint,
+    decryptRequestPayload,
     decryptTransportEnvelope,
     deriveOperationKeyBytes,
-    deriveRequestEncKeyPair,
-    deriveRequestEncMlkemKeyPair,
+    deriveRequestEncXwingKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     encryptTransportEnvelope,
@@ -321,16 +322,35 @@ describe('parseWrappedPrimaryKeyEnvelope', () => {
         expect(() => parseWrappedPrimaryKeyEnvelope(encoded)).toThrow('argon2id params missing')
     })
 
-    function passwordEnvelope(argon2id: { m: number; t: number; p: number }): string {
+    function passwordEnvelope(argon2id: { m: number; t: number; p: number }, salt = 'c2FsdHNhbHRzYWx0c2FsdA'): string {
         const json = JSON.stringify({
             v: 1,
             passwordRequired: true,
-            argon2id: { ...argon2id, salt: 'c2FsdHNhbHRzYWx0c2FsdA' },
+            argon2id: { ...argon2id, salt },
             nonce: 'aaa',
             ciphertext: 'bbb',
         })
         return bytesToBase64Url(new TextEncoder().encode(json))
     }
+
+    // Wrapped keys are always created with a 16-byte salt, so the envelope from the server must have one too
+    it.each([
+        ['15 bytes', 15],
+        ['17 bytes', 17],
+        ['1 byte', 1],
+    ])('rejects an Argon2id salt of %s', (_name, length) => {
+        const salt = bytesToBase64Url(new Uint8Array(length).fill(0x42))
+        expect(() => parseWrappedPrimaryKeyEnvelope(passwordEnvelope({ m: 1024, t: 4, p: 1 }, salt))).toThrow(
+            'Argon2id salt must be 16 bytes'
+        )
+    })
+
+    it('accepts an Argon2id salt of 16 bytes', () => {
+        const salt = bytesToBase64Url(new Uint8Array(16).fill(0x42))
+        expect(parseWrappedPrimaryKeyEnvelope(passwordEnvelope({ m: 1024, t: 4, p: 1 }, salt)).argon2id?.salt).toBe(
+            salt
+        )
+    })
 
     it.each([
         ['the production cost', { m: 128 << 10, t: 4, p: 1 }],
@@ -417,107 +437,147 @@ describe('deriveOperationKeyBytes', () => {
     })
 })
 
-describe('deriveRequestEncKeyPair', () => {
+describe('deriveRequestEncXwingKeyPair', () => {
     it('is deterministic', async () => {
         const params = { userId: 'user-1', primaryKey: TEST_PRIMARY_KEY }
-        const kp1 = await deriveRequestEncKeyPair(params)
-        const kp2 = await deriveRequestEncKeyPair(params)
-        expect(kp1.publicKeyJwk.x).toBe(kp2.publicKeyJwk.x)
-        expect(kp1.publicKeyJwk.y).toBe(kp2.publicKeyJwk.y)
+        const kp1 = await deriveRequestEncXwingKeyPair(params)
+        const kp2 = await deriveRequestEncXwingKeyPair(params)
+        expect(kp1.publicKeyB64).toBe(kp2.publicKeyB64)
+        expect(bytesToHex(kp1.secretKey)).toBe(bytesToHex(kp2.secretKey))
     })
 
     it('produces different keys for different users', async () => {
-        const kp1 = await deriveRequestEncKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
-        expect(kp1.publicKeyJwk.x).not.toBe(kp2.publicKeyJwk.x)
+        const kp1 = await deriveRequestEncXwingKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
+        const kp2 = await deriveRequestEncXwingKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
+        expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
     it('produces different keys for different primary keys', async () => {
-        const kp1 = await deriveRequestEncKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncKeyPair({
+        const kp1 = await deriveRequestEncXwingKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
+        const kp2 = await deriveRequestEncXwingKeyPair({
             userId: 'user-1',
             primaryKey: new Uint8Array(32).fill(0xcc),
         })
-        expect(kp1.publicKeyJwk.x).not.toBe(kp2.publicKeyJwk.x)
+        expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
-    it('returns a valid P-256 JWK', async () => {
-        const { publicKeyJwk } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
-        expect(publicKeyJwk.kty).toBe('EC')
-        expect(publicKeyJwk.crv).toBe('P-256')
-        expect(publicKeyJwk.x.length).toBeGreaterThan(0)
-        expect(publicKeyJwk.y.length).toBeGreaterThan(0)
-    })
-
-    it('private scalar is usable for ECDH against a peer', async () => {
-        const { scalar } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
-        expect(scalar).toBeInstanceOf(Uint8Array)
-        expect(scalar.length).toBe(32)
-
-        // Pair with a peer generated via noble and confirm getSharedSecret returns the expected 33-byte compressed shared point
-        const peer = p256.utils.randomSecretKey()
-        const peerPub = p256.getPublicKey(peer, false)
-        const shared = p256.getSharedSecret(scalar, peerPub)
-        expect(shared.length).toBe(33)
-    })
-})
-
-describe('deriveRequestEncMlkemKeyPair', () => {
-    it('is deterministic', async () => {
-        const params = { userId: 'user-1', primaryKey: TEST_PRIMARY_KEY }
-        const kp1 = await deriveRequestEncMlkemKeyPair(params)
-        const kp2 = await deriveRequestEncMlkemKeyPair(params)
-        expect(kp1.encapsulationKeyB64).toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('produces different keys for different primary keys', async () => {
-        const kp1 = await deriveRequestEncMlkemKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncMlkemKeyPair({
-            userId: 'user-1',
-            primaryKey: new Uint8Array(32).fill(0xcc),
-        })
-        expect(kp1.encapsulationKeyB64).not.toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('produces different keys for different users', async () => {
-        const kp1 = await deriveRequestEncMlkemKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncMlkemKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
-        expect(kp1.encapsulationKeyB64).not.toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('encapsulation key is 1184 bytes (ML-KEM-768)', async () => {
-        const { encapsulationKeyB64 } = await deriveRequestEncMlkemKeyPair({
+    it('returns a 32-byte seed and a 1216-byte X-Wing public key', async () => {
+        const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
             userId: 'u',
             primaryKey: TEST_PRIMARY_KEY,
         })
-        // base64url decode to check raw size
-        const raw = Uint8Array.from(atob(encapsulationKeyB64.replace(/-/g, '+').replace(/_/g, '/')), (c) =>
-            c.charCodeAt(0)
+        expect(secretKey.length).toBe(32)
+        expect(base64UrlToBytes(publicKeyB64).length).toBe(1216)
+        expect(bytesToBase64Url(ml_kem768_x25519.getPublicKey(secretKey))).toBe(publicKeyB64)
+    })
+})
+
+describe('decryptRequestPayload', () => {
+    // Encrypts a request payload to the user's request key, like a client does
+    async function encryptRequest(publicKeyB64: string, inner: object, aad: Uint8Array) {
+        const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(base64UrlToBytes(publicKeyB64))
+        const hkdfKey = await crypto.subtle.importKey('raw', sharedSecret, 'HKDF', false, ['deriveKey'])
+        const aesKey = await crypto.subtle.deriveKey(
+            {
+                name: 'HKDF',
+                hash: 'SHA-256',
+                salt: new Uint8Array(),
+                info: new TextEncoder().encode('revaulter/v2/request-enc'),
+            },
+            hkdfKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt']
         )
-        expect(raw.length).toBe(1184)
+        const nonce = crypto.getRandomValues(new Uint8Array(12))
+        const ciphertext = await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv: nonce, additionalData: aad as BufferSource },
+            aesKey,
+            new TextEncoder().encode(JSON.stringify(inner))
+        )
+        return {
+            kemCiphertext: bytesToBase64Url(cipherText),
+            nonce: bytesToBase64Url(nonce),
+            ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
+        }
+    }
+
+    const aad = new TextEncoder().encode('algorithm=A256GCM\nkeyLabel=disk-key\noperation=encrypt\nv=1')
+    const transportKey = bytesToBase64Url(ml_kem768_x25519.keygen().publicKey)
+
+    it('decrypts a request encrypted to the request key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        const inner = await decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+        expect(inner.value).toBe('aGVsbG8')
+        expect(inner.clientTransportKey).toBe(transportKey)
+
+        // Another user's key, and other AAD, can't decrypt it
+        await expect(
+            decryptRequestPayload({ userId: 'other', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+        ).rejects.toThrow()
+        await expect(
+            decryptRequestPayload({
+                userId: 'u',
+                primaryKey: TEST_PRIMARY_KEY,
+                aad: new TextEncoder().encode('algorithm=A256GCM\nkeyLabel=disk-key\noperation=decrypt\nv=1'),
+                ...env,
+            })
+        ).rejects.toThrow()
+    })
+
+    it('rejects envelope fields of the wrong size', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+
+        await expect(
+            decryptRequestPayload({ ...params, ...env, kemCiphertext: bytesToBase64Url(new Uint8Array(1088)) })
+        ).rejects.toThrow('KEM ciphertext must be 1120 bytes')
+        await expect(
+            decryptRequestPayload({ ...params, ...env, nonce: bytesToBase64Url(new Uint8Array(16)) })
+        ).rejects.toThrow('nonce must be 12 bytes')
+        await expect(
+            decryptRequestPayload({ ...params, ...env, ciphertext: bytesToBase64Url(new Uint8Array(15)) })
+        ).rejects.toThrow('ciphertext must be at least 16 bytes')
+    })
+
+    it('rejects a low-order X25519 point', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+        const kemCiphertext = base64UrlToBytes(env.kemCiphertext)
+        kemCiphertext.fill(0, 1088)
+
+        await expect(
+            decryptRequestPayload({
+                userId: 'u',
+                primaryKey: TEST_PRIMARY_KEY,
+                aad,
+                ...env,
+                kemCiphertext: bytesToBase64Url(kemCiphertext),
+            })
+        ).rejects.toThrow()
+    })
+
+    it('rejects a request whose transport key is not an X-Wing key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(
+            publicKeyB64,
+            { value: 'aGVsbG8', clientTransportKey: bytesToBase64Url(new Uint8Array(65)) },
+            aad
+        )
+
+        await expect(decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })).rejects.toThrow(
+            'Invalid X-Wing public key'
+        )
     })
 })
 
 describe('transport envelope encrypt/decrypt round-trip', () => {
-    /** Reconstructs the public JWK from a P-256 scalar so test code can hand it to encryptTransportEnvelope */
-    function publicJwkFromScalar(scalar: Uint8Array) {
-        const pub = p256.getPublicKey(scalar, false)
-        return {
-            kty: 'EC' as const,
-            crv: 'P-256' as const,
-            x: bytesToBase64Url(pub.subarray(1, 33)),
-            y: bytesToBase64Url(pub.subarray(33, 65)),
-        }
-    }
-
-    it('encrypts and decrypts with hybrid ECDH + ML-KEM', async () => {
-        // Simulate CLI: generate transport key pairs as raw scalar/public-key bytes
-        const ecdhScalar = p256.utils.randomSecretKey()
-
-        // ML-KEM key pair for transport
-        const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js')
-        const mlkemKP = ml_kem768.keygen(crypto.getRandomValues(new Uint8Array(64)))
-        const mlkemPubB64 = bytesToBase64Url(mlkemKP.publicKey)
+    it('encrypts and decrypts with X-Wing', async () => {
+        // Simulate the CLI, which generates a new X-Wing transport key for each request
+        const transport = ml_kem768_x25519.keygen()
 
         const plaintext = new TextEncoder().encode('secret response data')
         const aad = new TextEncoder().encode('algorithm=A256GCM\noperation=encrypt\nstate=test-state\nv=1')
@@ -525,41 +585,49 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
         // Browser encrypts the response envelope
         const envelope = await encryptTransportEnvelope(
             'test-state',
-            publicJwkFromScalar(ecdhScalar),
-            mlkemPubB64,
+            bytesToBase64Url(transport.publicKey),
             plaintext,
             aad
         )
 
-        expect(envelope.transportAlg).toBe('ecdh-p256+mlkem768+a256gcm')
-        expect(envelope.mlkemCiphertext).toBeTruthy()
-        expect(envelope.nonce).toBeTruthy()
+        expect(envelope.transportAlg).toBe('xwing+a256gcm')
+        expect(base64UrlToBytes(envelope.kemCiphertext).length).toBe(1120)
+        expect(base64UrlToBytes(envelope.nonce).length).toBe(12)
         expect(envelope.ciphertext).toBeTruthy()
 
         // CLI decrypts the response envelope
-        const decrypted = await decryptTransportEnvelope('test-state', ecdhScalar, mlkemKP.secretKey, envelope, aad)
+        const decrypted = await decryptTransportEnvelope('test-state', transport.secretKey, envelope, aad)
 
         expect(new TextDecoder().decode(decrypted)).toBe('secret response data')
     })
 
     it('rejects envelope with wrong state', async () => {
-        const ecdhScalar = p256.utils.randomSecretKey()
-
-        const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js')
-        const mlkemKP = ml_kem768.keygen(crypto.getRandomValues(new Uint8Array(64)))
-        const mlkemPubB64 = bytesToBase64Url(mlkemKP.publicKey)
-
-        const plaintext = new TextEncoder().encode('data')
-
+        const transport = ml_kem768_x25519.keygen()
         const envelope = await encryptTransportEnvelope(
             'state-A',
-            publicJwkFromScalar(ecdhScalar),
-            mlkemPubB64,
-            plaintext
+            bytesToBase64Url(transport.publicKey),
+            new TextEncoder().encode('data')
         )
 
         // Decrypt with a different state — HKDF produces a different key, so decryption fails
-        await expect(decryptTransportEnvelope('state-B', ecdhScalar, mlkemKP.secretKey, envelope)).rejects.toThrow()
+        await expect(decryptTransportEnvelope('state-B', transport.secretKey, envelope)).rejects.toThrow()
+    })
+
+    it('rejects transport keys that are not X-Wing keys', async () => {
+        await expect(
+            encryptTransportEnvelope(
+                'state-A',
+                bytesToBase64Url(new Uint8Array(1184)),
+                new TextEncoder().encode('data')
+            )
+        ).rejects.toThrow('Invalid X-Wing public key')
+
+        // A low-order X25519 point in the key is rejected by noble
+        const lowOrder = ml_kem768_x25519.keygen().publicKey
+        lowOrder.fill(0, 1184)
+        await expect(
+            encryptTransportEnvelope('state-A', bytesToBase64Url(lowOrder), new TextEncoder().encode('data'))
+        ).rejects.toThrow()
     })
 })
 

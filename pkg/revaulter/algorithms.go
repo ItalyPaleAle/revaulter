@@ -11,11 +11,19 @@ import (
 
 // Algorithms supported by the encrypt and decrypt operations
 const (
-	// AlgorithmA256GCM is AES-256-GCM
-	AlgorithmA256GCM = "A256GCM"
-	// AlgorithmC20P is ChaCha20-Poly1305
-	AlgorithmC20P = "C20P"
+	// AlgorithmXC20P is XChaCha20-Poly1305, with a random 192-bit nonce
+	// It's the default for [Client.Encrypt], and has no practical limit on the number of messages encrypted with the same key label
+	AlgorithmXC20P = protocolv2.EncryptionAlgXC20P
+	// AlgorithmA256GCM is AES-256-GCM, with a random 96-bit nonce
+	// Encrypt no more than about 2^32 messages with the same key label, after which the chance of repeating a nonce becomes too high
+	AlgorithmA256GCM = protocolv2.EncryptionAlgA256GCM
+	// AlgorithmC20P is ChaCha20-Poly1305, with a random 96-bit nonce
+	// The same limit as AlgorithmA256GCM applies
+	AlgorithmC20P = protocolv2.EncryptionAlgC20P
 )
+
+// DefaultEncryptionAlgorithm is the algorithm [Client.Encrypt] uses when [EncryptRequest.Algorithm] is empty
+const DefaultEncryptionAlgorithm = AlgorithmXC20P
 
 // Algorithms supported by the sign and verify operations
 const (
@@ -33,7 +41,7 @@ func validateEncryptionAlgorithm(algorithm string) error {
 		return errors.New("algorithm is required")
 	}
 	if !protocolv2.IsSupportedEncryptionAlgorithm(algorithm) {
-		return fmt.Errorf("unsupported encryption algorithm %q: expected %q or %q", algorithm, AlgorithmA256GCM, AlgorithmC20P)
+		return fmt.Errorf("unsupported encryption algorithm %q: expected %q, %q, or %q", algorithm, AlgorithmXC20P, AlgorithmA256GCM, AlgorithmC20P)
 	}
 
 	return nil

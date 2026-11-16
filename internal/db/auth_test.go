@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,18 +180,16 @@ func TestAuthStorePasswordCanaryAndAllowedIPs(t *testing.T) {
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
 				WrappedPrimaryKey:     "canary-1",
-				RequestEncEcdhPubkey:  `{"kty":"EC","crv":"P-256","x":"test","y":"test"}`,
-				RequestEncMlkemPubkey: "dGVzdC1tbGtlbS1wdWJrZXk",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "dGVzdC1tbGtlbS1wdWJrZXk",
+				PubkeyBundleVersion:   3,
 			})
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
 				WrappedPrimaryKey:     "canary-2",
-				RequestEncEcdhPubkey:  `{"kty":"EC"}`,
-				RequestEncMlkemPubkey: "dGVzdA",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "dGVzdA",
+				PubkeyBundleVersion:   3,
 			})
 			require.ErrorIs(t, err, ErrAlreadyFinalized)
 
@@ -232,9 +232,8 @@ func TestAuthStoreRegenerateRequestKey(t *testing.T) {
 			// finalize the signup first.
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
-				RequestEncEcdhPubkey:  `{"kty":"EC"}`,
-				RequestEncMlkemPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "mlkem-pub",
+				PubkeyBundleVersion:   3,
 			})
 			require.NoError(t, err)
 
@@ -326,6 +325,28 @@ func TestNormalizeAllowedIPsInvalidIP(t *testing.T) {
 	require.EqualError(t, err, "invalid IP: not-an-ip")
 }
 
+func TestNormalizeAllowedIPsLimit(t *testing.T) {
+	entries := make([]string, 0, MaxAllowedIPs+1)
+	for i := range MaxAllowedIPs {
+		entries = append(entries, "10.0.0."+strconv.Itoa(i))
+	}
+
+	t.Run("accepts the maximum", func(t *testing.T) {
+		// Duplicates and blank entries don't count toward the limit
+		input := append([]string{"", "10.0.0.0"}, entries...)
+		result, err := NormalizeAllowedIPs(input)
+		require.NoError(t, err)
+		require.Len(t, result, MaxAllowedIPs)
+	})
+
+	t.Run("rejects one more", func(t *testing.T) {
+		result, err := NormalizeAllowedIPs(append(entries, "192.168.0.0/16"))
+		require.Nil(t, result)
+		require.ErrorIs(t, err, ErrTooManyAllowedIPs)
+		require.EqualError(t, err, "at most 32 allowed IP addresses or ranges can be set")
+	})
+}
+
 func TestNormalizeAllowedIPsInvalidCIDR(t *testing.T) {
 	result, err := NormalizeAllowedIPs([]string{" 10.0.0.0/33 "})
 	require.Nil(t, result)
@@ -353,9 +374,8 @@ func TestAuthStoreUpdateDisplayName(t *testing.T) {
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
-				RequestEncEcdhPubkey:  `{"kty":"EC"}`,
-				RequestEncMlkemPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "mlkem-pub",
+				PubkeyBundleVersion:   3,
 			})
 			require.NoError(t, err)
 
@@ -407,9 +427,8 @@ func TestAuthStoreUpdateCredentialWrappedKey(t *testing.T) {
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
 				WrappedPrimaryKey:     "initial-key",
-				RequestEncEcdhPubkey:  `{"kty":"EC"}`,
-				RequestEncMlkemPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "mlkem-pub",
+				PubkeyBundleVersion:   3,
 			})
 			require.NoError(t, err)
 
@@ -480,9 +499,8 @@ func TestAuthStoreCredentialWrappedKeyEpochRotation(t *testing.T) {
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
 				UserID:                "user-1",
 				WrappedPrimaryKey:     "wrapped-1-v1",
-				RequestEncEcdhPubkey:  `{"kty":"EC"}`,
-				RequestEncMlkemPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   2,
+				RequestEncXwingPubkey: "mlkem-pub",
+				PubkeyBundleVersion:   3,
 			})
 			require.NoError(t, err)
 
@@ -622,7 +640,7 @@ func TestAuthStoreCredentialCRUD(t *testing.T) {
 	})
 }
 
-func TestAuthStoreAddCredentialRequiresEpoch(t *testing.T) {
+func TestAuthStoreAddCredentialEpoch(t *testing.T) {
 	runDBTest(t, func(t *testing.T, conn *DB) {
 		err := RunMigrations(t.Context(), conn, nil)
 		require.NoError(t, err)
@@ -640,16 +658,15 @@ func TestAuthStoreAddCredentialRequiresEpoch(t *testing.T) {
 				}
 			}
 
-			// The user is at epoch 1
+			// The user is at epoch 1, so a credential can't claim a newer one
 			err := as.AddCredential(ctx, newCredential("cred-epoch-2", 2))
 			require.ErrorIs(t, err, ErrWrappedKeyEpochChanged)
 
+			err = as.AddCredential(ctx, newCredential("cred-epoch-0", 0))
+			require.ErrorContains(t, err, "wrappedKeyEpoch must be positive")
+
 			_, err = as.AdvanceWrappedKeyEpoch(ctx, "user-1")
 			require.NoError(t, err)
-
-			// A credential created before the epoch advanced is refused
-			err = as.AddCredential(ctx, newCredential("cred-epoch-1", 1))
-			require.ErrorIs(t, err, ErrWrappedKeyEpochChanged)
 
 			err = as.AddCredential(ctx, newCredential("cred-epoch-2", 2))
 			require.NoError(t, err)
@@ -657,6 +674,14 @@ func TestAuthStoreAddCredentialRequiresEpoch(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.EqualValues(t, 2, rec.WrappedKeyEpoch)
+
+			// A credential added from a passkey that missed the password change keeps that older epoch, so it shows as not updated
+			err = as.AddCredential(ctx, newCredential("cred-epoch-1", 1))
+			require.NoError(t, err)
+			rec, err = as.GetCredentialByCredentialID(ctx, "cred-epoch-1", "user-1")
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			require.EqualValues(t, 1, rec.WrappedKeyEpoch)
 
 			err = as.AddCredential(ctx, AddCredentialInput{UserID: "user-missing", CredentialID: "cred-missing", PublicKey: `{}`, WrappedKeyEpoch: 1})
 			require.ErrorIs(t, err, ErrUserNotFound)
@@ -727,5 +752,98 @@ func TestAuthStoreGetUserByIDForUpdateSerializesEpochChanges(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, rec)
 		require.EqualValues(t, 1, rec.WrappedKeyEpoch)
+	})
+}
+
+func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		ctx := t.Context()
+
+		// Migrate only up to the level before the X-Wing request key, and add a user like an earlier release did
+		err := RunMigrationsUpTo(ctx, conn, nil, 6)
+		require.NoError(t, err)
+		_, err = conn.Exec(ctx,
+			`INSERT INTO v2_users
+				(id, display_name, status, webauthn_user_id, request_key, request_enc_ecdh_pubkey, request_enc_mlkem_pubkey,
+				anchor_es384_public_key, anchor_mldsa87_public_key, pubkey_bundle_signature_es384, pubkey_bundle_signature_mldsa87,
+				pubkey_bundle_version, ready, created_at, updated_at)
+				VALUES ('ursula', 'Ursula', 'active', 'wa-ursula', 'rk-ursula', 'ecdh', 'mlkem', 'es384', 'mldsa87', 'sig-es', 'sig-ml', 2, true, 100, 200)`,
+		)
+		require.NoError(t, err)
+
+		err = RunMigrations(ctx, conn, nil)
+		require.NoError(t, err)
+
+		// The old keys and bundle are gone, and the anchor is kept, so pins stay valid
+		user, err := conn.AuthStore().GetUserByID(ctx, "ursula")
+		require.NoError(t, err)
+		require.NotNil(t, user)
+		assert.Empty(t, user.RequestEncXwingPubkey)
+		assert.Empty(t, user.PubkeyBundleSignatureEs384)
+		assert.Empty(t, user.PubkeyBundleSignatureMldsa87)
+		assert.EqualValues(t, 0, user.PubkeyBundleVersion)
+		assert.Equal(t, "es384", user.AnchorEs384PublicKey)
+		assert.Equal(t, "mldsa87", user.AnchorMldsa87PublicKey)
+		assert.True(t, user.Ready)
+
+		// The old columns are dropped
+		var ecdh string
+		err = conn.QueryRow(ctx, `SELECT request_enc_ecdh_pubkey FROM v2_users WHERE id = 'ursula'`).Scan(&ecdh)
+		require.Error(t, err)
+		err = conn.QueryRow(ctx, `SELECT request_enc_mlkem_pubkey FROM v2_users WHERE id = 'ursula'`).Scan(&ecdh)
+		require.Error(t, err)
+	})
+}
+
+func TestSetPubkeyBundle(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		ctx := t.Context()
+		err := RunMigrations(ctx, conn, nil)
+		require.NoError(t, err)
+
+		_, err = ExecuteInTransaction(ctx, conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			as := tx.AuthStore()
+			_, rErr := as.RegisterUser(ctx, RegisterUserInput{
+				UserID:         "victor",
+				WebAuthnUserID: "wa-victor",
+				CredentialID:   "cred-victor",
+				PublicKey:      `{}`,
+			})
+			require.NoError(t, rErr)
+
+			// A user that hasn't finalized the signup can't get a bundle this way
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+			require.ErrorIs(t, rErr, ErrUserNotFound)
+
+			_, rErr = as.FinalizeSignup(ctx, FinalizeSignupInput{UserID: "victor", PubkeyBundleVersion: 3})
+			require.NoError(t, rErr)
+
+			user, rErr := as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{
+				UserID:                       "victor",
+				RequestEncXwingPubkey:        "xwing-1",
+				PubkeyBundleSignatureEs384:   "sig-es",
+				PubkeyBundleSignatureMldsa87: "sig-ml",
+				PubkeyBundleVersion:          3,
+			})
+			require.NoError(t, rErr)
+			assert.Equal(t, "xwing-1", user.RequestEncXwingPubkey)
+			assert.Equal(t, "sig-es", user.PubkeyBundleSignatureEs384)
+			assert.Equal(t, "sig-ml", user.PubkeyBundleSignatureMldsa87)
+			assert.EqualValues(t, 3, user.PubkeyBundleVersion)
+
+			// The key is set once only
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-2", PubkeyBundleVersion: 3})
+			require.ErrorIs(t, rErr, ErrPubkeyBundleAlreadySet)
+
+			user, rErr = as.GetUserByID(ctx, "victor")
+			require.NoError(t, rErr)
+			assert.Equal(t, "xwing-1", user.RequestEncXwingPubkey)
+
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "nobody", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+			require.ErrorIs(t, rErr, ErrUserNotFound)
+
+			return nil, nil
+		})
+		require.NoError(t, err)
 	})
 }

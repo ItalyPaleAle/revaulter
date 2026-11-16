@@ -71,8 +71,11 @@ func Restore(ctx context.Context, conn *db.DB, r io.Reader) error {
 		return fmt.Errorf("applying migrations to target database: %w", err)
 	}
 
-	specByName := make(map[string]tableSpec, len(backupTables))
-	for _, spec := range backupTables {
+	// The backup has the tables and columns of its own schema level, which may include some that later migrations dropped
+	// The application applies those migrations on its next startup
+	tables := tablesAtLevel(hdr.SchemaLevel)
+	specByName := make(map[string]tableSpec, len(tables))
+	for _, spec := range tables {
 		specByName[spec.name] = spec
 	}
 
@@ -179,7 +182,7 @@ func restoreTableBlock(ctx context.Context, tx *db.DbTx, kind db.BackendKind, sp
 			colSpecByName[c.name] = c
 		}
 
-		// Validate every column name from the backup stream against the known schema
+		// Validate every column name from the backup stream against the schema at the backup's level
 		// Column names cannot be parameterized, so we must ensure they are all recognized identifiers before concatenating them into SQL
 		for _, col := range tHdr.Columns {
 			if _, ok := colSpecByName[col]; !ok {

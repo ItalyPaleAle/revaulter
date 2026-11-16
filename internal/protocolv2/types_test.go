@@ -1,10 +1,13 @@
 package protocolv2
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 func TestRequestCreateBody_ValidateNote(t *testing.T) {
@@ -79,4 +82,56 @@ func TestNormalizeAndValidateKeyLabel_CaseInsensitive(t *testing.T) {
 	require.True(t, okA)
 	require.True(t, okB)
 	require.Equal(t, a, b)
+}
+
+func TestResponseEnvelopeValidate(t *testing.T) {
+	b64 := func(n int) string {
+		return base64.RawURLEncoding.EncodeToString(make([]byte, n))
+	}
+	valid := func() *ResponseEnvelope {
+		return &ResponseEnvelope{
+			TransportAlg:  TransportAlg,
+			KemCiphertext: b64(xwing.CiphertextSize),
+			Nonce:         b64(EnvelopeNonceSize),
+			Ciphertext:    b64(EnvelopeTagSize),
+		}
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		env := valid()
+		err := env.Validate()
+		require.NoError(t, err)
+	})
+
+	t.Run("normalizes base64 to base64url without padding", func(t *testing.T) {
+		env := valid()
+		env.Nonce = base64.StdEncoding.EncodeToString(make([]byte, EnvelopeNonceSize))
+		env.Ciphertext = base64.URLEncoding.EncodeToString(make([]byte, 20))
+		err := env.Validate()
+		require.NoError(t, err)
+		require.Equal(t, b64(EnvelopeNonceSize), env.Nonce)
+		require.Equal(t, b64(20), env.Ciphertext)
+	})
+
+	tests := []struct {
+		name   string
+		modify func(env *ResponseEnvelope)
+		errMsg string
+	}{
+		{name: "transport algorithm of an earlier release", modify: func(env *ResponseEnvelope) { env.TransportAlg = "ecdh-p256+mlkem768+a256gcm" }, errMsg: "unsupported transportAlg"},
+		{name: "missing KEM ciphertext", modify: func(env *ResponseEnvelope) { env.KemCiphertext = "" }, errMsg: "kemCiphertext must be"},
+		{name: "ML-KEM ciphertext only", modify: func(env *ResponseEnvelope) { env.KemCiphertext = b64(1088) }, errMsg: "kemCiphertext must be"},
+		{name: "invalid KEM ciphertext encoding", modify: func(env *ResponseEnvelope) { env.KemCiphertext = "!!" }, errMsg: "invalid kemCiphertext"},
+		{name: "nonce too short", modify: func(env *ResponseEnvelope) { env.Nonce = b64(8) }, errMsg: "nonce must be"},
+		{name: "nonce too long", modify: func(env *ResponseEnvelope) { env.Nonce = b64(24) }, errMsg: "nonce must be"},
+		{name: "ciphertext shorter than the tag", modify: func(env *ResponseEnvelope) { env.Ciphertext = b64(EnvelopeTagSize - 1) }, errMsg: "ciphertext must be"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := valid()
+			tt.modify(env)
+			err := env.Validate()
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
 }

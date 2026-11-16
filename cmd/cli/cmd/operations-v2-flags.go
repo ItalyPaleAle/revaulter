@@ -208,9 +208,11 @@ type v2OperationFlagsEncrypt struct {
 func (f *v2OperationFlagsEncrypt) BindToCommand(cmd *cobra.Command) {
 	f.BindBase(cmd)
 
-	// --algorithm and --key-label are required for encrypt
-	_ = cmd.MarkFlagRequired("algorithm")
+	// --key-label is required for encrypt, while --algorithm has a default
 	_ = cmd.MarkFlagRequired("key-label")
+	f.Algorithm = protocolv2.DefaultEncryptionAlgorithm
+	cmd.Flag("algorithm").DefValue = protocolv2.DefaultEncryptionAlgorithm
+	cmd.Flag("algorithm").Usage = "Encryption algorithm: 'XC20P' (XChaCha20-Poly1305), 'A256GCM' (AES-256-GCM), or 'C20P' (ChaCha20-Poly1305)"
 
 	cmd.Flag("format").Usage = "Output format: 'json'"
 	cmd.Flags().StringVarP(&f.Message, "message", "m", "", "The message to encrypt as a raw string (UTF-8). Mutually exclusive with --input and --json")
@@ -228,6 +230,10 @@ func (f *v2OperationFlagsEncrypt) Validate() error {
 	}
 	if f.Format != "json" {
 		return fmt.Errorf("invalid --format %q: encrypt only supports 'json'", f.Format)
+	}
+	err = validateEncryptionAlgorithmFlag(f.Algorithm)
+	if err != nil {
+		return err
 	}
 
 	// Exactly one of --message, --input, --json must be supplied
@@ -383,6 +389,12 @@ func (f *v2OperationFlagsEncrypt) FormatResult(state string, plain []byte, forma
 		return nil, errors.New("encrypt response missing value/nonce/tag")
 	}
 
+	// A result with the wrong nonce or tag size could not be decrypted later
+	err = validateNonceAndTagB64(resp.Algorithm, resp.Nonce, resp.Tag)
+	if err != nil {
+		return nil, fmt.Errorf("invalid encrypt response: %w", err)
+	}
+
 	out := encryptOutputJSON{
 		Kind:           cliEnvelopeKind,
 		Algorithm:      resp.Algorithm,
@@ -482,9 +494,19 @@ func (f *v2OperationFlagsDecrypt) Validate() error {
 			return err
 		}
 
+		err = validateEncryptionAlgorithmFlag(f.Algorithm)
+		if err != nil {
+			return err
+		}
+
 		rErr = checkDecryptInputSizes(parsed.Value, parsed.AdditionalData, "--json")
 		if rErr != nil {
 			return rErr
+		}
+
+		rErr = validateNonceAndTagB64(f.Algorithm, parsed.Nonce, parsed.Tag)
+		if rErr != nil {
+			return fmt.Errorf("--json: %w", rErr)
 		}
 
 		f.resolvedValueB64 = parsed.Value
@@ -502,11 +524,22 @@ func (f *v2OperationFlagsDecrypt) Validate() error {
 	if f.Algorithm == "" {
 		return errors.New("--algorithm is required")
 	}
+
+	err = validateEncryptionAlgorithmFlag(f.Algorithm)
+	if err != nil {
+		return err
+	}
+
 	if f.Value.String() == "" {
 		return errors.New("either --value or --json is required")
 	}
 
 	rErr := checkDecryptInputSizes(f.Value.String(), f.AdditionalData.String(), "")
+	if rErr != nil {
+		return rErr
+	}
+
+	rErr = validateNonceAndTagB64(f.Algorithm, f.Nonce.String(), f.Tag.String())
 	if rErr != nil {
 		return rErr
 	}
@@ -535,6 +568,31 @@ func checkDecryptInputSizes(valueB64, aadB64, prefix string) error {
 	}
 
 	return ensureWithinInputLimit(aadLabel, decodedSizeFromBase64(aadB64))
+}
+
+// validateEncryptionAlgorithmFlag checks that the algorithm is one supported by the encrypt and decrypt operations
+// The server checks it too, but failing here avoids a round trip
+func validateEncryptionAlgorithmFlag(algorithm string) error {
+	if !protocolv2.IsSupportedEncryptionAlgorithm(algorithm) {
+		return fmt.Errorf("unsupported encryption algorithm %q: expected 'XC20P', 'A256GCM', or 'C20P'", algorithm)
+	}
+
+	return nil
+}
+
+// validateNonceAndTagB64 decodes a base64-encoded nonce and authentication tag, and checks that they have the sizes the algorithm requires
+func validateNonceAndTagB64(algorithm string, nonceB64 string, tagB64 string) error {
+	nonce, err := utils.DecodeBase64String(nonceB64)
+	if err != nil {
+		return fmt.Errorf("invalid nonce: %w", err)
+	}
+
+	tag, err := utils.DecodeBase64String(tagB64)
+	if err != nil {
+		return fmt.Errorf("invalid tag: %w", err)
+	}
+
+	return protocolv2.ValidateEncryptionNonceAndTag(algorithm, nonce, tag)
 }
 
 func (f *v2OperationFlagsDecrypt) InnerPayload() v2OperationPayload {

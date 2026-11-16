@@ -45,7 +45,6 @@ docker run --rm \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label my-key \
-  --algorithm A256GCM \
   --value SGVsbG8
 ```
 
@@ -68,7 +67,7 @@ revaulter-cli encrypt [flags]
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
 | `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Name of the key to use: 1 to 24 letters, digits, and `_ . + -` (case-insensitive) |
-| `--algorithm` | `-a` | Yes | AEAD algorithm identifier: `A256GCM` (alias `aes-256-gcm`) or `C20P` (alias `chacha20-poly1305`) |
+| `--algorithm` | `-a` | No | AEAD algorithm identifier: `XC20P` (alias `xchacha20-poly1305`, the default), `A256GCM` (alias `aes-256-gcm`), or `C20P` (alias `chacha20-poly1305`). `A256GCM` and `C20P` are limited to about 2^32 encryptions per key label |
 | `--message` | `-m` | One of `--message`, `--input`, or `--json` is required | The message to encrypt, as a UTF-8 string |
 | `--input` | `-i` | One of `--message`, `--input`, or `--json` is required | Path to a file whose bytes will be encrypted; use `-` to read from stdin |
 | `--json` | | One of `--message`, `--input`, or `--json` is required | Path to a JSON file (or `-` to read from stdin) of shape `{"value":"<base64url>","additionalData":"<base64url>"}` (`additionaldata` is optional) |
@@ -89,7 +88,6 @@ revaulter-cli encrypt \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
-  --algorithm A256GCM \
   --message "Hello, world" \
   --note "boot unlock"
 ```
@@ -102,7 +100,6 @@ revaulter-cli encrypt \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
-  --algorithm A256GCM \
   --input ./secret.bin
 ```
 
@@ -114,7 +111,6 @@ echo '{"value":"SGVsbG8"}' | revaulter-cli encrypt \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
-  --algorithm A256GCM \
   --json -
 ```
 
@@ -135,7 +131,7 @@ revaulter-cli decrypt [flags]
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
 | `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | When not using `--json` | Name of the key used to encrypt the value |
-| `--algorithm` | `-a` | When not using `--json` | AEAD algorithm identifier used to encrypt the value: `A256GCM` (alias `aes-256-gcm`) or `C20P` (alias `chacha20-poly1305`) |
+| `--algorithm` | `-a` | When not using `--json` | AEAD algorithm identifier used to encrypt the value: `XC20P` (alias `xchacha20-poly1305`), `A256GCM` (alias `aes-256-gcm`), or `C20P` (alias `chacha20-poly1305`) |
 | `--value` | `-m` | One of `--value` or `--json` is required | The ciphertext to decrypt, base64-encoded |
 | `--tag` | `-g` | When not using `--json` | Authentication tag, base64-encoded |
 | `--nonce` | | When not using `--json` | Nonce/IV, base64-encoded |
@@ -157,7 +153,7 @@ revaulter-cli decrypt \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
-  --algorithm A256GCM \
+  --algorithm XC20P \
   --value <base64-ciphertext> \
   --nonce <base64-nonce> \
   --tag <base64-tag>
@@ -183,7 +179,7 @@ revaulter-cli decrypt \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label boot-disk \
-  --algorithm A256GCM \
+  --algorithm XC20P \
   --value <base64-ciphertext> \
   --nonce <base64-nonce> \
   --tag <base64-tag> \
@@ -501,9 +497,9 @@ To print only one of the two, set the `REVAULTER_VERIFICATION_CODE` environment 
 
 When you run `revaulter-cli encrypt`, `decrypt`, or `sign`, the CLI:
 
-1. Fetches the user's public encryption keys from the server
-2. Generates an ephemeral ECDH P-256 keypair and an ML-KEM-768 encapsulation
-3. Encrypts the request payload end-to-end to the user's public keys, together with a random verification code
+1. Fetches the user's public encryption key from the server, and checks that it's signed by the user's anchor
+2. Generates a new X-Wing (ML-KEM-768 + X25519) key pair, which the browser encrypts the response to
+3. Encrypts the request payload end-to-end to the user's public key, together with a random verification code
 4. Submits the encrypted request to the server
 5. Long-polls for the result, authenticating with the result token the server returned in step 4
 6. Decrypts the response envelope locally using its ephemeral private key

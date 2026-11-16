@@ -176,6 +176,9 @@ func (s *Server) setSessionCookie(c *gin.Context, sess *authSessionToken) error 
 	return nil
 }
 
+// sessionInfoFromUser returns the session info for a user that finalized their signup
+// The epoch of the session's passkey defaults to the user's, which is right for the passkey just created at signup
+// Callers that load the session's passkey set CredentialWrappedKeyEpoch from it; the server checks it when a passkey is added, so a value left at the default can only make that fail
 func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 	allowedIPs := user.AllowedIPs
 	if allowedIPs == nil {
@@ -187,7 +190,7 @@ func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 		requestOIDC = []db.RequestOIDCIssuer{}
 	}
 
-	return &v2AuthSessionInfo{
+	info := &v2AuthSessionInfo{
 		UserID:             user.ID,
 		DisplayName:        user.DisplayName,
 		RequestKey:         user.RequestKey,
@@ -198,20 +201,28 @@ func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 		WrappedKeyEpoch:    user.WrappedKeyEpoch,
 		AllowedIPs:         allowedIPs,
 		TTL:                max(ttl, 0),
+
+		CredentialWrappedKeyEpoch: user.WrappedKeyEpoch,
 	}
+	if user.RequestEncXwingPubkey != "" {
+		info.PubkeyBundleVersion = user.PubkeyBundleVersion
+	}
+
+	return info
 }
 
 // sessionInfoFromSignup returns the session info for a user that hasn't finalized their signup yet
 // The user has no request key, transport keys or anchor until the signup is finalized
 func sessionInfoFromSignup(signup *actors.Signup, ttl int) *v2AuthSessionInfo {
 	return &v2AuthSessionInfo{
-		UserID:             signup.UserID,
-		DisplayName:        signup.DisplayName,
-		RequestKeyEnabled:  true,
-		RequestOIDCIssuers: []db.RequestOIDCIssuer{},
-		WrappedKeyEpoch:    1,
-		AllowedIPs:         []string{},
-		TTL:                max(ttl, 0),
+		UserID:                    signup.UserID,
+		DisplayName:               signup.DisplayName,
+		RequestKeyEnabled:         true,
+		RequestOIDCIssuers:        []db.RequestOIDCIssuer{},
+		WrappedKeyEpoch:           1,
+		AllowedIPs:                []string{},
+		TTL:                       max(ttl, 0),
+		CredentialWrappedKeyEpoch: 1,
 	}
 }
 

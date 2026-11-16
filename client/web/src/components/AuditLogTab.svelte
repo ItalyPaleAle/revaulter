@@ -37,6 +37,7 @@ async function copyToClipboard(value: string) {
 const eventTypeOptions = [
     'auth.register_finish',
     'auth.finalize_signup',
+    'auth.pubkey_bundle_set',
     'auth.login_finish',
     'auth.logout',
     'auth.request_key_regenerate',

@@ -20,7 +20,7 @@ Logs are written to stderr, so the output can be piped into other commands.`,
 }
 
 func runCat(cmd *cobra.Command, args []string) error {
-	_, plaintext, err := openForCommand(cmd, args, false)
+	_, plaintext, err := openForCommand(cmd, args, false, false)
 	if err != nil {
 		return err
 	}

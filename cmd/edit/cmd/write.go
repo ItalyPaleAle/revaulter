@@ -13,8 +13,12 @@ import (
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
-// allowEmptyFlag permits replacing the contents of a file with nothing
-var allowEmptyFlag bool
+var (
+	// allowEmptyFlag permits replacing the contents of a file with nothing
+	allowEmptyFlag bool
+	// rotateKeyFlag replaces the content encryption key of an existing file with a new one
+	rotateKeyFlag bool
+)
 
 func newWriteCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -24,19 +28,26 @@ func newWriteCmd() *cobra.Command {
 
 This is the counterpart of "cat", for encrypting a file without opening an editor: it makes it possible to encrypt a file that already exists, to update one from a script, or to edit one with an editor this command cannot launch itself.
 
-If the file does not exist, a new random encryption key is generated and wrapped with Revaulter. If it does exist, its own key is unwrapped and reused, so the contents are replaced without changing the key.`,
+If the file does not exist, a new random encryption key is generated and wrapped with Revaulter. If it does exist, its own key is unwrapped and reused, so the contents are replaced without changing the key. A --key-label or --server that differs from the file's is then an error.
+
+With --rotate-key, the file gets a new random encryption key instead, wrapped with --key-label, or with the file's current label if --key-label isn't set.`,
 		Example: `  # Encrypt an existing cleartext file, then remove the original
   revaulter-edit write secrets.txt.enc < secrets.txt
 
   # Read a file, edit it with any editor, and write it back
   revaulter-edit cat secrets.txt > /tmp/secrets
   "$EDITOR" /tmp/secrets
-  revaulter-edit write secrets.txt < /tmp/secrets`,
+  revaulter-edit write secrets.txt < /tmp/secrets
+
+  # Re-encrypt a file with a new key, under a new key label
+  revaulter-edit cat secrets.txt > /tmp/secrets
+  revaulter-edit write --rotate-key --key-label prod-v2 secrets.txt < /tmp/secrets`,
 		Args: cobra.ArbitraryArgs,
 		RunE: runWrite,
 	}
 
 	cmd.Flags().BoolVar(&allowEmptyFlag, "allow-empty", false, "Allow replacing the contents of the file with nothing")
+	cmd.Flags().BoolVar(&rotateKeyFlag, "rotate-key", false, "Encrypt the file with a new key, wrapped with --key-label or the file's current label, instead of reusing its key")
 
 	return cmd
 }
@@ -59,7 +70,7 @@ func runWrite(cmd *cobra.Command, args []string) error {
 		return errors.New("refusing to write empty contents: pass --allow-empty if that is intended")
 	}
 
-	file, _, err := openForCommand(cmd, args, true)
+	file, _, err := openForCommand(cmd, args, true, rotateKeyFlag)
 	if err != nil {
 		return err
 	}

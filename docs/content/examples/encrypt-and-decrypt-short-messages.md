@@ -22,7 +22,6 @@ echo -n 'my secret message' \
     --request-key "$REQUEST_KEY" \
     --user-id "$USER_ID" \
     --key-label my-secret \
-    --algorithm A256GCM \
     --input - \
   > message.wrapped.json
 ```

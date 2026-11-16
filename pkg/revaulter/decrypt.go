@@ -16,14 +16,15 @@ import (
 type DecryptRequest struct {
 	// Logical label of the key the message was encrypted with (required)
 	KeyLabel string
-	// Algorithm the message was encrypted with, such as AlgorithmA256GCM (required)
+	// Algorithm the message was encrypted with, such as AlgorithmXC20P (required)
 	Algorithm string
 	// Encrypted message (required)
 	// Messages are limited to MaxPayloadSize bytes
 	Ciphertext []byte
-	// Nonce (or IV) the message was encrypted with
+	// Nonce (or IV) the message was encrypted with (required)
+	// It's 24 bytes for AlgorithmXC20P, and 12 bytes for AlgorithmA256GCM and AlgorithmC20P
 	Nonce []byte
-	// Authentication tag
+	// Authentication tag, 16 bytes (required)
 	Tag []byte
 	// Additional authenticated data bound to the ciphertext, if any
 	AdditionalData []byte
@@ -73,6 +74,11 @@ func (c *Client) Decrypt(ctx context.Context, req DecryptRequest) (*DecryptResul
 	}
 
 	err = ensureWithinPayloadLimit("ciphertext", len(req.Ciphertext))
+	if err != nil {
+		return nil, err
+	}
+
+	err = protocolv2.ValidateEncryptionNonceAndTag(req.Algorithm, req.Nonce, req.Tag)
 	if err != nil {
 		return nil, err
 	}

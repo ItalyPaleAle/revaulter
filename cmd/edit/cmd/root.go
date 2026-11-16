@@ -89,7 +89,8 @@ func Run() bool {
 }
 
 // openForCommand validates the flags, connects to the Revaulter server, and opens the file the command was invoked with
-func openForCommand(cmd *cobra.Command, args []string, create bool) (*encryptedFile, []byte, error) {
+// saving is set for the commands that write new contents to the file, which also create it when it doesn't exist
+func openForCommand(cmd *cobra.Command, args []string, saving bool, rotateKey bool) (*encryptedFile, []byte, error) {
 	path, err := fileArg(args)
 	if err != nil {
 		return nil, nil, err
@@ -112,6 +113,8 @@ func openForCommand(cmd *cobra.Command, args []string, create bool) (*encryptedF
 		KeyLabel:  pf.KeyLabel,
 		Algorithm: pf.Algorithm,
 		Note:      requestNote(pf.Note, path),
-		Create:    create,
+		Create:    saving,
+		Saving:    saving,
+		RotateKey: rotateKey,
 	})
 }

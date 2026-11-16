@@ -4,15 +4,13 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hkdf"
-	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // newTestClient returns a client that talks to the test server
@@ -40,24 +39,121 @@ func newTestClient(t *testing.T, srv *httptest.Server, requestKey string) *Clien
 	return client
 }
 
+// newTestRequestKey generates a static X-Wing request key to simulate the browser user's key, and returns it with the pubkey response a server sends for it
+// The response has no anchor bundle, so it's only accepted by clients that don't use the trust store
+func newTestRequestKey(t *testing.T) (*xwing.PrivateKey, map[string]any) {
+	t.Helper()
+
+	priv, err := xwing.GenerateKey()
+	require.NoError(t, err)
+
+	return priv, map[string]any{
+		"requestEncXwingPubkey": base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
+		"pubkeyBundleVersion":   protocolv2.PubkeyBundleVersion,
+	}
+}
+
+// decryptTestRequest decrypts the payload of a request body with the user's request key, like the browser does
+func decryptTestRequest(priv *xwing.PrivateKey, req operationRequestBody, aad []byte) (*protocolv2.RequestPayloadInner, error) {
+	kemCT, err := base64.RawURLEncoding.DecodeString(req.KemCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	sharedSecret, err := priv.Decapsulate(kemCT)
+	if err != nil {
+		return nil, err
+	}
+	key, err := DeriveRequestEncKey(sharedSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	nonce, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayloadNonce)
+	if err != nil {
+		return nil, err
+	}
+	ct, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayload)
+	if err != nil {
+		return nil, err
+	}
+	plaintext, err := testAESGCM(key).Open(nil, nonce, ct, aad)
+	if err != nil {
+		return nil, err
+	}
+
+	var inner protocolv2.RequestPayloadInner
+	err = json.Unmarshal(plaintext, &inner)
+	if err != nil {
+		return nil, err
+	}
+	if inner.ClientTransportKey == "" {
+		return nil, errors.New("missing client transport key")
+	}
+
+	return &inner, nil
+}
+
+// encryptTestResponse encrypts a response payload to the client's transport key, like the browser does
+func encryptTestResponse(clientTransportKey string, state string, plaintext, aad []byte) (*protocolv2.ResponseEnvelope, error) {
+	pub, err := ParseRequestEncXwingPubkey(clientTransportKey)
+	if err != nil {
+		return nil, err
+	}
+	sharedSecret, kemCT, err := pub.Encapsulate()
+	if err != nil {
+		return nil, err
+	}
+	key, err := DeriveTransportKey(sharedSecret, state)
+	if err != nil {
+		return nil, err
+	}
+
+	nonce := make([]byte, protocolv2.EnvelopeNonceSize)
+	_, err = rand.Read(nonce)
+	if err != nil {
+		return nil, err
+	}
+	ct := testAESGCM(key).Seal(nil, nonce, plaintext, aad)
+
+	return &protocolv2.ResponseEnvelope{
+		TransportAlg:  protocolv2.TransportAlg,
+		KemCiphertext: base64.RawURLEncoding.EncodeToString(kemCT),
+		Nonce:         base64.RawURLEncoding.EncodeToString(nonce),
+		Ciphertext:    base64.RawURLEncoding.EncodeToString(ct),
+		ResultType:    "bytes",
+	}, nil
+}
+
+func testAESGCM(key []byte) cipher.AEAD {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		panic(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return gcm
+}
+
+// testResponseEnvelope returns a response envelope whose fields have the right sizes, but that can't be decrypted
+func testResponseEnvelope() *protocolv2.ResponseEnvelope {
+	return &protocolv2.ResponseEnvelope{
+		TransportAlg:  protocolv2.TransportAlg,
+		KemCiphertext: base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize)),
+		Nonce:         base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
+		Ciphertext:    base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+	}
+}
+
 func TestClientExecuteRoundTrip(t *testing.T) {
 	var createSeen atomic.Bool
-	var capturedClientTransportEcdhKey protocolv2.ECP256PublicJWK
-	var capturedClientTransportMlkemKey string
+	var capturedClientTransportKey string
 	var capturedVerificationCode protocolv2.VerificationCode
 	state := "state-test-1"
 	plainResp := []byte(`{"ok":true,"value":"hello"}`)
 
-	// Generate a static ECDH key pair to simulate the browser user's key
-	userStaticEcdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	userStaticEcdhPubJWK, err := protocolv2.ECP256PublicJWKFromECDH(userStaticEcdhPriv.PublicKey())
-	require.NoError(t, err)
-
-	// Generate a static ML-KEM key pair to simulate the browser user's key
-	userStaticMlkemDK, err := mlkem.GenerateKey768()
-	require.NoError(t, err)
-	userStaticMlkemPubB64 := base64.RawURLEncoding.EncodeToString(userStaticMlkemDK.EncapsulationKey().Bytes())
+	requestKey, pubkeyResp := newTestRequestKey(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -68,12 +164,7 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			ecdhJSON, _ := json.Marshal(userStaticEcdhPubJWK)
-			resp := map[string]any{
-				"ecdhP256": json.RawMessage(ecdhJSON),
-				"mlkem768": userStaticMlkemPubB64,
-			}
-			err := json.NewEncoder(w).Encode(resp)
+			err := json.NewEncoder(w).Encode(pubkeyResp)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -98,91 +189,14 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 				http.Error(w, "unexpected request fields", http.StatusBadRequest)
 				return
 			}
-			err = req.CliEphemeralPublicKey.ValidatePublic()
-			if err != nil {
-				http.Error(w, "invalid cli ephemeral key: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			if req.MlkemCiphertext == "" {
-				http.Error(w, "missing mlkem ciphertext", http.StatusBadRequest)
-				return
-			}
 
-			// Decrypt the E2EE payload using hybrid ECDH + ML-KEM
-			cliEphPub, err := req.CliEphemeralPublicKey.ToECDHPublicKey()
+			// Decrypt the E2EE payload with the user's X-Wing request key
+			inner, err := decryptTestRequest(requestKey, req, BuildRequestEncAAD("A256GCM", "disk-key", "encrypt"))
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			ecdhShared, err := userStaticEcdhPriv.ECDH(cliEphPub)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			mlkemCT, err := base64.RawURLEncoding.DecodeString(req.MlkemCiphertext)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			mlkemShared, err := userStaticMlkemDK.Decapsulate(mlkemCT)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			combined := make([]byte, 0, len(ecdhShared)+len(mlkemShared))
-			combined = append(combined, ecdhShared...)
-			combined = append(combined, mlkemShared...)
-			aesKey, err := hkdf.Key(sha256.New, combined, nil, "revaulter/v2/request-enc", 32)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			block, err := aes.NewCipher(aesKey)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			gcm, err := cipher.NewGCM(block)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			nonce, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayloadNonce)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			ct, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayload)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aad := BuildRequestEncAAD("A256GCM", "disk-key", "encrypt")
-			plaintext, err := gcm.Open(nil, nonce, ct, aad)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			var inner protocolv2.RequestPayloadInner
-			err = json.Unmarshal(plaintext, &inner)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			err = inner.ClientTransportEcdhKey.ValidatePublic()
-			if err != nil {
-				http.Error(w, "invalid transport ecdh key: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			if inner.ClientTransportMlkemKey == "" {
-				http.Error(w, "missing transport mlkem key", http.StatusBadRequest)
-				return
-			}
-			capturedClientTransportEcdhKey = inner.ClientTransportEcdhKey
-			capturedClientTransportMlkemKey = inner.ClientTransportMlkemKey
+			capturedClientTransportKey = inner.ClientTransportKey
 			capturedVerificationCode = inner.VerificationCode
 
 			w.Header().Set("Content-Type", "application/json")
@@ -201,65 +215,7 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 				return
 			}
 
-			// ECDH key agreement for transport
-			clientEcdhPub, err := capturedClientTransportEcdhKey.ToECDHPublicKey()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			browserEcdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			ecdhShared, err := browserEcdhPriv.ECDH(clientEcdhPub)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			// ML-KEM encapsulation for transport
-			clientMlkemPubBytes, err := base64.RawURLEncoding.DecodeString(capturedClientTransportMlkemKey)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			clientMlkemPub, err := mlkem.NewEncapsulationKey768(clientMlkemPubBytes)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			mlkemShared, mlkemCT := clientMlkemPub.Encapsulate()
-
-			// Combine secrets
-			combined := make([]byte, 0, len(ecdhShared)+len(mlkemShared))
-			combined = append(combined, ecdhShared...)
-			combined = append(combined, mlkemShared...)
-			key, err := DeriveTransportKey(combined, state)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			block, err := aes.NewCipher(key)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aead, err := cipher.NewGCM(block)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			nonce := make([]byte, aead.NonceSize())
-			_, err = rand.Read(nonce)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aadBytes := BuildTransportAAD(state, "encrypt", "A256GCM")
-			ct := aead.Seal(nil, nonce, plainResp, aadBytes)
-			browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserEcdhPriv.PublicKey())
+			env, err := encryptTestResponse(capturedClientTransportKey, state, plainResp, BuildTransportAAD(state, "encrypt", "A256GCM"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -267,16 +223,9 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 
 			w.Header().Set("Content-Type", "application/json")
 			err = json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
-				State: state,
-				Done:  true,
-				ResponseEnvelope: &protocolv2.ResponseEnvelope{
-					TransportAlg:              protocolv2.TransportAlg,
-					BrowserEphemeralPublicKey: browserJWK,
-					MlkemCiphertext:           base64.RawURLEncoding.EncodeToString(mlkemCT),
-					Nonce:                     base64.RawURLEncoding.EncodeToString(nonce),
-					Ciphertext:                base64.RawURLEncoding.EncodeToString(ct),
-					ResultType:                "bytes",
-				},
+				State:            state,
+				Done:             true,
+				ResponseEnvelope: env,
 			})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -311,6 +260,92 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 	require.Equal(t, submittedCode, capturedVerificationCode)
 	require.JSONEq(t, string(plainResp), string(res.Payload))
 	require.True(t, createSeen.Load())
+}
+
+func TestClientRefusesOtherPubkeyBundleVersions(t *testing.T) {
+	tests := []struct {
+		name    string
+		resp    map[string]any
+		errMsg  string
+		created bool
+	}{
+		{
+			name:   "server from an older release",
+			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 2},
+			errMsg: "older Revaulter release",
+		},
+		{
+			name:   "server that predates bundle versions",
+			resp:   map[string]any{"userId": "user-1"},
+			errMsg: "older Revaulter release",
+		},
+		{
+			name:   "server from a newer release",
+			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 4},
+			errMsg: "upgrade the client",
+		},
+		{
+			name:   "invalid key",
+			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 3, "requestEncXwingPubkey": "AAAA"},
+			errMsg: "invalid request public key",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var created atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					created.Store(true)
+				}
+				err := json.NewEncoder(w).Encode(tt.resp)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}))
+			defer srv.Close()
+			client := newTestClient(t, srv, "request-key-123")
+
+			kp, err := NewTransportKeyPair()
+			require.NoError(t, err)
+			_, err = client.CreateRequest(t.Context(), Request{
+				Operation: "encrypt",
+				KeyLabel:  "disk-key",
+				Algorithm: "A256GCM",
+			}, kp)
+			require.ErrorContains(t, err, tt.errMsg)
+			require.False(t, created.Load())
+		})
+	}
+}
+
+func TestClientHintsOnUnsupportedRequestEncAlg(t *testing.T) {
+	_, pubkeyResp := newTestRequestKey(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"Invalid request: unsupported requestEncAlg"}`))
+			return
+		}
+		err := json.NewEncoder(w).Encode(pubkeyResp)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}))
+	defer srv.Close()
+	client := newTestClient(t, srv, "request-key-123")
+
+	kp, err := NewTransportKeyPair()
+	require.NoError(t, err)
+	_, err = client.CreateRequest(t.Context(), Request{
+		Operation: "encrypt",
+		KeyLabel:  "disk-key",
+		Algorithm: "A256GCM",
+	}, kp)
+	require.ErrorContains(t, err, "unsupported requestEncAlg")
+	require.ErrorContains(t, err, "upgrade both to the same release")
 }
 
 func TestClientGetResultFailed(t *testing.T) {
@@ -492,19 +527,9 @@ func TestClientOIDCTokenProvider(t *testing.T) {
 func TestClientGetResultStateMismatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		err := json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
-			State: "other",
-			Done:  true,
-			ResponseEnvelope: &protocolv2.ResponseEnvelope{
-				TransportAlg: protocolv2.TransportAlg,
-				BrowserEphemeralPublicKey: protocolv2.ECP256PublicJWK{
-					Kty: "EC", Crv: "P-256",
-					X: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-					Y: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-				},
-				MlkemCiphertext: base64.RawURLEncoding.EncodeToString(make([]byte, 1088)),
-				Nonce:           base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
-				Ciphertext:      base64.RawURLEncoding.EncodeToString([]byte("x")),
-			},
+			State:            "other",
+			Done:             true,
+			ResponseEnvelope: testResponseEnvelope(),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -526,8 +551,7 @@ func TestClientGetResultStateMismatch(t *testing.T) {
 // and the test verifies the signature against that same public key
 func TestClientSignAndVerify(t *testing.T) {
 	var createSeen atomic.Bool
-	var capturedClientTransportEcdhKey protocolv2.ECP256PublicJWK
-	var capturedClientTransportMlkemKey string
+	var capturedClientTransportKey string
 	var capturedDigest []byte
 	state := "state-sign-1"
 	keyLabel := "sign-label"
@@ -541,15 +565,8 @@ func TestClientSignAndVerify(t *testing.T) {
 	digest := sha256.Sum256(message)
 	digestB64 := base64.RawURLEncoding.EncodeToString(digest[:])
 
-	// Simulate the browser user's static ECDH + ML-KEM keys
-	userStaticEcdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	userStaticEcdhPubJWK, err := protocolv2.ECP256PublicJWKFromECDH(userStaticEcdhPriv.PublicKey())
-	require.NoError(t, err)
-
-	userStaticMlkemDK, err := mlkem.GenerateKey768()
-	require.NoError(t, err)
-	userStaticMlkemPubB64 := base64.RawURLEncoding.EncodeToString(userStaticMlkemDK.EncapsulationKey().Bytes())
+	// Simulate the browser user's static X-Wing request key
+	requestKey, pubkeyResp := newTestRequestKey(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -560,12 +577,7 @@ func TestClientSignAndVerify(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			ecdhJSON, _ := json.Marshal(userStaticEcdhPubJWK)
-			resp := map[string]any{
-				"ecdhP256": json.RawMessage(ecdhJSON),
-				"mlkem768": userStaticMlkemPubB64,
-			}
-			err := json.NewEncoder(w).Encode(resp)
+			err := json.NewEncoder(w).Encode(pubkeyResp)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -590,82 +602,10 @@ func TestClientSignAndVerify(t *testing.T) {
 				http.Error(w, "unexpected request fields", http.StatusBadRequest)
 				return
 			}
-			err = req.CliEphemeralPublicKey.ValidatePublic()
-			if err != nil {
-				http.Error(w, "invalid cli ephemeral key: "+err.Error(), http.StatusBadRequest)
-				return
-			}
 
-			cliEphPub, err := req.CliEphemeralPublicKey.ToECDHPublicKey()
+			inner, err := decryptTestRequest(requestKey, req, BuildRequestEncAAD(protocolv2.SigningAlgES256, keyLabel, protocolv2.OperationSign))
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			ecdhShared, err := userStaticEcdhPriv.ECDH(cliEphPub)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			mlkemCT, err := base64.RawURLEncoding.DecodeString(req.MlkemCiphertext)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			mlkemShared, err := userStaticMlkemDK.Decapsulate(mlkemCT)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			combined := make([]byte, 0, len(ecdhShared)+len(mlkemShared))
-			combined = append(combined, ecdhShared...)
-			combined = append(combined, mlkemShared...)
-			aesKey, err := hkdf.Key(sha256.New, combined, nil, "revaulter/v2/request-enc", 32)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			block, err := aes.NewCipher(aesKey)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			gcm, err := cipher.NewGCM(block)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			nonce, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayloadNonce)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			ct, err := base64.RawURLEncoding.DecodeString(req.EncryptedPayload)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aad := BuildRequestEncAAD(protocolv2.SigningAlgES256, keyLabel, protocolv2.OperationSign)
-			plaintext, err := gcm.Open(nil, nonce, ct, aad)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			var inner protocolv2.RequestPayloadInner
-			err = json.Unmarshal(plaintext, &inner)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			err = inner.ClientTransportEcdhKey.ValidatePublic()
-			if err != nil {
-				http.Error(w, "invalid transport ecdh key: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			if inner.ClientTransportMlkemKey == "" {
-				http.Error(w, "missing transport mlkem key", http.StatusBadRequest)
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 
@@ -680,8 +620,7 @@ func TestClientSignAndVerify(t *testing.T) {
 				return
 			}
 			capturedDigest = gotDigest
-			capturedClientTransportEcdhKey = inner.ClientTransportEcdhKey
-			capturedClientTransportMlkemKey = inner.ClientTransportMlkemKey
+			capturedClientTransportKey = inner.ClientTransportKey
 
 			w.Header().Set("Content-Type", "application/json")
 			err = json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
@@ -723,62 +662,7 @@ func TestClientSignAndVerify(t *testing.T) {
 			}
 
 			// Transport encryption back to the CLI
-			clientEcdhPub, err := capturedClientTransportEcdhKey.ToECDHPublicKey()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			browserEcdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			ecdhShared, err := browserEcdhPriv.ECDH(clientEcdhPub)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			clientMlkemPubBytes, err := base64.RawURLEncoding.DecodeString(capturedClientTransportMlkemKey)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			clientMlkemPub, err := mlkem.NewEncapsulationKey768(clientMlkemPubBytes)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			mlkemShared, mlkemCT := clientMlkemPub.Encapsulate()
-
-			combined := make([]byte, 0, len(ecdhShared)+len(mlkemShared))
-			combined = append(combined, ecdhShared...)
-			combined = append(combined, mlkemShared...)
-			key, err := DeriveTransportKey(combined, state)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-
-			block, err := aes.NewCipher(key)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aead, err := cipher.NewGCM(block)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			nonce := make([]byte, aead.NonceSize())
-			_, err = rand.Read(nonce)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			aadBytes := BuildTransportAAD(state, protocolv2.OperationSign, protocolv2.SigningAlgES256)
-			ct := aead.Seal(nil, nonce, respPayload, aadBytes)
-			browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserEcdhPriv.PublicKey())
+			env, err := encryptTestResponse(capturedClientTransportKey, state, respPayload, BuildTransportAAD(state, protocolv2.OperationSign, protocolv2.SigningAlgES256))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -786,16 +670,9 @@ func TestClientSignAndVerify(t *testing.T) {
 
 			w.Header().Set("Content-Type", "application/json")
 			err = json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
-				State: state,
-				Done:  true,
-				ResponseEnvelope: &protocolv2.ResponseEnvelope{
-					TransportAlg:              protocolv2.TransportAlg,
-					BrowserEphemeralPublicKey: browserJWK,
-					MlkemCiphertext:           base64.RawURLEncoding.EncodeToString(mlkemCT),
-					Nonce:                     base64.RawURLEncoding.EncodeToString(nonce),
-					Ciphertext:                base64.RawURLEncoding.EncodeToString(ct),
-					ResultType:                "bytes",
-				},
+				State:            state,
+				Done:             true,
+				ResponseEnvelope: env,
 			})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -858,33 +735,53 @@ func TestClientSignAndVerify(t *testing.T) {
 }
 
 func TestClientGetResultRejectsMalformedEnvelope(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		err := json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
-			State: "s1",
-			Done:  true,
-			ResponseEnvelope: &protocolv2.ResponseEnvelope{
-				TransportAlg: protocolv2.TransportAlg,
-				BrowserEphemeralPublicKey: protocolv2.ECP256PublicJWK{
-					Kty: "EC", Crv: "P-256",
-					X: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-					Y: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-					D: "forbidden",
-				},
-				MlkemCiphertext: base64.RawURLEncoding.EncodeToString(make([]byte, 1088)),
-				Nonce:           base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
-				Ciphertext:      base64.RawURLEncoding.EncodeToString([]byte("x")),
-			},
-		})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-	}))
-	defer srv.Close()
-	client := newTestClient(t, srv, "request-key-123")
+	tests := []struct {
+		name   string
+		modify func(env *protocolv2.ResponseEnvelope)
+		errMsg string
+	}{
+		{name: "transport algorithm from an older release", modify: func(env *protocolv2.ResponseEnvelope) { env.TransportAlg = "ecdh-p256+mlkem768+a256gcm" }, errMsg: "unsupported transportAlg"},
+		{name: "short KEM ciphertext", modify: func(env *protocolv2.ResponseEnvelope) {
+			env.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize-1))
+		}, errMsg: "kemCiphertext must be"},
+		{name: "short nonce", modify: func(env *protocolv2.ResponseEnvelope) {
+			env.Nonce = base64.RawURLEncoding.EncodeToString(make([]byte, 8))
+		}, errMsg: "nonce must be"},
+		{name: "ciphertext shorter than the tag", modify: func(env *protocolv2.ResponseEnvelope) {
+			env.Ciphertext = base64.RawURLEncoding.EncodeToString(make([]byte, 15))
+		}, errMsg: "ciphertext must be"},
+		{name: "low-order X25519 point", modify: func(env *protocolv2.ResponseEnvelope) {}, errMsg: "low order point"},
+		{name: "envelope encrypted to another key", modify: func(env *protocolv2.ResponseEnvelope) {
+			other, err := NewTransportKeyPair()
+			require.NoError(t, err)
+			encrypted, err := encryptTestResponse(other.Public, "s1", []byte("{}"), BuildTransportAAD("s1", "", "A256GCM"))
+			require.NoError(t, err)
+			*env = *encrypted
+		}, errMsg: "failed to decrypt envelope"},
+	}
 
-	kp, err := NewTransportKeyPair()
-	require.NoError(t, err)
-	_, err = client.GetResult(t.Context(), &PendingRequest{State: "s1"}, kp, BuildTransportAAD("s1", "", "A256GCM"), 0)
-	require.Error(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := testResponseEnvelope()
+			tt.modify(env)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				err := json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
+					State:            "s1",
+					Done:             true,
+					ResponseEnvelope: env,
+				})
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}))
+			defer srv.Close()
+			client := newTestClient(t, srv, "request-key-123")
+
+			kp, err := NewTransportKeyPair()
+			require.NoError(t, err)
+			_, err = client.GetResult(t.Context(), &PendingRequest{State: "s1"}, kp, BuildTransportAAD("s1", "", "A256GCM"), 0)
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
 }

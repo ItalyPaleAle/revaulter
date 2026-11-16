@@ -71,44 +71,92 @@ func TestNewValidatesOptions(t *testing.T) {
 }
 
 func TestEncryptDecryptRoundTrip(t *testing.T) {
-	srv, client := newTestClient(t)
+	tests := []struct {
+		algorithm         string
+		expectedAlgorithm string
+		nonceSize         int
+	}{
+		{algorithm: AlgorithmXC20P, expectedAlgorithm: AlgorithmXC20P, nonceSize: 24},
+		{algorithm: AlgorithmA256GCM, expectedAlgorithm: AlgorithmA256GCM, nonceSize: 12},
+		{algorithm: AlgorithmC20P, expectedAlgorithm: AlgorithmC20P, nonceSize: 12},
+		// An empty algorithm selects the default
+		{algorithm: "", expectedAlgorithm: DefaultEncryptionAlgorithm, nonceSize: 24},
+	}
+
+	for _, tt := range tests {
+		t.Run("algorithm "+tt.expectedAlgorithm+" "+tt.algorithm, func(t *testing.T) {
+			srv, client := newTestClient(t)
+			ctx := t.Context()
+
+			plaintext := []byte("hello revaulter")
+			aad := []byte("bound metadata")
+
+			enc, err := client.Encrypt(ctx, EncryptRequest{
+				KeyLabel:       "My-Key",
+				Algorithm:      tt.algorithm,
+				Plaintext:      plaintext,
+				AdditionalData: aad,
+				Note:           "test note",
+			})
+			require.NoError(t, err)
+			require.Equal(t, "my-key", enc.KeyLabel, "key labels are normalized to lowercase")
+			require.Equal(t, tt.expectedAlgorithm, enc.Algorithm)
+			require.NotEmpty(t, enc.Ciphertext)
+			require.Len(t, enc.Nonce, tt.nonceSize)
+			require.Len(t, enc.Tag, 16)
+			require.Equal(t, aad, enc.AdditionalData)
+			require.NotEmpty(t, enc.State)
+			require.NotEqual(t, plaintext, enc.Ciphertext)
+
+			require.Equal(t, "test note", srv.LastNote())
+			require.True(t, strings.HasPrefix(srv.LastUserAgent(), "RevaulterGo/"), "unexpected user agent: %s", srv.LastUserAgent())
+			require.True(t, strings.HasPrefix(srv.LastResultAuthorization(), "ResultToken rvr_"), "the result should be retrieved with the result token")
+
+			dec, err := client.Decrypt(ctx, DecryptRequest{
+				KeyLabel:       "my-key",
+				Algorithm:      enc.Algorithm,
+				Ciphertext:     enc.Ciphertext,
+				Nonce:          enc.Nonce,
+				Tag:            enc.Tag,
+				AdditionalData: enc.AdditionalData,
+			})
+			require.NoError(t, err)
+			require.Equal(t, plaintext, dec.Plaintext)
+			require.Equal(t, "my-key", dec.KeyLabel)
+		})
+	}
+}
+
+func TestDecryptValidatesNonceAndTag(t *testing.T) {
+	_, client := newTestClient(t)
 	ctx := t.Context()
 
-	plaintext := []byte("hello revaulter")
-	aad := []byte("bound metadata")
+	tests := []struct {
+		name      string
+		algorithm string
+		nonce     []byte
+		tag       []byte
+		expectErr string
+	}{
+		{name: "12-byte nonce for XC20P", algorithm: AlgorithmXC20P, nonce: make([]byte, 12), tag: make([]byte, 16), expectErr: "nonce for XC20P must be 24 bytes, got 12"},
+		{name: "24-byte nonce for A256GCM", algorithm: AlgorithmA256GCM, nonce: make([]byte, 24), tag: make([]byte, 16), expectErr: "nonce for A256GCM must be 12 bytes, got 24"},
+		{name: "missing nonce", algorithm: AlgorithmC20P, tag: make([]byte, 16), expectErr: "nonce for C20P must be 12 bytes, got 0"},
+		{name: "short tag", algorithm: AlgorithmA256GCM, nonce: make([]byte, 12), tag: make([]byte, 4), expectErr: "authentication tag for A256GCM must be 16 bytes, got 4"},
+		{name: "missing tag", algorithm: AlgorithmXC20P, nonce: make([]byte, 24), expectErr: "authentication tag for XC20P must be 16 bytes, got 0"},
+	}
 
-	enc, err := client.Encrypt(ctx, EncryptRequest{
-		KeyLabel:       "My-Key",
-		Algorithm:      AlgorithmA256GCM,
-		Plaintext:      plaintext,
-		AdditionalData: aad,
-		Note:           "test note",
-	})
-	require.NoError(t, err)
-	require.Equal(t, "my-key", enc.KeyLabel, "key labels are normalized to lowercase")
-	require.Equal(t, AlgorithmA256GCM, enc.Algorithm)
-	require.NotEmpty(t, enc.Ciphertext)
-	require.Len(t, enc.Nonce, 12)
-	require.Len(t, enc.Tag, 16)
-	require.Equal(t, aad, enc.AdditionalData)
-	require.NotEmpty(t, enc.State)
-	require.NotEqual(t, plaintext, enc.Ciphertext)
-
-	require.Equal(t, "test note", srv.LastNote())
-	require.True(t, strings.HasPrefix(srv.LastUserAgent(), "RevaulterGo/"), "unexpected user agent: %s", srv.LastUserAgent())
-	require.True(t, strings.HasPrefix(srv.LastResultAuthorization(), "ResultToken rvr_"), "the result should be retrieved with the result token")
-
-	dec, err := client.Decrypt(ctx, DecryptRequest{
-		KeyLabel:       "my-key",
-		Algorithm:      AlgorithmA256GCM,
-		Ciphertext:     enc.Ciphertext,
-		Nonce:          enc.Nonce,
-		Tag:            enc.Tag,
-		AdditionalData: enc.AdditionalData,
-	})
-	require.NoError(t, err)
-	require.Equal(t, plaintext, dec.Plaintext)
-	require.Equal(t, "my-key", dec.KeyLabel)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := client.Decrypt(ctx, DecryptRequest{
+				KeyLabel:   "my-key",
+				Algorithm:  tt.algorithm,
+				Ciphertext: []byte("ciphertext"),
+				Nonce:      tt.nonce,
+				Tag:        tt.tag,
+			})
+			require.ErrorContains(t, err, tt.expectErr)
+		})
+	}
 }
 
 func TestOnRequestSubmitted(t *testing.T) {

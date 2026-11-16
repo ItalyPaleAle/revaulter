@@ -439,7 +439,7 @@ const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ?
                     <div>
                         <div class="text-sm font-medium text-neutral-900 dark:text-neutral-50">Allowed IPs</div>
                         <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-                            One IP or CIDR per line. Leave empty to allow requests from any IP.
+                            One IP or CIDR per line, up to 32. Leave empty to allow requests from any IP.
                         </p>
                     </div>
 

@@ -5,6 +5,8 @@ weight: 25
 
 Revaulter is distributed as a container image and runs as a single-container service. With PostgreSQL, you can also run [multiple replicas](/docs/multiple-replicas/).
 
+If you're upgrading a server from v2, see [Upgrading to v3](/docs/upgrading-to-v3/).
+
 ## Requirements
 
 - A container runtime (Docker, Podman, etc.)
@@ -276,7 +278,7 @@ After starting Revaulter:
 2. Create an account: registration uses WebAuthn, so you'll need a passkey-capable authenticator with PRF support.
    > Finish creating the account within 24 hours of registering the passkey, or you'll need to start over.
 3. After registration, the UI shows your **request key**, which the CLI uses to send you requests. You can also find it under **Settings → Request auth**.
-4. Optionally, restrict the IP addresses that can use your account under **Settings → Firewall**.
+4. Optionally, restrict the IP addresses that can use your account under **Settings → Firewall** (up to 32 addresses or ranges).
 
 > By default, only the first account can be created, and account creation turns off once it exists. Create your account before anyone else can reach the server.
 > To create more accounts, set `disableSignup: false` while you create them, then remove it or set it to `true`. Anyone who can reach the server can create an account while it's `false`.

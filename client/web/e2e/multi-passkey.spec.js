@@ -209,6 +209,64 @@ test('changing the password on one passkey leaves the other on the old password 
     }
 })
 
+test('a passkey added from a passkey that missed a password change keeps the old password and shows as not updated', async ({
+    page,
+}) => {
+    const manager = await createPasskeyManager(page)
+
+    try {
+        const firstId = await registerWithManager(page, manager, 'Multi Passkey Stale Source')
+        const oldPassword = 'hunter2'
+        await page.getByLabel('Password', { exact: true }).fill(oldPassword)
+        await page.getByLabel('Confirm password').fill(oldPassword)
+        await page.getByRole('button', { name: 'Save password' }).click()
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        const secondId = await manager.addAuthenticator({ active: false })
+        await manager.setActive(secondId)
+        await addPasskeyThroughSettings(page, manager, 'Second Passkey')
+
+        // Change the password with the first passkey, so the second one misses the change
+        await signOutThroughUI(page)
+        await signInWithAuthenticator(page, manager, firstId)
+        await expect(page.getByRole('heading', { name: 'Unlock with your password' })).toBeVisible()
+        await unlockWithPassword(page, oldPassword)
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+        await setPasswordThroughSettings(page, 'hunter3')
+
+        // Add a third passkey while signed in with the second one, which still uses the old password
+        await signOutThroughUI(page)
+        await signInWithAuthenticator(page, manager, secondId)
+        await expect(page.getByRole('heading', { name: 'Unlock with your password' })).toBeVisible()
+        await unlockWithPassword(page, oldPassword)
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+        const thirdId = await manager.addAuthenticator({ active: false })
+        await manager.setActive(thirdId)
+        await addPasskeyThroughSettings(page, manager, 'Third Passkey')
+
+        // The third passkey is wrapped with the old password, so settings show it as not updated, like the second one
+        await openSettingsTab(page, 'Passkeys')
+        const staleNotice = 'Not updated by your last password change'
+        await expect(
+            page.getByText('Third Passkey', { exact: true }).locator('..').getByText(staleNotice)
+        ).toBeVisible()
+        await expect(
+            page.getByText('Second Passkey', { exact: true }).locator('..').getByText(staleNotice)
+        ).toBeVisible()
+        await expect(page.getByText(staleNotice)).toHaveCount(2)
+        await page.getByRole('button', { name: 'Close settings' }).click()
+
+        // And it unlocks with the old password
+        await signOutThroughUI(page)
+        await signInWithAuthenticator(page, manager, thirdId)
+        await expect(page.getByRole('heading', { name: 'Unlock with your password' })).toBeVisible()
+        await unlockWithPassword(page, oldPassword)
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+    } finally {
+        await manager.dispose()
+    }
+})
+
 test('changing the password and deleting a passkey are confirmed with a passkey', async ({ page }) => {
     const manager = await createPasskeyManager(page)
 

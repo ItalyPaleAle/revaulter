@@ -22,7 +22,6 @@ You can use Revaulter to protect the encryption key of a LUKS volume. Instead of
       --request-key AbCdEf0123456789GhIj \
       --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label boot-disk \
-      --algorithm A256GCM \
       --input /tmp/disk-key.bin \
       > /etc/revaulter/boot-disk.json
     ```

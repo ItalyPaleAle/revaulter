@@ -1,15 +1,28 @@
 package protocolv2
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/italypaleale/revaulter/internal/utils"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
-const TransportAlg = "ecdh-p256+mlkem768+a256gcm"
+// TransportAlg identifies how request and response envelopes are encrypted: an X-Wing (MLKEM768-X25519) shared secret, expanded with HKDF-SHA256 into an AES-256-GCM key
+// It's both the requestEncAlg of request envelopes and the transportAlg of response envelopes
+const TransportAlg = "xwing+a256gcm"
+
+// Sizes of the fields of request and response envelopes
+const (
+	// EnvelopeNonceSize is the size of the AES-256-GCM nonce
+	EnvelopeNonceSize = 12
+	// EnvelopeTagSize is the size of the AES-256-GCM tag at the end of the ciphertext
+	EnvelopeTagSize = 16
+)
 
 // Operation identifiers used in RequestCreateBody
 const (
@@ -57,15 +70,10 @@ func NormalizeSigningAlgorithm(alg string) (canonical string, ok bool) {
 }
 
 // IsSupportedEncryptionAlgorithm reports whether alg is an encryption algorithm accepted by the server for the "encrypt" / "decrypt" operations
-// The check is case-insensitive on the dashes and uppercase forms; comparison happens after lowercasing the input
+// The check is case-insensitive, and accepts the same spellings as NormalizeEncryptionAlgorithm
 func IsSupportedEncryptionAlgorithm(alg string) bool {
-	switch strings.ToLower(alg) {
-	case "a256gcm", "aes-256-gcm", "aes256gcm",
-		"c20p", "chacha20-poly1305", "chacha20poly1305":
-		return true
-	default:
-		return false
-	}
+	_, ok := NormalizeEncryptionAlgorithm(alg)
+	return ok
 }
 
 type RequestCreateBody struct {
@@ -76,11 +84,11 @@ type RequestCreateBody struct {
 	Note    string `json:"note,omitempty"`
 
 	// E2EE envelope (opaque to server)
-	RequestEncAlg         string          `json:"requestEncAlg"`
-	CliEphemeralPublicKey ECP256PublicJWK `json:"cliEphemeralPublicKey"`
-	MlkemCiphertext       string          `json:"mlkemCiphertext"`
-	EncryptedPayloadNonce string          `json:"encryptedPayloadNonce"`
-	EncryptedPayload      string          `json:"encryptedPayload"`
+	// The KEM ciphertext encapsulates the key to the user's X-Wing request key
+	RequestEncAlg         string `json:"requestEncAlg"`
+	KemCiphertext         string `json:"kemCiphertext"`
+	EncryptedPayloadNonce string `json:"encryptedPayloadNonce"`
+	EncryptedPayload      string `json:"encryptedPayload"`
 }
 
 // ValidateNote validates the Note property
@@ -156,69 +164,79 @@ func (r *RequestCreateBody) GetTimeout() time.Duration {
 // RequestPayloadInner is the plaintext payload encrypted inside the E2EE envelope
 // It is serialized to JSON by the CLI before encryption and deserialized by the browser after decryption
 type RequestPayloadInner struct {
-	Value                   string           `json:"value,omitempty"`
-	Nonce                   string           `json:"nonce,omitempty"`
-	Tag                     string           `json:"tag,omitempty"`
-	AdditionalData          string           `json:"additionalData,omitempty"`
-	ClientTransportEcdhKey  ECP256PublicJWK  `json:"clientTransportEcdhKey"`
-	ClientTransportMlkemKey string           `json:"clientTransportMlkemKey"`
-	VerificationCode        VerificationCode `json:"verificationCode,omitempty"` // Empty for requests made by older clients
+	Value              string           `json:"value,omitempty"`
+	Nonce              string           `json:"nonce,omitempty"`
+	Tag                string           `json:"tag,omitempty"`
+	AdditionalData     string           `json:"additionalData,omitempty"`
+	ClientTransportKey string           `json:"clientTransportKey"`
+	VerificationCode   VerificationCode `json:"verificationCode,omitempty"`
 }
 
 // RequestEncEnvelope is the E2EE envelope stored by the server and forwarded to the browser
 // The server cannot decrypt it
 type RequestEncEnvelope struct {
-	CliEphemeralPublicKey ECP256PublicJWK `json:"cliEphemeralPublicKey"`
-	MlkemCiphertext       string          `json:"mlkemCiphertext"`
-	Nonce                 string          `json:"nonce"`
-	Ciphertext            string          `json:"ciphertext"`
+	KemCiphertext string `json:"kemCiphertext"`
+	Nonce         string `json:"nonce"`
+	Ciphertext    string `json:"ciphertext"`
 }
 
 type ResponseEnvelope struct {
-	TransportAlg              string          `json:"transportAlg"`
-	BrowserEphemeralPublicKey ECP256PublicJWK `json:"browserEphemeralPublicKey"`
-	MlkemCiphertext           string          `json:"mlkemCiphertext"`
-	Nonce                     string          `json:"nonce"`
-	Ciphertext                string          `json:"ciphertext"`
-	ResultType                string          `json:"resultType,omitempty"`
+	TransportAlg  string `json:"transportAlg"`
+	KemCiphertext string `json:"kemCiphertext"`
+	Nonce         string `json:"nonce"`
+	Ciphertext    string `json:"ciphertext"`
+	ResultType    string `json:"resultType,omitempty"`
 }
 
-// Validate the request object
+// Validate the response envelope, and normalize its base64 fields to base64url without padding
 func (env *ResponseEnvelope) Validate() error {
 	if env.TransportAlg != TransportAlg {
 		return errors.New("unsupported transportAlg")
 	}
 
-	// Validate the browser's ephemeral ECDH public key
-	err := env.BrowserEphemeralPublicKey.ValidatePublic()
+	kemCiphertext, nonce, ciphertext, err := ValidateEnvelopeFields(env.KemCiphertext, env.Nonce, env.Ciphertext)
 	if err != nil {
 		return err
 	}
 
-	// Validate ML-KEM ciphertext
-	if env.MlkemCiphertext == "" {
-		return errors.New("missing mlkemCiphertext")
-	}
-	_, err = utils.DecodeBase64String(env.MlkemCiphertext)
-	if err != nil {
-		return errors.New("invalid mlkemCiphertext format")
-	}
+	env.KemCiphertext = kemCiphertext
+	env.Nonce = nonce
+	env.Ciphertext = ciphertext
 
-	// Validate required fields
-	if env.Nonce == "" || env.Ciphertext == "" {
-		return errors.New("nonce and ciphertext are required")
-	}
-
-	// Validate base64-encoded fields
-	_, err = utils.DecodeBase64String(env.Nonce)
-	if err != nil {
-		return errors.New("invalid nonce format")
-	}
-	_, err = utils.DecodeBase64String(env.Ciphertext)
-	if err != nil {
-		return errors.New("invalid ciphertext format")
-	}
 	return nil
+}
+
+// ValidateEnvelopeFields checks the sizes of the KEM ciphertext, the nonce, and the ciphertext of a request or response envelope
+// It returns the three values encoded as base64url without padding
+func ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext string) (kemCiphertextB64 string, nonceB64 string, ciphertextB64 string, err error) {
+	kemCiphertextBytes, err := utils.DecodeBase64String(kemCiphertext)
+	if err != nil {
+		return "", "", "", errors.New("invalid kemCiphertext format")
+	}
+	if len(kemCiphertextBytes) != xwing.CiphertextSize {
+		return "", "", "", fmt.Errorf("kemCiphertext must be %d bytes", xwing.CiphertextSize)
+	}
+
+	nonceBytes, err := utils.DecodeBase64String(nonce)
+	if err != nil {
+		return "", "", "", errors.New("invalid nonce format")
+	}
+	if len(nonceBytes) != EnvelopeNonceSize {
+		return "", "", "", fmt.Errorf("nonce must be %d bytes", EnvelopeNonceSize)
+	}
+
+	ciphertextBytes, err := utils.DecodeBase64String(ciphertext)
+	if err != nil {
+		return "", "", "", errors.New("invalid ciphertext format")
+	}
+	if len(ciphertextBytes) < EnvelopeTagSize {
+		return "", "", "", fmt.Errorf("ciphertext must be at least %d bytes", EnvelopeTagSize)
+	}
+
+	kemCiphertextB64 = base64.RawURLEncoding.EncodeToString(kemCiphertextBytes)
+	nonceB64 = base64.RawURLEncoding.EncodeToString(nonceBytes)
+	ciphertextB64 = base64.RawURLEncoding.EncodeToString(ciphertextBytes)
+	return kemCiphertextB64, nonceB64, ciphertextB64, nil
 }
 
 // RequestCreateResponse is the response to a request to create an operation

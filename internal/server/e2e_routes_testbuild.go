@@ -6,9 +6,6 @@ package server
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/mlkem"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,7 +22,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const e2eHeaderToken = "x-revaulter-e2e-token" // #nosec G101 -- Header name
@@ -138,6 +135,7 @@ func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
 		group.POST("/seed-session", s.RouteE2ESeedSession)
 		group.POST("/seed-request", s.RouteE2ESeedRequest)
 		group.POST("/seed-credential", s.RouteE2ESeedCredential)
+		group.POST("/clear-request-key", s.RouteE2EClearRequestKey)
 		group.GET("/request/:state", s.RouteE2EGetRequest)
 		group.GET("/request/:state/result", s.RouteE2EGetRequestResult)
 	}
@@ -152,6 +150,32 @@ func init() {
 	}
 
 	testRoutes = append(testRoutes, AddE2ETestRoutes(token))
+}
+
+// RouteE2EClearRequestKey is the handler for POST /__e2e__/clear-request-key
+// It removes the user's request key and pubkey bundle like the migration to v3 does, so the user looks like one created by an earlier release
+func (s *Server) RouteE2EClearRequestKey(c *gin.Context) {
+	var req struct {
+		UserID string `json:"userId"`
+	}
+	err := c.ShouldBindJSON(&req)
+	if err != nil || req.UserID == "" {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "userId is required"))
+		return
+	}
+
+	_, err = s.db.Exec(c.Request.Context(),
+		`UPDATE v2_users SET request_enc_xwing_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 0 WHERE id = $1`,
+		req.UserID,
+	)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, e2eOKResponse{
+		OK: true,
+	})
 }
 
 // RouteE2EReset is the handler for POST /__e2e__/reset
@@ -226,15 +250,7 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 			}
 
 			if !user.Ready {
-				requestEncPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-				if err != nil {
-					return nil, err
-				}
-				requestEncJWK, err := protocolv2.ECP256PublicJWKFromECDH(requestEncPriv.PublicKey())
-				if err != nil {
-					return nil, err
-				}
-				requestEncJWKJSON, err := json.Marshal(requestEncJWK)
+				requestEncPriv, err := xwing.GenerateKey()
 				if err != nil {
 					return nil, err
 				}
@@ -253,9 +269,8 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 					db.FinalizeSignupInput{
 						UserID:                req.UserID,
 						WrappedPrimaryKey:     wrappedKey,
-						RequestEncEcdhPubkey:  string(requestEncJWKJSON),
-						RequestEncMlkemPubkey: base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-pubkey-" + req.UserID)),
-						PubkeyBundleVersion:   2,
+						RequestEncXwingPubkey: base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
+						PubkeyBundleVersion:   protocolv2.PubkeyBundleVersion,
 					},
 				)
 				if err != nil && !errors.Is(err, db.ErrAlreadyFinalized) {
@@ -426,24 +441,11 @@ func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedReques
 	if err != nil {
 		return "", err
 	}
-	if user == nil || user.RequestEncEcdhPubkey == "" || user.RequestEncMlkemPubkey == "" {
-		return "", NewResponseError(http.StatusBadRequest, "The user has no request keys")
+	if user == nil || user.RequestEncXwingPubkey == "" {
+		return "", NewResponseError(http.StatusBadRequest, "The user has no request key")
 	}
 
-	var ecdhJWK protocolv2.ECP256PublicJWK
-	err = json.Unmarshal([]byte(user.RequestEncEcdhPubkey), &ecdhJWK)
-	if err != nil {
-		return "", err
-	}
-	ecdhPub, err := ecdhJWK.ToECDHPublicKey()
-	if err != nil {
-		return "", err
-	}
-	mlkemBytes, err := utils.DecodeBase64String(user.RequestEncMlkemPubkey)
-	if err != nil {
-		return "", err
-	}
-	mlkemPub, err := mlkem.NewEncapsulationKey768(mlkemBytes)
+	xwingPub, err := clientcore.ParseRequestEncXwingPubkey(user.RequestEncXwingPubkey)
 	if err != nil {
 		return "", err
 	}
@@ -453,22 +455,20 @@ func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedReques
 		return "", err
 	}
 	inner := protocolv2.RequestPayloadInner{
-		Value:                   req.Payload.Value,
-		ClientTransportEcdhKey:  kp.EcdhPublic,
-		ClientTransportMlkemKey: kp.MlkemPublic,
-		VerificationCode:        protocolv2.VerificationCode(req.Payload.VerificationCode),
+		Value:              req.Payload.Value,
+		ClientTransportKey: kp.Public,
+		VerificationCode:   protocolv2.VerificationCode(req.Payload.VerificationCode),
 	}
 	aad := clientcore.BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
-	cliEphPub, mlkemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(ecdhPub, mlkemPub, inner, aad)
+	kemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(xwingPub, inner, aad)
 	if err != nil {
 		return "", err
 	}
 
 	env, err := json.Marshal(protocolv2.RequestEncEnvelope{
-		CliEphemeralPublicKey: cliEphPub,
-		MlkemCiphertext:       mlkemCiphertext,
-		Nonce:                 nonce,
-		Ciphertext:            ciphertext,
+		KemCiphertext: kemCiphertext,
+		Nonce:         nonce,
+		Ciphertext:    ciphertext,
 	})
 	if err != nil {
 		return "", err
@@ -506,7 +506,7 @@ func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 	// Create the request in the user's actor, without an audit event
 	ctx := c.Request.Context()
 	now := time.Now().UTC()
-	encryptedRequest := `{"cliEphemeralPublicKey":{"kty":"EC","crv":"P-256","x":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"mlkemCiphertext":"dGVzdC1tbGtlbS1jaXBoZXJ0ZXh0","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQ"}`
+	encryptedRequest := `{"kemCiphertext":"dGVzdC1rZW0tY2lwaGVydGV4dA","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQ"}`
 	if req.Payload != nil {
 		encryptedRequest, err = s.e2eEncryptRequestPayload(ctx, req)
 		if err != nil {
@@ -544,17 +544,11 @@ func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 		_, err = userActor.Cancel(ctx, req.State, nil)
 	case string(db.V2RequestStatusCompleted):
 		envJSON, _ := json.Marshal(protocolv2.ResponseEnvelope{
-			TransportAlg: protocolv2.TransportAlg,
-			BrowserEphemeralPublicKey: protocolv2.ECP256PublicJWK{
-				Kty: "EC",
-				Crv: "P-256",
-				X:   "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-				Y:   "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-			},
-			MlkemCiphertext: "dGVzdC1yZXNwb25zZS1tbGtlbS1jaXBoZXJ0ZXh0",
-			Nonce:           "MTIzNDU2Nzg5MDEy",
-			Ciphertext:      "dGVzdC1yZXNwb25zZS1jaXBoZXJ0ZXh0",
-			ResultType:      "bytes",
+			TransportAlg:  protocolv2.TransportAlg,
+			KemCiphertext: "dGVzdC1yZXNwb25zZS1rZW0tY2lwaGVydGV4dA",
+			Nonce:         "MTIzNDU2Nzg5MDEy",
+			Ciphertext:    "dGVzdC1yZXNwb25zZS1jaXBoZXJ0ZXh0",
+			ResultType:    "bytes",
 		})
 		_, err = userActor.Confirm(ctx, req.State, string(envJSON), nil)
 	case string(db.V2RequestStatusExpired):

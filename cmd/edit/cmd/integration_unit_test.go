@@ -38,7 +38,7 @@ func TestFileRoundTripThroughRevaulter(t *testing.T) {
 		Path:      path,
 		Server:    srv.URL,
 		KeyLabel:  "notes",
-		Algorithm: revaulter.AlgorithmA256GCM,
+		Algorithm: revaulter.AlgorithmXC20P,
 		Note:      requestNote("", path),
 		Create:    true,
 	}
@@ -60,7 +60,7 @@ func TestFileRoundTripThroughRevaulter(t *testing.T) {
 	header, err := parseHeader(data)
 	require.NoError(t, err)
 	require.Equal(t, "notes", header.Revaulter.KeyLabel)
-	require.Equal(t, revaulter.AlgorithmA256GCM, header.Revaulter.Algorithm)
+	require.Equal(t, revaulter.AlgorithmXC20P, header.Revaulter.Algorithm)
 	require.Equal(t, srv.URL, header.Revaulter.Server)
 	require.NotEmpty(t, header.Revaulter.WrappedKeyNonce)
 	require.NotEmpty(t, header.Revaulter.WrappedKeyTag)
@@ -99,7 +99,7 @@ func TestFileWithChaCha20Poly1305WrappedKey(t *testing.T) {
 	require.Equal(t, []byte("hello"), got)
 }
 
-// TestFileKeyLabelComesFromTheFile checks that an existing file is opened with the label recorded in its header, not with the one passed on the command line
+// TestFileKeyLabelComesFromTheFile checks that an existing file is read with the label recorded in its header, not with the one passed on the command line
 func TestFileKeyLabelComesFromTheFile(t *testing.T) {
 	srv, wrapper := newTestKeyWrapper(t)
 	path := filepath.Join(t.TempDir(), "notes.txt")
@@ -116,16 +116,66 @@ func TestFileKeyLabelComesFromTheFile(t *testing.T) {
 	err = file.Save([]byte("contents"))
 	require.NoError(t, err)
 
+	// Like "cat", which doesn't save, so the other label is only a warning
 	reopened, got, err := openFile(ctx, testLogger(), wrapper, openOptions{
 		Path:      path,
 		Server:    srv.URL,
 		KeyLabel:  "another-label",
 		Algorithm: revaulter.AlgorithmA256GCM,
-		Create:    true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, []byte("contents"), got)
 	require.Equal(t, "first-label", reopened.keyInfo.KeyLabel)
+}
+
+// TestWriteRotatesTheKey covers "write --rotate-key": the file gets a new key, wrapped with the new label, and the old key is never unwrapped
+func TestWriteRotatesTheKey(t *testing.T) {
+	srv, wrapper := newTestKeyWrapper(t)
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	ctx := t.Context()
+
+	file, _, err := openFile(ctx, testLogger(), wrapper, openOptions{
+		Path:      path,
+		Server:    srv.URL,
+		KeyLabel:  "notes",
+		Algorithm: revaulter.AlgorithmA256GCM,
+		Create:    true,
+		Saving:    true,
+	})
+	require.NoError(t, err)
+	err = file.Save([]byte("first contents"))
+	require.NoError(t, err)
+
+	headerBefore, err := parseHeader(mustReadFile(t, path))
+	require.NoError(t, err)
+
+	// Rotating under a new label is allowed, unlike a plain write with that label
+	rotateOpts := openOptions{
+		Path:      path,
+		Server:    srv.URL,
+		KeyLabel:  "notes-v2",
+		Algorithm: revaulter.AlgorithmC20P,
+		Create:    true,
+		Saving:    true,
+		RotateKey: true,
+	}
+	file, plaintext, err := openFile(ctx, testLogger(), wrapper, rotateOpts)
+	require.NoError(t, err)
+	require.Empty(t, plaintext, "the old contents aren't decrypted")
+	err = file.Save([]byte("rotated contents"))
+	require.NoError(t, err)
+
+	headerAfter, err := parseHeader(mustReadFile(t, path))
+	require.NoError(t, err)
+	require.Equal(t, "notes-v2", headerAfter.Revaulter.KeyLabel)
+	require.Equal(t, revaulter.AlgorithmC20P, headerAfter.Revaulter.Algorithm)
+	require.NotEqual(t, headerBefore.Revaulter.WrappedKey, headerAfter.Revaulter.WrappedKey)
+
+	// The file opens with the new label, and a plain write with it now works
+	rotateOpts.RotateKey = false
+	_, got, err := openFile(ctx, testLogger(), wrapper, rotateOpts)
+	require.NoError(t, err)
+	require.Equal(t, []byte("rotated contents"), got)
 }
 
 func mustReadFile(t *testing.T, path string) []byte {
@@ -149,6 +199,7 @@ func TestWriteReplacesContentsAndReusesTheKey(t *testing.T) {
 		KeyLabel:  "notes",
 		Algorithm: revaulter.AlgorithmA256GCM,
 		Create:    true,
+		Saving:    true,
 	}
 
 	file, _, err := openFile(ctx, testLogger(), wrapper, opts)

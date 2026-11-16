@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
@@ -66,11 +67,10 @@ type operationRequestBody struct {
 	Note    string `json:"note,omitempty"`
 
 	// E2EE envelope
-	RequestEncAlg         string                     `json:"requestEncAlg"`
-	CliEphemeralPublicKey protocolv2.ECP256PublicJWK `json:"cliEphemeralPublicKey"`
-	MlkemCiphertext       string                     `json:"mlkemCiphertext"`
-	EncryptedPayloadNonce string                     `json:"encryptedPayloadNonce"`
-	EncryptedPayload      string                     `json:"encryptedPayload"`
+	RequestEncAlg         string `json:"requestEncAlg"`
+	KemCiphertext         string `json:"kemCiphertext"`
+	EncryptedPayloadNonce string `json:"encryptedPayloadNonce"`
+	EncryptedPayload      string `json:"encryptedPayload"`
 }
 
 // Execute submits an operation to the server, waits for the user to approve it in the browser, and returns the decrypted response payload
@@ -108,7 +108,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		return nil, errors.New("missing transport key pair")
 	}
 
-	// Fetch the user's static public keys (ECDH + ML-KEM) alongside the hybrid anchor bundle so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
+	// Fetch the user's request public key alongside the hybrid anchor bundle so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
 	pubkeys, err := c.fetchAndVerifyUserPubkeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user public keys: %w", err)
@@ -122,20 +122,19 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 
 	// Build the inner payload (sensitive fields)
 	innerPayload := protocolv2.RequestPayloadInner{
-		Value:                   req.Value,
-		Nonce:                   req.Nonce,
-		Tag:                     req.Tag,
-		AdditionalData:          req.AdditionalData,
-		ClientTransportEcdhKey:  kp.EcdhPublic,
-		ClientTransportMlkemKey: kp.MlkemPublic,
-		VerificationCode:        code,
+		Value:              req.Value,
+		Nonce:              req.Nonce,
+		Tag:                req.Tag,
+		AdditionalData:     req.AdditionalData,
+		ClientTransportKey: kp.Public,
+		VerificationCode:   code,
 	}
 
 	// Build AAD from plaintext metadata
 	aad := BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
 
-	// Encrypt the inner payload with hybrid ECDH + ML-KEM
-	cliEphPub, mlkemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.Ecdh, pubkeys.Mlkem, innerPayload, aad)
+	// Encrypt the inner payload to the user's X-Wing request key
+	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.Xwing, innerPayload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt request payload: %w", err)
 	}
@@ -147,8 +146,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		Timeout:               FormatTimeout(req.Timeout),
 		Note:                  req.Note,
 		RequestEncAlg:         protocolv2.TransportAlg,
-		CliEphemeralPublicKey: cliEphPub,
-		MlkemCiphertext:       mlkemCiphertext,
+		KemCiphertext:         kemCiphertext,
 		EncryptedPayloadNonce: nonce,
 		EncryptedPayload:      ciphertext,
 	}
@@ -166,7 +164,9 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 
 	var res protocolv2.RequestCreateResponse
 	err = c.doJSON(httpReq, &res)
-	if err != nil {
+	if err != nil && strings.Contains(err.Error(), "unsupported requestEncAlg") {
+		return nil, fmt.Errorf("%w: the server is from a different Revaulter release than this client, so upgrade both to the same release", err)
+	} else if err != nil {
 		return nil, err
 	}
 	if !res.Pending || res.State == "" {
@@ -192,7 +192,7 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 	state := pending.State
 
 	// Apply a local deadline so the client can't poll indefinitely if the server hangs, drops the state, or keeps returning pending beyond the negotiated timeout
-	// Use the caller-supplied timeout plus a small grace window so the server's expiry fires first and produces a clean "failed" response; fall back to a sensible default when unset
+	// Use the caller-supplied timeout plus a small grace window so the server's expiry fires first and produces a clean "failed" response - fall back to a sensible default when unset
 	localTimeout := defaultResultTimeout
 	if timeout > 0 {
 		localTimeout = timeout + resultTimeoutGrace

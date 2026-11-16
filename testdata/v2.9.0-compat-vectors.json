@@ -1,0 +1,106 @@
+{
+    "$comment": [
+        "Data encrypted by the code of the v2.9.0 release (git tag v2.9.0), which later releases must still decrypt.",
+        "Never regenerate these with the current code: they would then only check that the code agrees with itself.",
+        "operations: results of encrypt operations, made with the v2.9.0 web client code like PendingItem.svelte does, with the output that revaulter-cli v2.9.0 printed for each (cliOutput). Binary values are base64url-encoded, and plaintext is the encrypted bytes.",
+        "editFile: a file written by revaulter-edit v2.9.0, whose content key (contentKey) the v2.9.0 web client code wrapped with keyLabel.",
+        "Checked by client/web/src/lib/v2-compat.test.ts, cmd/cli/cmd/v2_compat_test.go, and cmd/edit/cmd/v2_compat_test.go."
+    ],
+    "operations": [
+        {
+            "name": "A256GCM",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "A256GCM",
+            "operationKey": "YJm_63QOw809Mq1c0RCjoN8ldYsC8NBlbEPs7_0xQWE",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"A256GCM\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"Pa12Lz2M1JtLIIyskV2Q9Pj8yI435ilKawv9QL4\",\n \"nonce\": \"5MrwiqN2_iFNKLFo\",\n \"tag\": \"jDrnBOznlmMmObpV8iIuXw\"\n}\n"
+        },
+        {
+            "name": "A256GCM with additional data",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "A256GCM",
+            "operationKey": "YJm_63QOw809Mq1c0RCjoN8ldYsC8NBlbEPs7_0xQWE",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "additionalData": "djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"A256GCM\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"5r6Kz2-FA84C_v3NBK4AW2nYDTNTHhgmzhIqx8E\",\n \"nonce\": \"0Kmy6JRImFiAQ3pJ\",\n \"tag\": \"-kxlZeA4fGoBGoxOBqRo_w\",\n \"additionalData\": \"djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ\"\n}\n"
+        },
+        {
+            "name": "aes-256-gcm",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "aes-256-gcm",
+            "operationKey": "YJm_63QOw809Mq1c0RCjoN8ldYsC8NBlbEPs7_0xQWE",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"aes-256-gcm\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"bruaMBVYrDWSlagvtCRHncmmUKibf8O4KvfMqT0\",\n \"nonce\": \"YeBVncitGJwJznP_\",\n \"tag\": \"uEbQoHRwzbgoKH858NePqQ\"\n}\n"
+        },
+        {
+            "name": "aes-256-gcm with additional data",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "aes-256-gcm",
+            "operationKey": "YJm_63QOw809Mq1c0RCjoN8ldYsC8NBlbEPs7_0xQWE",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "additionalData": "djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"aes-256-gcm\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"ME3k56KAEWnYNyrNE7yQ_DyiTZBi1PVUZjJWzm4\",\n \"nonce\": \"eyBW-2fDAfu1fNYi\",\n \"tag\": \"Z_5MFJcE4uBmneXdQGsbjQ\",\n \"additionalData\": \"djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ\"\n}\n"
+        },
+        {
+            "name": "C20P",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "C20P",
+            "operationKey": "RGrsAjtzewYFygT7e-CjqMuze6lO-vEUATKm1kdw8oc",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"C20P\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"8eBl9LAxWy1KALQhqzWzbcR_BKMBROLtfHLeHpI\",\n \"nonce\": \"DfyL_IgbeDj_dBI8\",\n \"tag\": \"p0ATTOCR9Sw6KH6ydiBwZw\"\n}\n"
+        },
+        {
+            "name": "C20P with additional data",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "C20P",
+            "operationKey": "RGrsAjtzewYFygT7e-CjqMuze6lO-vEUATKm1kdw8oc",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "additionalData": "djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"C20P\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"lsI78AKemzcjNd9uSCik6_Un_5iJZ3LlMuQj-To\",\n \"nonce\": \"W5qVthiyUYZ2VUG2\",\n \"tag\": \"hTAErpH3tjJtv9Y3BAWaYA\",\n \"additionalData\": \"djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ\"\n}\n"
+        },
+        {
+            "name": "chacha20-poly1305",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "chacha20-poly1305",
+            "operationKey": "RGrsAjtzewYFygT7e-CjqMuze6lO-vEUATKm1kdw8oc",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"chacha20-poly1305\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"ZIc6lWTps9IgHXafi_1CGmcUfsx1hSaK3mW5TQ0\",\n \"nonce\": \"pUTs69CLmECJqAF2\",\n \"tag\": \"buCraeXIWlZWk3772DtWqA\"\n}\n"
+        },
+        {
+            "name": "chacha20-poly1305 with additional data",
+            "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+            "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "keyLabel": "compat-key",
+            "algorithm": "chacha20-poly1305",
+            "operationKey": "RGrsAjtzewYFygT7e-CjqMuze6lO-vEUATKm1kdw8oc",
+            "plaintext": "RW5jcnlwdGVkIGJ5IFJldmF1bHRlciB2Mi45LjA",
+            "additionalData": "djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ",
+            "cliOutput": "{\n \"kind\": \"revaulter/1\",\n \"algorithm\": \"chacha20-poly1305\",\n \"keyLabel\": \"compat-key\",\n \"value\": \"X6PGq5QyafP08n3ZH22nQTQk1QyLuvOHQHnJszs\",\n \"nonce\": \"KOR3hX32zE1sDj9p\",\n \"tag\": \"I1JXWPL51r-NkTrOSqLpeA\",\n \"additionalData\": \"djIuOS4wIGFkZGl0aW9uYWwgZGF0YQ\"\n}\n"
+        }
+    ],
+    "editFile": {
+        "userId": "0e6c2f1a-7b3d-4c5e-9f8a-1b2c3d4e5f60",
+        "primaryKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "keyLabel": "compat-edit",
+        "algorithm": "A256GCM",
+        "operationKey": "p9l1XoMMl6ua1HQyXjMCacIVwCyjgpfjFEbogI8aOFY",
+        "contentKey": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8",
+        "server": "https://revaulter.example.com",
+        "plaintext": "API_TOKEN=written-by-revaulter-edit-v2.9.0\n",
+        "file": "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIiwicmV2YXVsdGVyIjp7InYiOjEsInNlcnZlciI6Imh0dHBzOi8vcmV2YXVsdGVyLmV4YW1wbGUuY29tIiwia2V5TGFiZWwiOiJjb21wYXQtZWRpdCIsImFsZ29yaXRobSI6IkEyNTZHQ00iLCJ3cmFwcGVkS2V5IjoiZFBEd0poWENMU0c4WldJMW1yb1pEZlhiRWlUdDVwWFZWcVJYWHl5STQ5ayIsIndyYXBwZWRLZXlOb25jZSI6ImhpVGVVQjFWbl8teV9yWEEiLCJ3cmFwcGVkS2V5VGFnIjoiT1pRX2VrbXhuMG1PbjIwX1ZUcnBvUSJ9fQ..XDt7cLDc_GNGHleB.RVOoJXI9UMzfiXy4qHoLWyHXEUZ547NegKFdJOiftAPWwEV5qnNZ4_PXnw.gPgJ1KPmeEzUkYimdpNdww\n"
+    }
+}

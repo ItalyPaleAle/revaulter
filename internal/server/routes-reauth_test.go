@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -258,6 +259,21 @@ func TestServerV2ReauthVerification(t *testing.T) {
 		res = setIPs(t, reauth)
 		require.Equal(t, http.StatusConflict, res.StatusCode, res.Body)
 		assert.Contains(t, deniedReauthReasons(t, srv, alice.user.ID, db.AuditAuthAllowedIPsChange), reauthDeniedInvalidChallenge)
+	})
+
+	t.Run("too many allowed IPs are rejected", func(t *testing.T) {
+		ips := make([]string, 0, db.MaxAllowedIPs+1)
+		for i := range db.MaxAllowedIPs + 1 {
+			ips = append(ips, "10.0.1."+strconv.Itoa(i))
+		}
+
+		reauth, _ := alice.confirm(t, client, reauthActionAllowedIPs)
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/allowed-ips", map[string]any{
+			"allowedIps": ips,
+			"reauth":     reauth,
+		}, alice.cookie)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, res.Body)
+		assert.Contains(t, res.Body["error"], "at most 32 allowed IP addresses or ranges")
 	})
 
 	t.Run("a confirmation for another action is rejected", func(t *testing.T) {

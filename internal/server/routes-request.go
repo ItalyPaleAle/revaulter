@@ -40,16 +40,13 @@ type v2RequestSigningPubkeyResponse struct {
 }
 
 type v2RequestPubkeyResponse struct {
-	UserID   string          `json:"userId"`
-	EcdhP256 json.RawMessage `json:"ecdhP256"`
-	Mlkem768 string          `json:"mlkem768"`
+	UserID                string `json:"userId"`
+	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
 
 	// Hybrid anchor pubkeys + bundle self-signatures
 	// The CLI pins the anchor pubkeys (TOFU) and verifies both signatures over the bundle to detect server-side pubkey substitution attacks
-	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey"`
-	AnchorMldsa87PublicKey string `json:"anchorMldsa87PublicKey"`
-	// wrappedKeyEpoch is retained for CLIs that predate versioning and only ever reflects the epoch bound into v1 signatures (always 1), NOT the user's live epoch
-	WrappedKeyEpoch              int64  `json:"wrappedKeyEpoch"`
+	AnchorEs384PublicKey         string `json:"anchorEs384PublicKey"`
+	AnchorMldsa87PublicKey       string `json:"anchorMldsa87PublicKey"`
 	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
 	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
 	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
@@ -103,10 +100,9 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		state := uuid.NewV4().String()
 
 		encEnvelope := protocolv2.RequestEncEnvelope{
-			CliEphemeralPublicKey: body.CliEphemeralPublicKey,
-			MlkemCiphertext:       body.MlkemCiphertext,
-			Nonce:                 body.EncryptedPayloadNonce,
-			Ciphertext:            body.EncryptedPayload,
+			KemCiphertext: body.KemCiphertext,
+			Nonce:         body.EncryptedPayloadNonce,
+			Ciphertext:    body.EncryptedPayload,
 		}
 		encEnvelopeJSON, err := json.Marshal(encEnvelope)
 		if err != nil {
@@ -209,20 +205,18 @@ func (s *Server) RouteV2RequestPubkey(c *gin.Context) {
 
 // sendPubkeyBundle sends the user's request public keys and the anchor-signed bundle that binds them to the anchor
 func sendPubkeyBundle(c *gin.Context, user *db.User) {
-	if user.RequestEncEcdhPubkey == "" || user.RequestEncMlkemPubkey == "" {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "User has not configured request encryption key"))
+	// Accounts created before v3 get their request key the first time the user signs in after upgrading
+	if user.RequestEncXwingPubkey == "" || user.PubkeyBundleVersion != protocolv2.PubkeyBundleVersion {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "The user's request encryption key isn't set up yet: the user must sign in to Revaulter once, then try again"))
 		return
 	}
 
 	// Send the response
-	// WrappedKeyEpoch must be the epoch bound into v1 bundle signatures (always PubkeyBundleWrappedKeyEpoch), not the user's live epoch: the bundle is signed once at signup and never re-signed, while the live epoch advances on every password change, which would make the CLI's signature verification fail
 	c.JSON(http.StatusOK, v2RequestPubkeyResponse{
 		UserID:                       user.ID,
-		EcdhP256:                     json.RawMessage(user.RequestEncEcdhPubkey),
-		Mlkem768:                     user.RequestEncMlkemPubkey,
+		RequestEncXwingPubkey:        user.RequestEncXwingPubkey,
 		AnchorEs384PublicKey:         user.AnchorEs384PublicKey,
 		AnchorMldsa87PublicKey:       user.AnchorMldsa87PublicKey,
-		WrappedKeyEpoch:              protocolv2.PubkeyBundleWrappedKeyEpoch,
 		PubkeyBundleVersion:          user.PubkeyBundleVersion,
 		PubkeyBundleSignatureEs384:   user.PubkeyBundleSignatureEs384,
 		PubkeyBundleSignatureMldsa87: user.PubkeyBundleSignatureMldsa87,
@@ -406,31 +400,17 @@ func validateV2CreateBody(op string, body *protocolv2.RequestCreateBody) error {
 		return NewResponseError(http.StatusBadRequest, "unsupported requestEncAlg")
 	}
 
-	err := body.CliEphemeralPublicKey.ValidatePublic()
+	kemCiphertext, nonce, ciphertext, err := protocolv2.ValidateEnvelopeFields(body.KemCiphertext, body.EncryptedPayloadNonce, body.EncryptedPayload)
 	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid cliEphemeralPublicKey: %v", err)
+		return NewResponseErrorf(http.StatusBadRequest, "invalid request envelope: %v", err)
 	}
-
-	mlkemCiphertext, err := utils.DecodeBase64String(body.MlkemCiphertext)
-	if err != nil || mlkemCiphertext == nil {
-		return NewResponseError(http.StatusBadRequest, "mlkemCiphertext is empty or invalid")
-	}
-	body.MlkemCiphertext = base64.RawURLEncoding.EncodeToString(mlkemCiphertext)
-
-	encryptedPayloadNonce, err := utils.DecodeBase64String(body.EncryptedPayloadNonce)
-	if err != nil || encryptedPayloadNonce == nil {
-		return NewResponseError(http.StatusBadRequest, "encryptedPayloadNonce is empty or invalid")
-	}
-	body.EncryptedPayloadNonce = base64.RawURLEncoding.EncodeToString(encryptedPayloadNonce)
-
-	encryptedPayload, err := utils.DecodeBase64String(body.EncryptedPayload)
-	if err != nil || encryptedPayload == nil {
-		return NewResponseError(http.StatusBadRequest, "encryptedPayload is empty or invalid")
-	}
-	if len(encryptedPayload) > protocolv2.MaxEnvelopeCiphertextSize {
+	if base64.RawURLEncoding.DecodedLen(len(ciphertext)) > protocolv2.MaxEnvelopeCiphertextSize {
 		return NewResponseErrorf(http.StatusRequestEntityTooLarge, "encryptedPayload cannot be larger than %d KB", protocolv2.MaxEnvelopeCiphertextSize>>10)
 	}
-	body.EncryptedPayload = base64.RawURLEncoding.EncodeToString(encryptedPayload)
+
+	body.KemCiphertext = kemCiphertext
+	body.EncryptedPayloadNonce = nonce
+	body.EncryptedPayload = ciphertext
 
 	return nil
 }

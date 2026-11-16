@@ -113,7 +113,7 @@ client, err := revaulter.New(revaulter.Options{
 ```go
 enc, err := client.Encrypt(ctx, revaulter.EncryptRequest{
     KeyLabel:  "my-secret",
-    Algorithm: revaulter.AlgorithmA256GCM,
+    Algorithm: revaulter.AlgorithmXC20P,
     Plaintext: []byte("hello world"),
     Note:      "backup credentials",
 })

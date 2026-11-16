@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
 import {
+    clearRequestKey,
     fetchRequestPubkey,
     getSeededRequest,
     openSettingsTab,
@@ -411,6 +412,64 @@ test('regenerating the request key invalidates the old public key endpoint', asy
     }
 })
 
+test('an account created before v3 publishes its request key the first time the user signs in', async ({
+    page,
+    request,
+}) => {
+    const auth = await registerAndReachReady(page, 'Upgrade User')
+    const requestKey = auth.session.requestKey
+
+    try {
+        // The key the browser published at signup
+        const signup = await fetchRequestPubkey(request, requestKey)
+        expect(signup.status).toBe(200)
+        const signupBundle = JSON.parse(signup.text)
+        expect(signupBundle.pubkeyBundleVersion).toBe(3)
+
+        // After the migration, clients can't get a request key until the user signs in
+        await clearRequestKey(request, auth.session.userId)
+        const cleared = await fetchRequestPubkey(request, requestKey)
+        expect(cleared.status).toBe(409)
+        expect(cleared.text).toContain('must sign in to Revaulter once')
+
+        // Signing in publishes the key again
+        await page.getByRole('button', { name: 'Sign out' }).click()
+        await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
+        const [published] = await Promise.all([
+            page.waitForResponse((response) => {
+                return response.url().includes('/v2/auth/pubkey-bundle') && response.request().method() === 'POST'
+            }),
+            page.getByRole('button', { name: 'Continue with passkey' }).click(),
+        ])
+        expect(published.ok()).toBe(true)
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        // It's derived from the primary key, so it's the same key, and the server only stores it once
+        const upgraded = await fetchRequestPubkey(request, requestKey)
+        expect(upgraded.status).toBe(200)
+        const upgradedBundle = JSON.parse(upgraded.text)
+        expect(upgradedBundle.requestEncXwingPubkey).toBe(signupBundle.requestEncXwingPubkey)
+        expect(upgradedBundle.pubkeyBundleVersion).toBe(3)
+
+        // The CLI can send requests to it again
+        await waitForListStream(page)
+        const encryptRun = startCLIRequest({
+            operation: 'encrypt',
+            requestKey,
+            keyLabel: 'upgrade-key',
+            algorithm: 'A256GCM',
+            note: 'after upgrade',
+            value: 'hello after upgrade',
+        })
+        await expect(page.getByText('after upgrade')).toBeVisible()
+        await page.getByRole('button', { name: 'Confirm' }).click()
+        const encryptResult = await encryptRun.done
+        expect(encryptResult.json.keyLabel).toBe('upgrade-key')
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
 test('cli sign round-trips and the signature verifies against the browser-derived public key', {
     tag: '@requeststream',
 }, async ({ page }) => {
@@ -485,9 +544,9 @@ test('cli sign round-trips and the signature verifies against the browser-derive
     }
 })
 
-// Cover all four accepted name forms — both the JOSE-style and long-form name pair for AES-GCM and ChaCha20-Poly1305
-// Encrypt and decrypt must use the SAME spelling because the algorithm string is bound into HKDF info and AAD verbatim
-for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305']) {
+// Cover the JOSE-style and long-form name pair for AES-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305
+// Encrypt and decrypt must use the SAME spelling because the algorithm string is bound into the AAD verbatim
+for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305', 'XC20P', 'xchacha20-poly1305']) {
     test(`cli encrypt then decrypt round-trips hello world (algorithm=${algorithm})`, {
         tag: '@requeststream',
     }, async ({ page }) => {
@@ -515,6 +574,11 @@ for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305'])
             expect(typeof encryptResult.json.value).toBe('string')
             expect(typeof encryptResult.json.nonce).toBe('string')
             expect(typeof encryptResult.json.tag).toBe('string')
+
+            // XChaCha20-Poly1305 uses a 24-byte nonce, the others a 12-byte one, and all a 16-byte tag
+            const expectedNonceLength = algorithm.toLowerCase().startsWith('x') ? 24 : 12
+            expect(Buffer.from(encryptResult.json.nonce, 'base64url').length).toBe(expectedNonceLength)
+            expect(Buffer.from(encryptResult.json.tag, 'base64url').length).toBe(16)
 
             const decryptRun = startCLIRequest({
                 operation: 'decrypt',

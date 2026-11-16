@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -538,14 +537,10 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 	}
 
 	// Build the ECDH transport JWK used only to satisfy the create-request body schema; the sign inner payload is opaque to the server
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
 
 	// Create a sign request; keyLabel is the discriminator the auto-store keys on
 	keyLabel := "auto-sign-label"
-	createBody := newV2CreateRequestBody(keyLabel, protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody(keyLabel, protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -556,14 +551,10 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 	km := newSigningKeyMaterial(t)
 
 	// Confirm with both responseEnvelope and publicKey
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	status, body := doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": km.JWKJSON,
 			"pem": km.PEM,
@@ -763,27 +754,18 @@ func TestServerV2SigningKeyAutoStoreSkippedOnNonSign(t *testing.T) {
 
 	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-skip-sign", "Alice")
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
-	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM", clientJWK))
+	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, res.StatusCode, "unexpected body: %v", createResp)
 	state, _ := createResp["state"].(string)
 	require.NotEmpty(t, state)
 
 	km := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 
 	confirmBody, err := json.Marshal(map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		// publicKey sent on a non-sign op must be ignored rather than fail the confirm
 		"publicKey": map[string]any{
 			"jwk": km.JWKJSON,
@@ -995,11 +977,7 @@ func TestServerV2SigningKeyGetForUser(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 
 	// Auto-stored rows (published=false) must also be returned by the authenticated GET — the UI uses this to re-export an auto-stored key without publishing it
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-	createBody := newV2CreateRequestBody("get-auto", protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody("get-auto", protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -1007,14 +985,10 @@ func TestServerV2SigningKeyGetForUser(t *testing.T) {
 	require.NotEmpty(t, state)
 
 	auto := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	status, body = doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": auto.JWKJSON,
 			"pem": auto.PEM,
@@ -1435,12 +1409,8 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 
 	// Now exercise the auto-store path with a hostile thumbprint and confirm it cannot overwrite the proven row
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
 
-	createBody := newV2CreateRequestBody("locked", protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody("locked", protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -1448,14 +1418,10 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 	require.NotEmpty(t, state)
 
 	hostile := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	confirmStatus, confirmBody := doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": hostile.JWKJSON,
 			"pem": hostile.PEM,

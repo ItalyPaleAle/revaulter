@@ -49,6 +49,12 @@ func runBackup(ctx context.Context, tx adapter.Querier, w io.Writer) error {
 		return fmt.Errorf("reading source schema level: %w", err)
 	}
 
+	// A database migrated by a newer binary may have tables and columns this binary doesn't know about, which the backup would leave out
+	if level > latestSchemaLevel {
+		return fmt.Errorf("the database is at schema level %d, but this binary only knows up to level %d: use a newer binary to back it up", level, latestSchemaLevel)
+	}
+	tables := tablesAtLevel(level)
+
 	// Write the magic header
 	_, err = w.Write(magicHeader[:])
 	if err != nil {
@@ -64,14 +70,14 @@ func runBackup(ctx context.Context, tx adapter.Querier, w io.Writer) error {
 		Version:     formatVersion,
 		CreatedAt:   time.Now().Unix(),
 		SchemaLevel: level,
-		TableCount:  len(backupTables),
+		TableCount:  len(tables),
 	})
 	if err != nil {
 		return fmt.Errorf("encoding file header: %w", err)
 	}
 
 	// Dump each table
-	for _, spec := range backupTables {
+	for _, spec := range tables {
 		err = dumpTable(ctx, tx, spec, enc)
 		if err != nil {
 			return fmt.Errorf("dumping table %q: %w", spec.name, err)

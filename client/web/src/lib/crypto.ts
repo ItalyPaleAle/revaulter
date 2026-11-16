@@ -4,69 +4,59 @@ import { eddsa } from '@noble/curves/abstract/edwards.js'
 import { mapHashToField } from '@noble/curves/abstract/modular.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
-import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
-import { deriveEcdhSharedSecret, ecP256ScalarToPublicJwk, generateTransportKeyPairJwk } from '$lib/crypto-ecdh'
-import { normalizeAeadAlgorithm } from '$lib/crypto-symmetric'
+import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
 import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
-import type {
-    Argon2idCost,
-    EcP256PublicJwk,
-    V2RequestPayloadInner,
-    V2ResponseEnvelope,
-    V2SigningJwk,
-} from '$lib/v2-types'
+import type { Argon2idCost, V2RequestPayloadInner, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
 
-/**
- * Derives the hybrid ECDH + ML-KEM shared secret, then expands it via HKDF into an AES-256-GCM key
- * Handles both the encapsulate (encrypt) and decapsulate (decrypt) sides of ML-KEM so callers don't touch ML-KEM directly
- * The request `state` is mixed into HKDF so the key is scoped to a single pending request
- */
-async function deriveTransportAesKeyForEncrypt(
-    state: string,
-    ecdhScalar: Uint8Array,
-    peerEcdhPublicJwk: EcP256PublicJwk,
-    peerMlkemKeyB64: string
-): Promise<{ aesKey: CryptoKey; mlkemCiphertext: Uint8Array }> {
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, peerEcdhPublicJwk)
+/** Identifies X-Wing (MLKEM768-X25519) with AES-256-GCM, for both request and response envelopes; mirrors protocolv2.TransportAlg */
+export const TRANSPORT_ALG = 'xwing+a256gcm'
 
-    // ML-KEM encapsulation
-    const mlkemPubBytes = base64UrlToBytes(peerMlkemKeyB64)
-    const { cipherText: mlkemCT, sharedSecret: mlkemShared } = ml_kem768.encapsulate(mlkemPubBytes)
+// Sizes of X-Wing keys and ciphertexts, and of the AES-256-GCM nonce and tag of envelopes
+export const XWING_SEED_SIZE = 32
+export const XWING_PUBLIC_KEY_SIZE = 1216
+export const XWING_CIPHERTEXT_SIZE = 1120
+const ENVELOPE_NONCE_SIZE = 12
+const ENVELOPE_TAG_SIZE = 16
 
-    const aesKey = await deriveHybridAesKey(ecdhShared, mlkemShared, `revaulter/v2/transport/${state}`)
-    return { aesKey, mlkemCiphertext: mlkemCT }
+/** Decodes the fields of a request or response envelope, and checks their sizes */
+function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphertext: string }): {
+    kemCiphertext: Uint8Array
+    nonce: Uint8Array
+    ciphertext: Uint8Array
+} {
+    const kemCiphertext = base64UrlToBytes(env.kemCiphertext ?? '')
+    if (kemCiphertext.length !== XWING_CIPHERTEXT_SIZE) {
+        throw new Error(`Invalid envelope: the KEM ciphertext must be ${XWING_CIPHERTEXT_SIZE} bytes`)
+    }
+
+    const nonce = base64UrlToBytes(env.nonce ?? '')
+    if (nonce.length !== ENVELOPE_NONCE_SIZE) {
+        throw new Error(`Invalid envelope: the nonce must be ${ENVELOPE_NONCE_SIZE} bytes`)
+    }
+
+    const ciphertext = base64UrlToBytes(env.ciphertext ?? '')
+    if (ciphertext.length < ENVELOPE_TAG_SIZE) {
+        throw new Error(`Invalid envelope: the ciphertext must be at least ${ENVELOPE_TAG_SIZE} bytes`)
+    }
+
+    return { kemCiphertext, nonce, ciphertext }
 }
 
-async function deriveTransportAesKeyForDecrypt(
-    state: string,
-    ecdhScalar: Uint8Array,
-    peerEcdhPublicJwk: EcP256PublicJwk,
-    mlkemSecretKey: Uint8Array,
-    mlkemCiphertext: Uint8Array
-): Promise<CryptoKey> {
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, peerEcdhPublicJwk)
-
-    // ML-KEM decapsulation
-    const mlkemShared = ml_kem768.decapsulate(mlkemCiphertext, mlkemSecretKey)
-
-    return deriveHybridAesKey(ecdhShared, mlkemShared, `revaulter/v2/transport/${state}`)
+/** Decodes a base64url-encoded X-Wing public key and checks its size */
+function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
+    const publicKey = base64UrlToBytes(publicKeyB64 ?? '')
+    if (publicKey.length !== XWING_PUBLIC_KEY_SIZE) {
+        throw new Error(`Invalid X-Wing public key: it must be ${XWING_PUBLIC_KEY_SIZE} bytes`)
+    }
+    return publicKey
 }
 
-/** Combines ECDH + ML-KEM shared secrets and derives an AES-256-GCM key via HKDF-SHA256 */
-async function deriveHybridAesKey(
-    ecdhShared: Uint8Array,
-    mlkemShared: Uint8Array,
-    hkdfInfo: string
-): Promise<CryptoKey> {
-    const combined = new Uint8Array(ecdhShared.length + mlkemShared.length)
-    combined.set(ecdhShared, 0)
-    combined.set(mlkemShared, ecdhShared.length)
-
-    const hkdfKey = await crypto.subtle.importKey('raw', combined, 'HKDF', false, ['deriveKey'])
+/** Expands an X-Wing shared secret via HKDF-SHA256 into an AES-256-GCM key, bound to the label */
+async function deriveEnvelopeAesKey(sharedSecret: Uint8Array, hkdfInfo: string): Promise<CryptoKey> {
+    const hkdfKey = await crypto.subtle.importKey('raw', asBuf(sharedSecret), 'HKDF', false, ['deriveKey'])
     return crypto.subtle.deriveKey(
         {
             name: 'HKDF',
@@ -83,23 +73,18 @@ async function deriveHybridAesKey(
 
 /**
  * Encrypts the browser response envelope that is sent back to the original CLI/client.
- * Uses hybrid ECDH + ML-KEM key exchange: a fresh ephemeral ECDH key is generated, and ML-KEM encapsulation is performed against the CLI's transport ML-KEM public key.
+ * Encapsulates a shared secret to the client's X-Wing transport key, which is new for every request, and derives an AES-256-GCM key bound to the request's state from it.
  */
 export async function encryptTransportEnvelope(
     state: string,
-    clientTransportEcdhKey: EcP256PublicJwk,
-    clientTransportMlkemKey: string,
+    clientTransportKey: string,
     plaintext: Uint8Array,
     aad?: Uint8Array
 ): Promise<V2ResponseEnvelope> {
-    const eph = generateTransportKeyPairJwk()
-    const { aesKey, mlkemCiphertext } = await deriveTransportAesKeyForEncrypt(
-        state,
-        eph.scalar,
-        clientTransportEcdhKey,
-        clientTransportMlkemKey
-    )
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
+    // Noble checks the ML-KEM key and rejects a low-order X25519 point
+    const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(decodeXwingPublicKey(clientTransportKey))
+    const aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+    const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_SIZE))
 
     const ciphertext = await crypto.subtle.encrypt(
         {
@@ -112,9 +97,8 @@ export async function encryptTransportEnvelope(
     )
 
     return {
-        transportAlg: 'ecdh-p256+mlkem768+a256gcm',
-        browserEphemeralPublicKey: eph.publicKeyJwk,
-        mlkemCiphertext: bytesToBase64Url(mlkemCiphertext),
+        transportAlg: TRANSPORT_ALG,
+        kemCiphertext: bytesToBase64Url(cipherText),
         nonce: bytesToBase64Url(nonce),
         ciphertext: bytesToBase64Url(ciphertext),
         resultType: 'bytes',
@@ -122,35 +106,30 @@ export async function encryptTransportEnvelope(
 }
 
 /**
- * Decrypts a transport envelope using hybrid ECDH + ML-KEM
+ * Decrypts a transport envelope with the X-Wing private key (the 32-byte seed) of the transport key it was encrypted to
  * The same request `state` must be supplied so HKDF derives the matching AES key
- *
- * `ecdhScalar` is the raw 32-byte P-256 private scalar of the local transport key (the same shape `generateTransportKeyPairJwk` returns)
  */
 export async function decryptTransportEnvelope(
     state: string,
-    ecdhScalar: Uint8Array,
-    mlkemSecretKey: Uint8Array,
+    transportSecretKey: Uint8Array,
     env: V2ResponseEnvelope,
     aad?: Uint8Array
 ): Promise<Uint8Array> {
-    const mlkemCT = base64UrlToBytes(env.mlkemCiphertext)
-    const aesKey = await deriveTransportAesKeyForDecrypt(
-        state,
-        ecdhScalar,
-        env.browserEphemeralPublicKey,
-        mlkemSecretKey,
-        mlkemCT
-    )
+    if (env.transportAlg !== TRANSPORT_ALG) {
+        throw new Error(`Unsupported transportAlg: ${env.transportAlg}`)
+    }
+    const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(env)
+    const sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, transportSecretKey)
+    const aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
 
     const plain = await crypto.subtle.decrypt(
         {
             name: 'AES-GCM',
-            iv: asBuf(base64UrlToBytes(env.nonce)) as BufferSource,
+            iv: asBuf(nonce) as BufferSource,
             additionalData: aad ? asBuf(aad) : undefined,
         },
         aesKey,
-        asBuf(base64UrlToBytes(env.ciphertext))
+        asBuf(ciphertext)
     )
 
     return new Uint8Array(plain)
@@ -302,6 +281,8 @@ export async function wrapPrimaryKey(params: {
 const MAX_ARGON2ID_MEMORY_KIB = 1 << 20 // 1 GiB
 const MAX_ARGON2ID_ITERATIONS = 16
 const MAX_ARGON2ID_PARALLELISM = 8
+// Wrapped keys are always created with a 16-byte Argon2id salt
+const ARGON2ID_SALT_LENGTH = 16
 
 function isIntegerInRange(value: unknown, min: number, max: number): boolean {
     return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
@@ -342,6 +323,17 @@ export function parseWrappedPrimaryKeyEnvelope(wrapped: string): WrappedPrimaryK
         // Argon2id requires at least 8 KiB of memory per lane
         if (!isIntegerInRange(m, 8 * p, MAX_ARGON2ID_MEMORY_KIB)) {
             throw new Error('Invalid wrapped key envelope: Argon2id memory is out of range')
+        }
+
+        // Any other length means the envelope wasn't created by this client
+        let salt: Uint8Array
+        try {
+            salt = base64UrlToBytes(envelope.argon2id.salt)
+        } catch {
+            throw new Error('Invalid wrapped key envelope: Argon2id salt is not valid base64')
+        }
+        if (salt.length !== ARGON2ID_SALT_LENGTH) {
+            throw new Error(`Invalid wrapped key envelope: Argon2id salt must be ${ARGON2ID_SALT_LENGTH} bytes`)
         }
     }
 
@@ -384,7 +376,7 @@ export async function unwrapPrimaryKey(params: {
 
 /**
  * Derives the logical operation key bytes used for application crypto such as
- * AES-GCM and ChaCha20-Poly1305 encryption/decryption
+ * AES-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305 encryption/decryption
  * The derived key is bound to the user ID, key label, and algorithm
  *
  * Known AEAD algorithm names are canonicalized via `normalizeAeadAlgorithm` before binding into HKDF info, so encrypt and decrypt may use different accepted spellings (e.g. `A256GCM` and `aes-256-gcm`) and still produce the same operation key. Unrecognized algorithm strings fall through verbatim.
@@ -412,6 +404,61 @@ export async function deriveOperationKeyBytes(params: {
     return new Uint8Array(bits)
 }
 
+/**
+ * Performs a decrypt operation that the user approved: derives the operation key, and decrypts the value with the nonce and tag the client sent
+ * The nonce and tag come from the client, and WebCrypto's AES-GCM would accept other sizes, so both are checked exactly
+ */
+export async function decryptOperationValue(params: {
+    userId: string
+    keyLabel: string
+    algorithm: string
+    primaryKey: Uint8Array
+    value: Uint8Array
+    // Base64url-encoded, as they travel in the request payload
+    nonce?: string
+    tag?: string
+    aad: Uint8Array
+}): Promise<Uint8Array> {
+    const primitive = normalizeAeadAlgorithm(params.algorithm)
+    if (!primitive) {
+        throw new Error(`Unsupported algorithm: ${params.algorithm}`)
+    }
+
+    const operationKey = await deriveOperationKeyBytes({
+        userId: params.userId,
+        keyLabel: params.keyLabel,
+        algorithm: params.algorithm,
+        primaryKey: params.primaryKey,
+    })
+
+    const nonce = params.nonce ? base64UrlToBytes(params.nonce) : new Uint8Array()
+    if (nonce.length === 0) {
+        throw new Error('Missing nonce for decrypt')
+    }
+    if (nonce.length !== AEAD_NONCE_LENGTH[primitive]) {
+        throw new Error(
+            `decrypt: the nonce for ${params.algorithm} must be ${AEAD_NONCE_LENGTH[primitive]} bytes, got ${nonce.length}`
+        )
+    }
+
+    const tag = params.tag ? base64UrlToBytes(params.tag) : new Uint8Array()
+    if (tag.length === 0) {
+        throw new Error('Missing authentication tag for decrypt')
+    }
+    if (tag.length !== AEAD_TAG_LENGTH) {
+        throw new Error(`decrypt: the authentication tag must be ${AEAD_TAG_LENGTH} bytes, got ${tag.length}`)
+    }
+
+    return performAeadOperation(primitive, {
+        mode: 'decrypt',
+        keyBytes: operationKey,
+        value: params.value,
+        nonce,
+        aad: params.aad,
+        tag,
+    })
+}
+
 class InfoObj {
     private v = 1
     public userId: string
@@ -432,103 +479,65 @@ class InfoObj {
 }
 
 /**
- * Derives a deterministic ECDH P-256 key pair from the primary key for request payload encryption
- * The browser stores this key's public half on the server so the CLI can encrypt request payloads
+ * Derives the deterministic X-Wing (MLKEM768-X25519) key pair that clients encrypt requests to, from the primary key
+ * The browser publishes the public key in the pubkey bundle, which the anchor signs
  *
- * Returns the raw 32-byte private scalar and the corresponding public JWK
+ * Returns the 32-byte X-Wing seed, which is the private key, and the base64url-encoded public key
  */
-export async function deriveRequestEncKeyPair(params: {
+export async function deriveRequestEncXwingKeyPair(params: {
     userId: string
     primaryKey: Uint8Array
-}): Promise<{ scalar: Uint8Array; publicKeyJwk: EcP256PublicJwk }> {
+}): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
+    const info = new TextEncoder().encode(`revaulter/v2/requestEncXwingKey\nuserId=${params.userId}\nv=1`)
 
-    const info = new TextEncoder().encode(`revaulter/v2/requestEncKey\nuserId=${params.userId}\nv=1`)
-
-    // Derive 48 bytes (384 bits) so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
-    const rawBits = await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-        ikm,
-        384
-    )
-
-    const scalar = mapHashToField(new Uint8Array(rawBits), p256.Point.Fn.ORDER)
-    return { scalar, publicKeyJwk: ecP256ScalarToPublicJwk(scalar) }
-}
-
-/**
- * Derives a deterministic ML-KEM-768 key pair from the primary key for hybrid request payload encryption
- * The browser stores this key's public half on the server alongside the ECDH public key
- *
- * Returns the CryptoKey decapsulation key and the base64url-encoded raw public encapsulation key (for sending to the server)
- */
-export async function deriveRequestEncMlkemKeyPair(params: {
-    userId: string
-    primaryKey: Uint8Array
-}): Promise<{ secretKey: Uint8Array; encapsulationKeyB64: string }> {
-    const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
-
-    const info = new TextEncoder().encode(`revaulter/v2/requestEncMlkemSeed\nuserId=${params.userId}\nv=1`)
-
-    // Derive 64 bytes (512 bits) as the ML-KEM seed (d || z)
     const seedBits = await crypto.subtle.deriveBits(
         { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
         ikm,
-        512
+        XWING_SEED_SIZE * 8
     )
 
-    const { secretKey, publicKey } = ml_kem768.keygen(new Uint8Array(seedBits))
+    // X-Wing expands the seed with SHAKE256 into the ML-KEM-768 and X25519 keys
+    const { secretKey, publicKey } = ml_kem768_x25519.keygen(new Uint8Array(seedBits))
 
     return {
         secretKey,
-        encapsulationKeyB64: bytesToBase64Url(publicKey),
+        publicKeyB64: bytesToBase64Url(publicKey),
     }
 }
 
 /**
- * Decrypts an E2EE request payload envelope using hybrid ECDH + ML-KEM
+ * Decrypts an E2EE request payload envelope, which a client encrypted to the user's X-Wing request key
  */
 export async function decryptRequestPayload(params: {
     userId: string
     primaryKey: Uint8Array
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     nonce: string
     ciphertext: string
     aad: Uint8Array
 }): Promise<V2RequestPayloadInner> {
-    // Derive the static ECDH private scalar
-    const { scalar: ecdhScalar } = await deriveRequestEncKeyPair({
+    const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(params)
+
+    const { secretKey } = await deriveRequestEncXwingKeyPair({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
+    const sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, secretKey)
+    const aesKey = await deriveEnvelopeAesKey(sharedSecret, 'revaulter/v2/request-enc')
 
-    // Derive the static ML-KEM decapsulation key
-    const { secretKey: mlkemSK } = await deriveRequestEncMlkemKeyPair({
-        userId: params.userId,
-        primaryKey: params.primaryKey,
-    })
-
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, params.cliEphemeralPublicKey)
-
-    // ML-KEM decapsulation
-    const mlkemCT = base64UrlToBytes(params.mlkemCiphertext)
-    const mlkemShared = ml_kem768.decapsulate(mlkemCT, mlkemSK)
-
-    // Derive AES key from combined ECDH + ML-KEM shared secrets
-    const aesKey = await deriveHybridAesKey(ecdhShared, mlkemShared, 'revaulter/v2/request-enc')
-
-    // Decrypt
-    const nonce = base64UrlToBytes(params.nonce)
-    const ct = base64UrlToBytes(params.ciphertext)
     const plain = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: asBuf(nonce), additionalData: asBuf(params.aad) },
         aesKey,
-        asBuf(ct)
+        asBuf(ciphertext)
     )
 
-    return JSON.parse(new TextDecoder().decode(plain)) as V2RequestPayloadInner
+    const inner = JSON.parse(new TextDecoder().decode(plain)) as V2RequestPayloadInner
+
+    // The response is encrypted to this key, so check it before the user approves the request
+    decodeXwingPublicKey(inner.clientTransportKey)
+
+    return inner
 }
 
 /**

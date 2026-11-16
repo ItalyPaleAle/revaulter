@@ -75,6 +75,9 @@ if (foo) {
 
 - One sentence per line; do not wrap to a max line length
 - No trailing period on single-line comments
+- Prefer comments that explain intent, invariants, or why a branch exists
+- Avoid comments that simply restate the next line of code
+- For multi-step logic, use short section comments to separate the steps and explain why each step exists
 
 ```go
 // Wrong — wrapped mid-sentence

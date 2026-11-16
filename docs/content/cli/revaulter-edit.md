@@ -31,7 +31,7 @@ Only the wrapped key is sent to Revaulter. The file's contents never leave your 
 >     "v": 1,
 >     "server": "https://revaulter.example.com",
 >     "keyLabel": "notes",
->     "algorithm": "A256GCM",
+>     "algorithm": "XC20P",
 >     "wrappedKey": "<base64url>",
 >     "wrappedKeyNonce": "<base64url>",
 >     "wrappedKeyTag": "<base64url>"
@@ -101,6 +101,17 @@ If the file already exists, its key is unwrapped and reused, so only the content
 
 Reading and writing are two separate operations, so the round trip above needs two approvals.
 
+#### Changing a file's key
+
+An existing file always keeps its key, so `edit` and `write` fail if `--key-label` or `--server` differs from the file's. To re-encrypt a file with a new random key, for example if the old one may be compromised or to move it to another key label, pass `--rotate-key` to `write`:
+
+```bash
+revaulter-edit cat secrets.txt > /tmp/secrets
+revaulter-edit write --rotate-key --key-label prod-v2 secrets.txt < /tmp/secrets
+```
+
+The new key is wrapped with `--key-label`, or with the file's current label if you don't set one, and with the server from `--server`. The old key isn't unwrapped, so `write --rotate-key` needs only one approval.
+
 `write` refuses to replace the contents of a file with nothing unless you pass `--allow-empty`, so a pipe that produced no output doesn't silently empty the file.
 
 ## Flags
@@ -113,11 +124,12 @@ All subcommands accept these flags, except where noted.
 | `--request-key` | `-k` | One of `--request-key` or `--request-key-file` is required | Per-user request key (shown in the web UI after registration), or a JWT from a trusted OIDC issuer. Can also be passed as env var `REVAULTER_REQUEST_KEY`. Mutually exclusive with `--request-key-file` |
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key, or a JWT from a trusted OIDC issuer. A JWT is read from the file again for every request, so it can be a token that's refreshed in place, such as a Kubernetes service account token, even while you're editing. Can also be passed as env var `REVAULTER_REQUEST_KEY_FILE`. Mutually exclusive with `--request-key` |
 | `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](/cli/revaulter-cli/#pinned-users). Can also be passed as env var `REVAULTER_USER_ID` |
-| `--key-label` | `-l` | For new files | Logical key label used to wrap the file's encryption key. Can also be passed as env var `REVAULTER_KEY_LABEL`. Files that already exist carry their own label, which always wins |
-| `--algorithm` | `-a` | No | Algorithm used to wrap the file's encryption key: `A256GCM` (default) or `C20P` |
+| `--key-label` | `-l` | For new files | Logical key label used to wrap the file's encryption key. Can also be passed as env var `REVAULTER_KEY_LABEL`. Files that already exist keep their own label: `edit` and `write` fail if this one differs, unless `write` has `--rotate-key` |
+| `--algorithm` | `-a` | No | Algorithm used to wrap the encryption key of new files, and of files whose key `--rotate-key` replaces: `XC20P` (default), `A256GCM`, or `C20P`. Otherwise, existing files keep the algorithm they were created with |
 | `--editor` | | No | For `edit` only: editor to launch. Defaults to the `VISUAL` or `EDITOR` env var |
 | `--no-auto-wait` | | No | For `edit` only: do not add the `--wait` flag to editors that need it, such as `code` and `subl` |
 | `--allow-empty` | | No | For `write` only: allow replacing the contents of the file with nothing |
+| `--rotate-key` | | No | For `write` only: encrypt the file with a new random key instead of reusing its key. See [Changing a file's key](#changing-a-files-key) |
 | `--timeout` | `-t` | No | Timeout for the approval request, as a Go duration (e.g. `5m`) |
 | `--note` | `-n` | No | Message displayed alongside the request. Defaults to the name of the file |
 | `--insecure` | | No | Skip TLS certificate validation |
@@ -223,4 +235,4 @@ The container runs as a non-root user (UID 65532), so that user must be able to 
 
 - Each save re-encrypts the whole file with a fresh nonce, but reuses the same content encryption key. Only opening the file requires approval, so a long editing session costs a single approval.
 - `cat` fails if the file does not exist: only `edit` and `write` create files.
-- The file records the server it was encrypted with. If `--server` points at a different server, `revaulter-edit` warns and then fails to unwrap the key, because only the original user's keys can unwrap it.
+- The file records the server it was encrypted with. If `--server` points at a different server, `edit` and `write` fail, and `cat` warns and then fails to unwrap the key, because only the original user's keys can unwrap it.

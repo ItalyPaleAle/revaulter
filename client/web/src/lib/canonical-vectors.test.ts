@@ -5,7 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { describe, expect, it } from 'vitest'
-import { computeSigningKeyThumbprint, signSigningKeyPossession } from '$lib/crypto'
+import {
+    computeSigningKeyThumbprint,
+    decryptRequestPayload,
+    decryptTransportEnvelope,
+    deriveRequestEncXwingKeyPair,
+    signSigningKeyPossession,
+} from '$lib/crypto'
 import {
     anchorEs384JwkToString,
     attestationPayloadCanonicalBody,
@@ -66,8 +72,8 @@ describe('shared canonical vectors', () => {
         }
     })
 
-    describe('pubkeyBundleV2', () => {
-        for (const tc of vectors.pubkeyBundleV2) {
+    describe('pubkeyBundle', () => {
+        for (const tc of vectors.pubkeyBundle) {
             it(tc.name, () => {
                 const body = pubkeyBundlePayloadCanonicalBody(tc.payload)
                 expect(body).toBe(tc.canonicalBody)
@@ -153,6 +159,50 @@ describe('shared canonical vectors', () => {
             it(tc.name, () => {
                 const aad = buildRequestEncAAD(tc.algorithm, tc.keyLabel, tc.operation)
                 expect(decoder.decode(aad)).toBe(tc.aad)
+            })
+        }
+    })
+
+    // The browser derives the request key and decrypts request envelopes, while Go clients encrypt them and decrypt response envelopes, so these check that both sides use the same derivation, HKDF labels, and AAD
+    describe('requestEncKey', () => {
+        for (const tc of vectors.requestEncKey) {
+            it(tc.name, async () => {
+                const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+                    userId: tc.userId,
+                    primaryKey: base64UrlToBytes(tc.primaryKey),
+                })
+                expect(bytesToBase64Url(secretKey)).toBe(tc.seed)
+                expect(publicKeyB64).toBe(tc.publicKey)
+            })
+        }
+    })
+
+    describe('requestEnvelope', () => {
+        for (const tc of vectors.requestEnvelope) {
+            it(tc.name, async () => {
+                const inner = await decryptRequestPayload({
+                    userId: tc.userId,
+                    primaryKey: base64UrlToBytes(tc.primaryKey),
+                    kemCiphertext: tc.kemCiphertext,
+                    nonce: tc.nonce,
+                    ciphertext: tc.ciphertext,
+                    aad: buildRequestEncAAD(tc.algorithm, tc.keyLabel, tc.operation),
+                })
+                expect(inner).toEqual(JSON.parse(tc.plaintext))
+            })
+        }
+    })
+
+    describe('responseEnvelope', () => {
+        for (const tc of vectors.responseEnvelope) {
+            it(tc.name, async () => {
+                const plain = await decryptTransportEnvelope(
+                    tc.state,
+                    base64UrlToBytes(tc.transportSeed),
+                    tc.envelope,
+                    buildTransportAAD(tc.state, tc.operation, tc.algorithm)
+                )
+                expect(decoder.decode(plain)).toBe(tc.plaintext)
             })
         }
     })

@@ -75,9 +75,8 @@ func TestSignupActor(t *testing.T) {
 		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{
 			UserID:                "ignored",
 			WrappedPrimaryKey:     "wrapped-key",
-			RequestEncEcdhPubkey:  "ecdh",
-			RequestEncMlkemPubkey: "mlkem",
-			PubkeyBundleVersion:   2,
+			RequestEncXwingPubkey: "xwing",
+			PubkeyBundleVersion:   3,
 		}, signupTestAudit(db.AuditAuthFinalizeSignup, userID), true)
 		require.NoError(t, err)
 
@@ -87,7 +86,7 @@ func TestSignupActor(t *testing.T) {
 		assert.True(t, user.Ready)
 		assert.Equal(t, "Alice", user.DisplayName)
 		assert.Equal(t, signupID, user.WebAuthnUserID)
-		assert.Equal(t, "ecdh", user.RequestEncEcdhPubkey)
+		assert.Equal(t, "xwing", user.RequestEncXwingPubkey)
 		assert.Len(t, auditEvents(t, h, userID, db.AuditAuthFinalizeSignup), 1)
 
 		creds, err := h.db.AuthStore().ListCredentials(t.Context(), userID)
@@ -144,7 +143,7 @@ func TestSignupActor(t *testing.T) {
 
 		// Users exist already, so a signup limited to the first user is refused
 		signup := registerTestSignup(t, h, "signup-second", userID)
-		_, err := signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 2}, nil, true)
+		_, err := signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
 		require.ErrorIs(t, err, ErrSignupClosed)
 
 		user, err := h.db.AuthStore().GetUserByID(t.Context(), userID)
@@ -152,7 +151,7 @@ func TestSignupActor(t *testing.T) {
 		assert.Nil(t, user)
 
 		// Without the limit, the same signup can still be finalized
-		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 2}, nil, false)
+		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, false)
 		require.NoError(t, err)
 
 		user, err = h.db.AuthStore().GetUserByID(t.Context(), userID)
@@ -254,12 +253,12 @@ func TestSignupActorFirstUserOnlyRecognizesFinalizedSignup(t *testing.T) {
 
 	const userID = "user-first-only"
 	first := registerTestSignup(t, h, "signup-first-only", userID)
-	_, err := first.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 2}, nil, true)
+	_, err := first.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
 	require.NoError(t, err)
 
 	// A signup for the same user, as left behind by a finalize that committed but failed to delete the signup, reports that it's already finalized rather than that account creation is disabled
 	again := registerTestSignup(t, h, "signup-first-only-again", userID)
-	_, err = again.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 2}, nil, true)
+	_, err = again.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
 	require.ErrorIs(t, err, ErrSignupAlreadyFinalized)
 }
 

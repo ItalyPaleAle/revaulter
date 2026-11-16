@@ -50,14 +50,14 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 		}
 	})
 
-	t.Run("pubkeyBundleV2", func(t *testing.T) {
-		require.NotEmpty(t, v.PubkeyBundleV2)
-		for _, tc := range v.PubkeyBundleV2 {
+	t.Run("pubkeyBundle", func(t *testing.T) {
+		require.NotEmpty(t, v.PubkeyBundle)
+		for _, tc := range v.PubkeyBundle {
 			t.Run(tc.Name, func(t *testing.T) {
 				require.Equal(t, tc.CanonicalBody, tc.Payload.CanonicalBody())
-				require.Equal(t, tc.Message, string(protocolv2.CanonicalPubkeyBundleMessageV2(&tc.Payload)))
+				require.Equal(t, tc.Message, string(protocolv2.CanonicalPubkeyBundleMessage(&tc.Payload)))
 
-				parsed, err := protocolv2.ParsePubkeyBundlePayloadV2(tc.CanonicalBody)
+				parsed, err := protocolv2.ParsePubkeyBundlePayload(tc.CanonicalBody)
 				require.NoError(t, err)
 				require.Equal(t, tc.Payload, parsed)
 			})

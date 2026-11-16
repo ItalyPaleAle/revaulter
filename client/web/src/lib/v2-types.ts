@@ -1,14 +1,6 @@
-export type EcP256PublicJwk = {
-    kty: 'EC'
-    crv: 'P-256'
-    x: string
-    y: string
-}
-
 export type V2ResponseEnvelope = {
-    transportAlg: 'ecdh-p256+mlkem768+a256gcm'
-    browserEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    transportAlg: 'xwing+a256gcm'
+    kemCiphertext: string
     nonce: string
     ciphertext: string
     resultType?: string
@@ -20,8 +12,7 @@ export type V2RequestCreateBody = {
     timeout?: string
     note?: string
     requestEncAlg: string
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     encryptedPayloadNonce: string
     encryptedPayload: string
 }
@@ -31,14 +22,12 @@ export type V2RequestPayloadInner = {
     nonce?: string
     tag?: string
     additionalData?: string
-    clientTransportEcdhKey: EcP256PublicJwk
-    clientTransportMlkemKey: string
+    clientTransportKey: string
     verificationCode?: string
 }
 
 export type V2RequestEncEnvelope = {
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     nonce: string
     ciphertext: string
 }
@@ -173,17 +162,19 @@ export type V2AuthSessionInfo = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
+    // Epoch of the passkey the session signed in with, older than wrappedKeyEpoch if that passkey missed a password change
+    credentialWrappedKeyEpoch: number
+    // Version of the user's pubkey bundle, or 0 for accounts created before v3 that haven't published their X-Wing request key yet
+    pubkeyBundleVersion: number
 }
 
 /** The public key bundle the server presents to the CLI, signed by the user's anchor */
 export type V2PubkeyBundle = {
     userId: string
-    ecdhP256: EcP256PublicJwk
-    mlkem768: string
+    requestEncXwingPubkey: string
     anchorEs384PublicKey: string
     anchorMldsa87PublicKey: string
-    // Absent or 1 on accounts created before bundles were versioned
-    pubkeyBundleVersion?: number
+    pubkeyBundleVersion: number
     pubkeyBundleSignatureEs384: string
     pubkeyBundleSignatureMldsa87: string
 }
@@ -218,6 +209,10 @@ export type V2SessionResponse = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
+    // Epoch of the passkey the session signed in with, older than wrappedKeyEpoch if that passkey missed a password change
+    credentialWrappedKeyEpoch: number
+    // Version of the user's pubkey bundle, or 0 for accounts created before v3 that haven't published their X-Wing request key yet
+    pubkeyBundleVersion: number
 }
 
 export type V2CredentialItem = {

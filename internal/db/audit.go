@@ -25,6 +25,7 @@ type EventType string
 const (
 	AuditAuthRegisterFinish     EventType = "auth.register_finish"
 	AuditAuthFinalizeSignup     EventType = "auth.finalize_signup"
+	AuditAuthPubkeyBundleSet    EventType = "auth.pubkey_bundle_set"
 	AuditAuthLoginFinish        EventType = "auth.login_finish"
 	AuditAuthLogout             EventType = "auth.logout"
 	AuditAuthRequestKeyRegen    EventType = "auth.request_key_regenerate"
@@ -80,6 +81,7 @@ func (e EventType) Valid() bool {
 	switch e {
 	case AuditAuthRegisterFinish,
 		AuditAuthFinalizeSignup,
+		AuditAuthPubkeyBundleSet,
 		AuditAuthLoginFinish,
 		AuditAuthLogout,
 		AuditAuthRequestKeyRegen,
@@ -113,6 +115,7 @@ func AllEventTypes() []string {
 	return []string{
 		string(AuditAuthRegisterFinish),
 		string(AuditAuthFinalizeSignup),
+		string(AuditAuthPubkeyBundleSet),
 		string(AuditAuthLoginFinish),
 		string(AuditAuthLogout),
 		string(AuditAuthRequestKeyRegen),

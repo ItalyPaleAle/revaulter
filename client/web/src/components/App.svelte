@@ -10,8 +10,6 @@ import { appVersion, getServerVersion, reloadWithLatestClient, versionsMatch } f
 import { argon2idCost } from '$lib/argon2id-cost'
 import {
     computeSigningKeyThumbprint,
-    deriveRequestEncKeyPair,
-    deriveRequestEncMlkemKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     generatePrimaryKey,
@@ -32,7 +30,6 @@ import {
     SIGNING_KEY_PUBLICATION_VERSION,
     serializeAnchorSecret,
     signCredentialAttestationHybrid,
-    signPubkeyBundleHybrid,
     signSigningKeyPublicationHybrid,
     signWrappedKeyUpdateHybrid,
     unwrapAnchorKey,
@@ -40,7 +37,7 @@ import {
 } from '$lib/crypto-anchor'
 import { KEY_LABEL_RULES, normalizeKeyLabel } from '$lib/key-label'
 import { ResponseNotOkError } from '$lib/request'
-import { findStoredKeyMismatches, type StoredKeysCheck } from '$lib/stored-keys'
+import { findStoredKeyMismatches, type StoredKeysCheck, signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import {
     v2AddCredentialBegin,
@@ -65,6 +62,7 @@ import {
     v2RenameCredential,
     v2Session,
     v2SetAllowedIPs,
+    v2SetPubkeyBundle,
     v2SetRequestAuthMethods,
     v2SetSigningKeyPublished,
     v2UpdateDisplayName,
@@ -203,6 +201,8 @@ function toSessionResponse(authSession: V2AuthSessionInfo): V2SessionResponse {
         requestOidcIssuers: authSession.requestOidcIssuers ?? [],
         anchorFingerprint: authSession.anchorFingerprint,
         wrappedKeyEpoch: authSession.wrappedKeyEpoch,
+        credentialWrappedKeyEpoch: authSession.credentialWrappedKeyEpoch,
+        pubkeyBundleVersion: authSession.pubkeyBundleVersion,
         allowedIps: authSession.allowedIps,
         ttl: authSession.ttl,
     }
@@ -283,6 +283,24 @@ async function checkStoredKeys() {
             return
         }
         localAnchorFingerprint = fingerprint
+
+        // Accounts created before v3 have no X-Wing request key yet, so clients can't encrypt requests to them until it's published
+        // The server only accepts a bundle signed by the anchor stored at signup, and only once
+        if (session && session.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
+            const signed = await signRequestEncKeyBundle({ userId, primaryKey: pk, anchor })
+            await v2SetPubkeyBundle({
+                requestEncXwingPubkey: signed.requestEncXwingPubkey,
+                pubkeyBundleSignatureEs384: signed.sigEs384,
+                pubkeyBundleSignatureMldsa87: signed.sigMldsa87,
+                pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
+            })
+            if (run !== storedKeysCheckRun) {
+                return
+            }
+            if (session) {
+                session.pubkeyBundleVersion = PUBKEY_BUNDLE_VERSION
+            }
+        }
 
         const bundle = await v2PubkeyBundle()
         const problems = await findStoredKeyMismatches({
@@ -623,31 +641,16 @@ async function doSetPassword() {
             userId: session.userId,
         })
 
-        // Derive request encryption keys from the primary key
-        const { publicKeyJwk } = await deriveRequestEncKeyPair({
-            userId: session.userId,
-            primaryKey: pk,
-        })
-        const { encapsulationKeyB64 } = await deriveRequestEncMlkemKeyPair({
-            userId: session.userId,
-            primaryKey: pk,
-        })
-
         // Canonical wire strings for the anchor pubkeys — signed by the anchor and also stored on the user row.
         const anchorEs384Str = anchorEs384JwkToString(anchor.es384.publicKeyJwk)
         const anchorMldsa87Str = anchorMldsa87PubToString(anchor.mldsa87.publicKey)
 
-        // Sign the pubkey bundle. The CLI pins the anchor and verifies these signatures on every request.
-        const bundleSig = await signPubkeyBundleHybrid(anchor, {
+        // Derive the request encryption key from the primary key, and sign the pubkey bundle that covers it
+        // The CLI pins the anchor and verifies these signatures on every request
+        const bundle = await signRequestEncKeyBundle({
             userId: session.userId,
-            requestEncEcdhPubkey: JSON.stringify(publicKeyJwk),
-            requestEncMlkemPubkey: encapsulationKeyB64,
-            anchorEs384Crv: anchor.es384.publicKeyJwk.crv,
-            anchorEs384Kty: anchor.es384.publicKeyJwk.kty,
-            anchorEs384X: anchor.es384.publicKeyJwk.x,
-            anchorEs384Y: anchor.es384.publicKeyJwk.y,
-            anchorMldsa87PublicKey: anchorMldsa87Str,
-            v: PUBKEY_BUNDLE_VERSION,
+            primaryKey: pk,
+            anchor,
         })
 
         // Sign the first-credential attestation with the fresh anchor.
@@ -660,13 +663,12 @@ async function doSetPassword() {
         })
 
         const finalize = await v2FinalizeSignup({
-            requestEncEcdhPubkey: publicKeyJwk,
-            requestEncMlkemPubkey: encapsulationKeyB64,
+            requestEncXwingPubkey: bundle.requestEncXwingPubkey,
             wrappedPrimaryKey: wrapped,
             anchorEs384PublicKey: anchorEs384Str,
             anchorMldsa87PublicKey: anchorMldsa87Str,
-            pubkeyBundleSignatureEs384: bundleSig.sigEs384,
-            pubkeyBundleSignatureMldsa87: bundleSig.sigMldsa87,
+            pubkeyBundleSignatureEs384: bundle.sigEs384,
+            pubkeyBundleSignatureMldsa87: bundle.sigMldsa87,
             pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
             wrappedAnchorKey: wrappedAnchor,
             attestationPayload: attestSig.canonicalBody,
@@ -1098,11 +1100,13 @@ async function doAddPasskey(name: string) {
         })
 
         // Sign an attestation binding this credential to the user's existing anchor.
+        // The new passkey is wrapped with the password of the passkey this session signed in with, so it takes that passkey's epoch
+        // If that passkey missed a password change, the new one then shows as not updated by it too
         const attestSig = await signCredentialAttestationHybrid(sessionAnchor, {
             userId: session.userId,
             credentialId: cred.id,
             credentialPublicKeyHash: cred.publicKeyHash,
-            wrappedKeyEpoch: session.wrappedKeyEpoch,
+            wrappedKeyEpoch: session.credentialWrappedKeyEpoch,
             createdAt: Math.floor(Date.now() / 1000),
         })
 

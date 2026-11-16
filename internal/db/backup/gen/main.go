@@ -1,4 +1,5 @@
-// gen introspects a freshly-migrated SQLite and Postgres database to generate tables_gen.go in the parent backup package
+// gen introspects a SQLite and a Postgres database after each migration to generate tables_gen.go in the parent backup package
+// It records the schema level at which every table and column was added and dropped, so a backup can be restored with the schema it was made with
 // Run via: TEST_DATABASE_DSN=<dsn> go generate ./internal/db/backup/
 package main
 
@@ -16,9 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/italypaleale/go-sql-utils/adapter"
 	postgresadapter "github.com/italypaleale/go-sql-utils/adapter/postgres"
-	sqladapter "github.com/italypaleale/go-sql-utils/adapter/sql"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	// Blank import for the SQLite driver
@@ -56,6 +55,48 @@ type table struct {
 	fkTargets map[string]bool
 }
 
+// historyEntry records the schema levels a table or column exists at: from addedAt, up to but excluding droppedAt
+// droppedAt is 0 while it still exists
+type historyEntry struct {
+	addedAt   int
+	droppedAt int
+}
+
+// observe records that the entry exists at the level
+func (h *historyEntry) observe(name string, level int) error {
+	if h.droppedAt != 0 {
+		// The backup format can't describe a name that is dropped and then created again
+		return fmt.Errorf("%s was dropped at level %d and created again at level %d, which isn't supported", name, h.droppedAt, level)
+	}
+	if h.addedAt == 0 {
+		h.addedAt = level
+	}
+	return nil
+}
+
+type columnHistory struct {
+	historyEntry
+
+	name string
+	kind string
+}
+
+type tableHistory struct {
+	historyEntry
+
+	name    string
+	columns []*columnHistory
+	// fkTargets is the set of table names this table has FK references to, at any level
+	fkTargets map[string]bool
+}
+
+// schemaHistory holds every table and column that existed at any schema level
+type schemaHistory struct {
+	tables map[string]*tableHistory
+	// levels is the number of migrations
+	levels int
+}
+
 //nolint:gocritic
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -65,8 +106,8 @@ func main() {
 	sqliteMigrationsDir := filepath.Join("..", "migrations", "sqlite")
 	postgresMigrationsDir := filepath.Join("..", "migrations", "postgres")
 
-	// --- SQLite phase: column order + FK graph ---
-	sqliteTables, err := introspectSQLite(ctx, sqliteMigrationsDir)
+	// --- SQLite phase: column order + FK graph, after each migration ---
+	history, err := introspectSQLite(ctx, sqliteMigrationsDir)
 	if err != nil {
 		log.Fatalf("SQLite introspection failed: %v", err)
 	}
@@ -74,7 +115,7 @@ func main() {
 	// --- Postgres phase: precise column types ---
 	pgDSN := os.Getenv("TEST_DATABASE_DSN")
 	if pgDSN == "" {
-		log.Fatalf("TEST_DATABASE_DSN is required; set it to a Postgres DSN for accurate type generation")
+		log.Fatalf("TEST_DATABASE_DSN is required - set it to a Postgres DSN for accurate type generation")
 	}
 
 	pgTypes, err := introspectPostgres(ctx, pgDSN, postgresMigrationsDir)
@@ -83,42 +124,68 @@ func main() {
 	}
 
 	// Merge Postgres type info into the SQLite column list
-	mergePostgresTypes(sqliteTables, pgTypes)
+	mergePostgresTypes(history, pgTypes)
 
 	// --- Topological sort for FK-safe restore order ---
-	ordered, err := topoSort(sqliteTables)
+	ordered, err := topoSort(history.tables)
 	if err != nil {
 		log.Fatalf("topological sort failed: %v", err)
 	}
 
-	err = writeGenFile("tables_gen.go", ordered)
+	err = writeGenFile("tables_gen.go", history.levels, ordered)
 	if err != nil {
 		log.Fatalf("writing tables_gen.go: %v", err)
 	}
 
-	log.Printf("generated tables_gen.go with %d tables", len(ordered))
+	log.Printf("generated tables_gen.go with %d tables, at schema level %d", len(ordered), history.levels)
 }
 
-// introspectSQLite creates an in-memory SQLite database, applies all migrations, and returns the table/column structure
-func introspectSQLite(ctx context.Context, migrationsDir string) (map[string]*table, error) {
+// introspectSQLite creates an in-memory SQLite database, applies the migrations one at a time, and returns the tables and columns that exist after each one
+func introspectSQLite(ctx context.Context, migrationsDir string) (*schemaHistory, error) {
 	db, err := sql.Open("sqlite", "file::memory:?cache=shared")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	defer db.Close()
 
-	err = runMigrations(ctx, sqladapter.AdaptDatabaseSQLConn(db), migrationsDir)
+	scripts, err := loadSQLScripts(migrationsDir)
 	if err != nil {
-		return nil, fmt.Errorf("run sqlite migrations: %w", err)
+		return nil, err
 	}
 
+	history := &schemaHistory{
+		tables: make(map[string]*tableHistory),
+		levels: len(scripts),
+	}
+	for i, script := range scripts {
+		_, err = db.ExecContext(ctx, script)
+		if err != nil {
+			return nil, fmt.Errorf("exec sqlite migration %d: %w", i+1, err)
+		}
+
+		tables, err := introspectSQLiteLevel(ctx, db)
+		if err != nil {
+			return nil, err
+		}
+
+		err = history.record(i+1, tables)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return history, nil
+}
+
+// introspectSQLiteLevel returns the application tables in the SQLite database, with their columns and FK targets
+func introspectSQLiteLevel(ctx context.Context, db *sql.DB) ([]table, error) {
 	// List all application tables (excluding SQLite internals and skip list)
 	tableNames, err := sqliteTableNames(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 
-	tables := make(map[string]*table, len(tableNames))
+	tables := make([]table, 0, len(tableNames))
 	for _, name := range tableNames {
 		cols, err := sqliteColumns(ctx, db, name)
 		if err != nil {
@@ -130,14 +197,78 @@ func introspectSQLite(ctx context.Context, migrationsDir string) (map[string]*ta
 			return nil, err
 		}
 
-		tables[name] = &table{
+		tables = append(tables, table{
 			name:      name,
 			columns:   cols,
 			fkTargets: fks,
-		}
+		})
 	}
 
 	return tables, nil
+}
+
+// record adds the tables and columns that exist at the level to the history, and marks the ones that no longer exist as dropped at the level
+func (h *schemaHistory) record(level int, tables []table) error {
+	seenTables := make(map[string]bool, len(tables))
+	for _, t := range tables {
+		seenTables[t.name] = true
+
+		th, ok := h.tables[t.name]
+		if !ok {
+			th = &tableHistory{
+				name:      t.name,
+				fkTargets: make(map[string]bool),
+			}
+			h.tables[t.name] = th
+		}
+		err := th.observe("table "+t.name, level)
+		if err != nil {
+			return err
+		}
+		for target := range t.fkTargets {
+			th.fkTargets[target] = true
+		}
+
+		// Columns still in the table come first, in the table's current order, followed by the dropped ones
+		seenColumns := make(map[string]bool, len(t.columns))
+		existing := make(map[string]*columnHistory, len(th.columns))
+		for _, ch := range th.columns {
+			existing[ch.name] = ch
+		}
+		columns := make([]*columnHistory, 0, len(th.columns)+len(t.columns))
+		for _, c := range t.columns {
+			seenColumns[c.name] = true
+
+			ch, ok := existing[c.name]
+			if !ok {
+				ch = &columnHistory{name: c.name}
+			}
+			err = ch.observe("column "+t.name+"."+c.name, level)
+			if err != nil {
+				return err
+			}
+			ch.kind = c.kind
+			columns = append(columns, ch)
+		}
+		for _, ch := range th.columns {
+			if seenColumns[ch.name] {
+				continue
+			}
+			if ch.droppedAt == 0 {
+				ch.droppedAt = level
+			}
+			columns = append(columns, ch)
+		}
+		th.columns = columns
+	}
+
+	for name, th := range h.tables {
+		if !seenTables[name] && th.droppedAt == 0 {
+			th.droppedAt = level
+		}
+	}
+
+	return nil
 }
 
 func sqliteTableNames(ctx context.Context, db *sql.DB) ([]string, error) {
@@ -225,9 +356,10 @@ func sqliteFKTargets(ctx context.Context, db *sql.DB, tableName string) (map[str
 }
 
 // pgColumnTypes maps tableName → columnName → Postgres udt_name
+// A column dropped by a later migration has the type it had when it was last seen
 type pgColumnTypes map[string]map[string]string
 
-// introspectPostgres creates a temporary schema in the target Postgres instance, applies all migrations, and returns a map of column type names
+// introspectPostgres creates a temporary schema in the target Postgres instance, applies the migrations one at a time, and returns a map of column type names
 func introspectPostgres(ctx context.Context, dsn string, migrationsDir string) (pgColumnTypes, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -277,41 +409,58 @@ func introspectPostgres(ctx context.Context, dsn string, migrationsDir string) (
 	}
 	defer pool.Close()
 
-	// Run Postgres migrations
-	err = runMigrations(ctx, postgresadapter.AdaptPgxConn(pool), migrationsDir)
+	// Run Postgres migrations, and query the column types after each one
+	scripts, err := loadSQLScripts(migrationsDir)
 	if err != nil {
-		return nil, fmt.Errorf("run postgres migrations: %w", err)
+		return nil, err
 	}
 
-	// Query column types
+	conn := postgresadapter.AdaptPgxConn(pool)
+	result := make(pgColumnTypes)
+	for i, script := range scripts {
+		_, err = conn.Exec(ctx, script)
+		if err != nil {
+			return nil, fmt.Errorf("exec postgres migration %d: %w", i+1, err)
+		}
+
+		err = queryPostgresColumnTypes(ctx, pool, result)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return result, nil
+}
+
+// queryPostgresColumnTypes adds the type of every column in the current schema to result
+func queryPostgresColumnTypes(ctx context.Context, pool *pgxpool.Pool, result pgColumnTypes) error {
 	rows, err := pool.Query(ctx, `
 		SELECT table_name, column_name, udt_name
 		FROM information_schema.columns
 		WHERE table_schema = current_schema()
 		ORDER BY table_name, ordinal_position`)
 	if err != nil {
-		return nil, fmt.Errorf("query information_schema: %w", err)
+		return fmt.Errorf("query information_schema: %w", err)
 	}
 	defer rows.Close()
 
-	result := make(pgColumnTypes)
 	for rows.Next() {
 		var tableName, colName, udtName string
 		err = rows.Scan(&tableName, &colName, &udtName)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if result[tableName] == nil {
 			result[tableName] = make(map[string]string)
 		}
 		result[tableName][colName] = udtName
 	}
-	return result, rows.Err()
+	return rows.Err()
 }
 
 // mergePostgresTypes replaces the preliminary column kinds with accurate ones derived from the Postgres information_schema
-func mergePostgresTypes(tables map[string]*table, pgTypes pgColumnTypes) {
-	for tableName, t := range tables {
+func mergePostgresTypes(history *schemaHistory, pgTypes pgColumnTypes) {
+	for tableName, t := range history.tables {
 		pgCols, ok := pgTypes[tableName]
 		if !ok {
 			continue
@@ -331,14 +480,14 @@ func mergePostgresTypes(tables map[string]*table, pgTypes pgColumnTypes) {
 
 // topoSort returns the tables in an order where every table's FK dependencies appear before it
 // Tables are visited in alphabetical order so the output is deterministic across runs
-func topoSort(tables map[string]*table) ([]*table, error) {
+func topoSort(tables map[string]*tableHistory) ([]*tableHistory, error) {
 	const (
 		unvisited = 0
 		visiting  = 1
 		visited   = 2
 	)
 	state := make(map[string]int, len(tables))
-	result := make([]*table, 0, len(tables))
+	result := make([]*tableHistory, 0, len(tables))
 
 	// Collect names and sort for deterministic output
 	names := make([]string, 0, len(tables))
@@ -395,22 +544,6 @@ func topoSort(tables map[string]*table) ([]*table, error) {
 	return result, nil
 }
 
-// runMigrations does the same as runMigrationsSQL but via pgxpool
-func runMigrations(ctx context.Context, db adapter.Querier, dir string) error {
-	scripts, err := loadSQLScripts(dir)
-	if err != nil {
-		return err
-	}
-
-	for _, script := range scripts {
-		_, err = db.Exec(ctx, script)
-		if err != nil {
-			return fmt.Errorf("exec migration: %w", err)
-		}
-	}
-	return nil
-}
-
 // loadSQLScripts reads all *.sql files from dir in sorted order
 func loadSQLScripts(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
@@ -453,7 +586,7 @@ func quoteSQLiteIdent(s string) string {
 }
 
 // writeGenFile writes the generated Go source to path
-func writeGenFile(path string, tables []*table) error {
+func writeGenFile(path string, levels int, tables []*tableHistory) error {
 	var buf bytes.Buffer
 
 	fmt.Fprintln(&buf, "// Code generated by go generate; DO NOT EDIT.")
@@ -461,15 +594,20 @@ func writeGenFile(path string, tables []*table) error {
 	fmt.Fprintln(&buf)
 	fmt.Fprintln(&buf, "package backup")
 	fmt.Fprintln(&buf)
-	fmt.Fprintln(&buf, "// backupTables lists the persistent tables included in a backup")
-	fmt.Fprintln(&buf, "var backupTables = []tableSpec{")
+	fmt.Fprintln(&buf, "// latestSchemaLevel is the schema level after every migration bundled with the binary")
+	fmt.Fprintf(&buf, "const latestSchemaLevel = %d\n", levels)
+	fmt.Fprintln(&buf)
+	fmt.Fprintln(&buf, "// tableHistory lists every persistent table included in a backup, with every column it had at any schema level, in FK-safe restore order")
+	fmt.Fprintln(&buf, "// Use tablesAtLevel to get the tables and columns of one schema level")
+	fmt.Fprintln(&buf, "var tableHistory = []tableSpec{")
 
 	for _, t := range tables {
 		fmt.Fprintf(&buf, "\t{\n")
 		fmt.Fprintf(&buf, "\t\tname: %q,\n", t.name)
+		fmt.Fprintf(&buf, "\t\tlevels: %s,\n", levelRange(t.historyEntry))
 		fmt.Fprintf(&buf, "\t\tcolumns: []columnSpec{\n")
 		for _, c := range t.columns {
-			fmt.Fprintf(&buf, "\t\t\t{name: %q, kind: %s},\n", c.name, c.kind)
+			fmt.Fprintf(&buf, "\t\t\t{name: %q, kind: %s, levels: %s},\n", c.name, c.kind, levelRange(c.historyEntry))
 		}
 		fmt.Fprintf(&buf, "\t\t},\n")
 		fmt.Fprintf(&buf, "\t},\n")
@@ -491,4 +629,12 @@ func writeGenFile(path string, tables []*table) error {
 	}
 
 	return nil
+}
+
+// levelRange returns the Go source of the schemaLevels value for the entry
+func levelRange(h historyEntry) string {
+	if h.droppedAt == 0 {
+		return fmt.Sprintf("schemaLevels{addedAt: %d}", h.addedAt)
+	}
+	return fmt.Sprintf("schemaLevels{addedAt: %d, droppedAt: %d}", h.addedAt, h.droppedAt)
 }

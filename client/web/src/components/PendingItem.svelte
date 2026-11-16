@@ -8,6 +8,7 @@ import LoadingSpinner from '$components/LoadingSpinner.svelte'
 
 import {
     computeSigningKeyThumbprint,
+    decryptOperationValue,
     decryptRequestPayload,
     deriveOperationKeyBytes,
     deriveSigningKeyPair,
@@ -18,12 +19,13 @@ import {
     signMessageEd25519,
 } from '$lib/crypto'
 import {
+    AEAD_NONCE_LENGTH,
+    AEAD_TAG_LENGTH,
     buildRequestEncAAD,
     buildTransportAAD,
     isSupportedAeadAlgorithm,
     normalizeAeadAlgorithm,
-    performAesGcmOperation,
-    performChaCha20Poly1305Operation,
+    performAeadOperation,
     splitAeadCiphertextAndTag,
 } from '$lib/crypto-symmetric'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
@@ -118,8 +120,7 @@ async function decryptPayload(): Promise<PayloadState> {
         input = await decryptRequestPayload({
             userId: req.userId,
             primaryKey,
-            cliEphemeralPublicKey: req.encryptedRequest.cliEphemeralPublicKey,
-            mlkemCiphertext: req.encryptedRequest.mlkemCiphertext,
+            kemCiphertext: req.encryptedRequest.kemCiphertext,
             nonce: req.encryptedRequest.nonce,
             ciphertext: req.encryptedRequest.ciphertext,
             aad: buildRequestEncAAD(req.algorithm, req.keyLabel, req.operation),
@@ -334,17 +335,22 @@ async function buildResponseEnvelope(
                 primaryKey,
             })
 
-            const nonce = crypto.getRandomValues(new Uint8Array(12))
-
             // Dispatch on the normalized algorithm; the validation switch above already gated unsupported values
             const primitive = normalizeAeadAlgorithm(req.algorithm)
-            const opParams = { mode: 'encrypt' as const, keyBytes: operationKey, value, nonce, aad }
-            const combined =
-                primitive === 'chacha20-poly1305'
-                    ? await performChaCha20Poly1305Operation(opParams)
-                    : await performAesGcmOperation(opParams)
+            if (!primitive) {
+                throw new Error(`Unsupported algorithm: ${req.algorithm}`)
+            }
 
-            const split = splitAeadCiphertextAndTag(combined)
+            const nonce = crypto.getRandomValues(new Uint8Array(AEAD_NONCE_LENGTH[primitive]))
+            const combined = await performAeadOperation(primitive, {
+                mode: 'encrypt',
+                keyBytes: operationKey,
+                value,
+                nonce,
+                aad,
+            })
+
+            const split = splitAeadCiphertextAndTag(combined, AEAD_TAG_LENGTH)
 
             resultPlain = new TextEncoder().encode(
                 JSON.stringify({
@@ -361,29 +367,16 @@ async function buildResponseEnvelope(
         }
 
         case 'decrypt': {
-            const operationKey = await deriveOperationKeyBytes({
+            const plain = await decryptOperationValue({
                 userId: req.userId,
                 keyLabel: req.keyLabel,
                 algorithm: req.algorithm,
                 primaryKey,
+                value,
+                nonce: input.nonce,
+                tag: input.tag,
+                aad,
             })
-
-            const nonce = input.nonce ? base64UrlToBytes(input.nonce) : new Uint8Array()
-            if (nonce.length === 0) {
-                throw new Error('Missing nonce for decrypt')
-            }
-
-            const tag = input.tag ? base64UrlToBytes(input.tag) : new Uint8Array()
-            if (tag.length === 0) {
-                throw new Error('Missing authentication tag for decrypt')
-            }
-
-            const primitive = normalizeAeadAlgorithm(req.algorithm)
-            const opParams = { mode: 'decrypt' as const, keyBytes: operationKey, value, nonce, aad, tag }
-            const plain =
-                primitive === 'chacha20-poly1305'
-                    ? await performChaCha20Poly1305Operation(opParams)
-                    : await performAesGcmOperation(opParams)
 
             resultPlain = new TextEncoder().encode(
                 JSON.stringify({
@@ -401,13 +394,7 @@ async function buildResponseEnvelope(
     }
 
     const transportAAD = buildTransportAAD(req.state, req.operation, req.algorithm)
-    const envelope = await encryptTransportEnvelope(
-        req.state,
-        input.clientTransportEcdhKey,
-        input.clientTransportMlkemKey,
-        resultPlain,
-        transportAAD
-    )
+    const envelope = await encryptTransportEnvelope(req.state, input.clientTransportKey, resultPlain, transportAAD)
 
     return { envelope, publicKey }
 }

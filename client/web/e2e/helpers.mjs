@@ -255,6 +255,11 @@ export async function openAllowedIPs(page) {
     await openSettingsTab(page, 'Firewall')
 }
 
+// Removes the user's request key and pubkey bundle like the migration to v3 does, so the user looks like one created by an earlier release
+export async function clearRequestKey(request, userId) {
+    return e2eFetch(request, '/__e2e__/clear-request-key', { data: { userId } })
+}
+
 export async function seedCredential(request, data) {
     return e2eFetch(request, '/__e2e__/seed-credential', { data })
 }

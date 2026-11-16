@@ -74,7 +74,6 @@ openssl rand -hex 32 \
       --request-key "$REVAULTER_REQUEST_KEY" \
       --user-id "$REVAULTER_USER_ID" \
       --trust-store /etc/revaulter/cli/trust.json \
-      --algorithm aes-256-gcm \
       --key-label "$REVAULTER_KEY_LABEL" \
       --input - \
       --aad "$(echo -n "$REVAULTER_AAD" | base64 -w0)" \

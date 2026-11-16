@@ -23,7 +23,6 @@ weight: 34
       --request-key AbCdEf0123456789GhIj \
       --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label age-key \
-      --algorithm A256GCM \
       --input age-key.txt \
       > age-key-wrapped.json
     ```

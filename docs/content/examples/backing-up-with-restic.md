@@ -29,7 +29,6 @@ weight: 35
       --request-key AbCdEf0123456789GhIj \
       --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label restic-pw \
-      --algorithm A256GCM \
       --input /tmp/restic-pw \
       > /etc/restic/pw-wrapped.json
     ```

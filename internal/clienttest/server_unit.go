@@ -6,13 +6,11 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -26,9 +24,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const (
@@ -53,9 +53,8 @@ type Server struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	// Static request-encryption keys of the simulated user
-	ecdhPriv *ecdh.PrivateKey
-	mlkemDK  *mlkem.DecapsulationKey768
+	// Static X-Wing request-encryption key of the simulated user
+	requestKey *xwing.PrivateKey
 
 	// Hybrid anchor of the simulated user, and the pubkey bundle it signed
 	anchorFingerprint string
@@ -89,9 +88,7 @@ type pendingRequest struct {
 func NewServer(t *testing.T) *Server {
 	t.Helper()
 
-	ecdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	mlkemDK, err := mlkem.GenerateKey768()
+	requestKey, err := xwing.GenerateKey()
 	require.NoError(t, err)
 	es256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -104,8 +101,7 @@ func NewServer(t *testing.T) *Server {
 
 	f := &Server{
 		t:          t,
-		ecdhPriv:   ecdhPriv,
-		mlkemDK:    mlkemDK,
+		requestKey: requestKey,
 		contentKey: contentKey,
 		es256Key:   es256Key,
 		ed25519Key: ed25519Key,
@@ -142,22 +138,17 @@ func (f *Server) signPubkeyBundle() {
 	f.anchorFingerprint, err = protocolv2.AnchorFingerprint(&esPriv.PublicKey, mlPubBytes)
 	require.NoError(f.t, err)
 
-	ecdhJWK, err := protocolv2.ECP256PublicJWKFromECDH(f.ecdhPriv.PublicKey())
-	require.NoError(f.t, err)
-	ecdhJSON, err := json.Marshal(ecdhJWK)
-	require.NoError(f.t, err)
-	mlkemB64 := base64.RawURLEncoding.EncodeToString(f.mlkemDK.EncapsulationKey().Bytes())
+	xwingB64 := base64.RawURLEncoding.EncodeToString(f.requestKey.PublicKey().Bytes())
 
-	msg := protocolv2.CanonicalPubkeyBundleMessageV2(&protocolv2.PubkeyBundlePayloadV2{
+	msg := protocolv2.CanonicalPubkeyBundleMessage(&protocolv2.PubkeyBundlePayload{
 		UserID:                 UserID,
-		RequestEncEcdhPubkey:   string(ecdhJSON),
-		RequestEncMlkemPubkey:  mlkemB64,
+		RequestEncXwingPubkey:  xwingB64,
 		AnchorEs384Crv:         esJWK.Crv,
 		AnchorEs384Kty:         esJWK.Kty,
 		AnchorEs384X:           esJWK.X,
 		AnchorEs384Y:           esJWK.Y,
 		AnchorMldsa87PublicKey: mlPubB64,
-		V:                      protocolv2.PubkeyBundleVersion2,
+		V:                      protocolv2.PubkeyBundleVersion,
 	})
 
 	// The ES384 signature is the raw r||s encoding
@@ -173,11 +164,10 @@ func (f *Server) signPubkeyBundle() {
 
 	f.pubkeyBundle = map[string]any{
 		"userId":                       UserID,
-		"ecdhP256":                     json.RawMessage(ecdhJSON),
-		"mlkem768":                     mlkemB64,
+		"requestEncXwingPubkey":        xwingB64,
 		"anchorEs384PublicKey":         esJWK.CanonicalBody(),
 		"anchorMldsa87PublicKey":       mlPubB64,
-		"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion2,
+		"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion,
 		"pubkeyBundleSignatureEs384":   base64.RawURLEncoding.EncodeToString(esSig),
 		"pubkeyBundleSignatureMldsa87": base64.RawURLEncoding.EncodeToString(mlSig),
 	}
@@ -328,15 +318,14 @@ func (f *Server) handleCreate(w http.ResponseWriter, r *http.Request, operation 
 	defer r.Body.Close()
 
 	var body struct {
-		KeyLabel              string                     `json:"keyLabel"`
-		Algorithm             string                     `json:"algorithm"`
-		Timeout               string                     `json:"timeout"`
-		Note                  string                     `json:"note"`
-		RequestEncAlg         string                     `json:"requestEncAlg"`
-		CliEphemeralPublicKey protocolv2.ECP256PublicJWK `json:"cliEphemeralPublicKey"`
-		MlkemCiphertext       string                     `json:"mlkemCiphertext"`
-		EncryptedPayloadNonce string                     `json:"encryptedPayloadNonce"`
-		EncryptedPayload      string                     `json:"encryptedPayload"`
+		KeyLabel              string `json:"keyLabel"`
+		Algorithm             string `json:"algorithm"`
+		Timeout               string `json:"timeout"`
+		Note                  string `json:"note"`
+		RequestEncAlg         string `json:"requestEncAlg"`
+		KemCiphertext         string `json:"kemCiphertext"`
+		EncryptedPayloadNonce string `json:"encryptedPayloadNonce"`
+		EncryptedPayload      string `json:"encryptedPayload"`
 	}
 	err := json.NewDecoder(r.Body).Decode(&body)
 	if err != nil {
@@ -348,17 +337,13 @@ func (f *Server) handleCreate(w http.ResponseWriter, r *http.Request, operation 
 		return
 	}
 
-	// Derive the request encryption key: hybrid ECDH + ML-KEM
-	cliEphPub, err := body.CliEphemeralPublicKey.ToECDHPublicKey()
+	// Derive the request encryption key from the X-Wing shared secret
+	kemCT, err := base64.RawURLEncoding.DecodeString(body.KemCiphertext)
 	require.NoError(f.t, err)
-	ecdhShared, err := f.ecdhPriv.ECDH(cliEphPub)
-	require.NoError(f.t, err)
-	mlkemCT, err := base64.RawURLEncoding.DecodeString(body.MlkemCiphertext)
-	require.NoError(f.t, err)
-	mlkemShared, err := f.mlkemDK.Decapsulate(mlkemCT)
+	sharedSecret, err := f.requestKey.Decapsulate(kemCT)
 	require.NoError(f.t, err)
 
-	key, err := hkdf.Key(sha256.New, append(append([]byte{}, ecdhShared...), mlkemShared...), nil, "revaulter/v2/request-enc", 32)
+	key, err := hkdf.Key(sha256.New, sharedSecret, nil, "revaulter/v2/request-enc", 32)
 	require.NoError(f.t, err)
 
 	nonce, err := base64.RawURLEncoding.DecodeString(body.EncryptedPayloadNonce)
@@ -411,39 +396,27 @@ func (f *Server) handleResult(w http.ResponseWriter, state string) {
 		return
 	}
 
-	// Encrypt the response to the client's ephemeral transport keys
-	clientEcdhPub, err := req.Inner.ClientTransportEcdhKey.ToECDHPublicKey()
+	// Encrypt the response to the client's ephemeral transport key
+	clientTransportKey, err := clientcore.ParseRequestEncXwingPubkey(req.Inner.ClientTransportKey)
 	require.NoError(f.t, err)
-	browserEcdhPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(f.t, err)
-	ecdhShared, err := browserEcdhPriv.ECDH(clientEcdhPub)
+	sharedSecret, kemCT, err := clientTransportKey.Encapsulate()
 	require.NoError(f.t, err)
 
-	clientMlkemPubBytes, err := base64.RawURLEncoding.DecodeString(req.Inner.ClientTransportMlkemKey)
-	require.NoError(f.t, err)
-	clientMlkemPub, err := mlkem.NewEncapsulationKey768(clientMlkemPubBytes)
-	require.NoError(f.t, err)
-	mlkemShared, mlkemCT := clientMlkemPub.Encapsulate()
-
-	key, err := clientcore.DeriveTransportKey(append(append([]byte{}, ecdhShared...), mlkemShared...), state)
+	key, err := clientcore.DeriveTransportKey(sharedSecret, state)
 	require.NoError(f.t, err)
 
 	aad := clientcore.BuildTransportAAD(state, req.Operation, req.Algorithm)
 	nonce, ct, err := aesGCMSeal(key, payload, aad)
 	require.NoError(f.t, err)
 
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserEcdhPriv.PublicKey())
-	require.NoError(f.t, err)
-
 	writeJSON(w, protocolv2.RequestResultResponse{
 		State: state,
 		Done:  true,
 		ResponseEnvelope: &protocolv2.ResponseEnvelope{
-			TransportAlg:              protocolv2.TransportAlg,
-			BrowserEphemeralPublicKey: browserJWK,
-			MlkemCiphertext:           base64.RawURLEncoding.EncodeToString(mlkemCT),
-			Nonce:                     base64.RawURLEncoding.EncodeToString(nonce),
-			Ciphertext:                base64.RawURLEncoding.EncodeToString(ct),
+			TransportAlg:  protocolv2.TransportAlg,
+			KemCiphertext: base64.RawURLEncoding.EncodeToString(kemCT),
+			Nonce:         base64.RawURLEncoding.EncodeToString(nonce),
+			Ciphertext:    base64.RawURLEncoding.EncodeToString(ct),
 		},
 	})
 }
@@ -461,7 +434,7 @@ func (f *Server) performOperation(state string, req *pendingRequest) ([]byte, er
 
 	switch req.Operation {
 	case protocolv2.OperationEncrypt:
-		nonce, combined, err := aesGCMSeal(f.contentKey, value, aad)
+		nonce, combined, err := operationSeal(req.Algorithm, f.contentKey, value, aad)
 		if err != nil {
 			return nil, err
 		}
@@ -492,7 +465,7 @@ func (f *Server) performOperation(state string, req *pendingRequest) ([]byte, er
 			return nil, err
 		}
 
-		plaintext, err := aesGCMOpen(f.contentKey, nonce, append(append([]byte{}, value...), tag...), aad)
+		plaintext, err := operationOpen(req.Algorithm, f.contentKey, nonce, append(append([]byte{}, value...), tag...), aad)
 		if err != nil {
 			return nil, err
 		}
@@ -583,6 +556,50 @@ type unsupportedOperationError struct{}
 
 func (e *unsupportedOperationError) Error() string {
 	return "unsupported operation"
+}
+
+// operationAEAD returns the AEAD the browser uses for an encrypt or decrypt operation with the given algorithm
+func operationAEAD(algorithm string, key []byte) (cipher.AEAD, error) {
+	canonical, ok := protocolv2.NormalizeEncryptionAlgorithm(algorithm)
+	if !ok {
+		return nil, errUnsupportedOperation
+	}
+
+	switch canonical {
+	case protocolv2.EncryptionAlgXC20P:
+		return chacha20poly1305.NewX(key)
+	case protocolv2.EncryptionAlgC20P:
+		return chacha20poly1305.New(key)
+	default:
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, err
+		}
+		return cipher.NewGCM(block)
+	}
+}
+
+func operationSeal(algorithm string, key, plaintext, aad []byte) (nonce []byte, ciphertext []byte, err error) {
+	aead, err := operationAEAD(algorithm, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	nonce = make([]byte, aead.NonceSize())
+	_, err = rand.Read(nonce)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return nonce, aead.Seal(nil, nonce, plaintext, aad), nil
+}
+
+func operationOpen(algorithm string, key, nonce, ciphertext, aad []byte) ([]byte, error) {
+	aead, err := operationAEAD(algorithm, key)
+	if err != nil {
+		return nil, err
+	}
+
+	return aead.Open(nil, nonce, ciphertext, aad)
 }
 
 func aesGCMSeal(key, plaintext, aad []byte) (nonce []byte, ciphertext []byte, err error) {

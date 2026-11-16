@@ -2,33 +2,42 @@ package clientcore
 
 import (
 	"context"
-	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/mlkem"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // PubkeyResponse mirrors the server's GET /v2/request/pubkey response
 type PubkeyResponse struct {
-	UserID   string          `json:"userId"`
-	EcdhP256 json.RawMessage `json:"ecdhP256"`
-	Mlkem768 string          `json:"mlkem768"`
+	UserID                string `json:"userId"`
+	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
 
 	AnchorEs384PublicKey         string `json:"anchorEs384PublicKey"`
 	AnchorMldsa87PublicKey       string `json:"anchorMldsa87PublicKey"`
 	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
 	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
 
-	// PubkeyBundleVersion selects the canonical payload the signatures cover
-	// Servers that predate versioning omit it, which means v1
+	// PubkeyBundleVersion is the version of the bundle format the signatures cover
+	// Servers from releases before v3 send 2, or omit it
 	PubkeyBundleVersion int64 `json:"pubkeyBundleVersion"`
+}
+
+// checkVersion returns an error if the bundle isn't in the format of this release
+func (resp *PubkeyResponse) checkVersion() error {
+	switch {
+	case resp.PubkeyBundleVersion < protocolv2.PubkeyBundleVersion:
+		return errors.New("the server is from an older Revaulter release than this client, so upgrade the server, or use a client from the same release")
+	case resp.PubkeyBundleVersion > protocolv2.PubkeyBundleVersion:
+		return fmt.Errorf("the server uses pubkey bundle version %d, which this client doesn't support, so upgrade the client", resp.PubkeyBundleVersion)
+	default:
+		return nil
+	}
 }
 
 // PinnedAnchor carries the anchor identity that was confirmed against the trust store
@@ -167,37 +176,27 @@ func (c *Client) VerifyAnchorTrust(ctx context.Context) (*PinnedAnchor, error) {
 	return c.verifyAndPinResponse(resp)
 }
 
-// userPublicKeys carries the user's static request-encryption public keys
+// userPublicKeys carries the user's static request-encryption public key
 type userPublicKeys struct {
 	UserID string
-	Ecdh   *ecdh.PublicKey
-	Mlkem  *mlkem.EncapsulationKey768
+	Xwing  *xwing.PublicKey
 }
 
-// fetchAndVerifyUserPubkeys fetches the user's static public keys (ECDH + ML-KEM) alongside the hybrid anchor bundle, so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
+// fetchAndVerifyUserPubkeys fetches the user's request public key alongside the hybrid anchor bundle, so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
 func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys, error) {
 	resp, err := c.FetchPubkeyBundle(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var ecdhJWK protocolv2.ECP256PublicJWK
-	err = json.Unmarshal(resp.EcdhP256, &ecdhJWK)
+	err = resp.checkVersion()
 	if err != nil {
-		return nil, fmt.Errorf("invalid ECDH public key: %w", err)
-	}
-	ecdhPub, err := ecdhJWK.ToECDHPublicKey()
-	if err != nil {
-		return nil, fmt.Errorf("invalid ECDH public key: %w", err)
+		return nil, err
 	}
 
-	mlkemBytes, err := base64.RawURLEncoding.DecodeString(resp.Mlkem768)
+	xwingPub, err := ParseRequestEncXwingPubkey(resp.RequestEncXwingPubkey)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ML-KEM public key encoding: %w", err)
-	}
-	mlkemPub, err := mlkem.NewEncapsulationKey768(mlkemBytes)
-	if err != nil {
-		return nil, fmt.Errorf("invalid ML-KEM public key: %w", err)
+		return nil, err
 	}
 
 	_, err = c.verifyAndPinResponse(resp)
@@ -207,9 +206,27 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 
 	return &userPublicKeys{
 		UserID: resp.UserID,
-		Ecdh:   ecdhPub,
-		Mlkem:  mlkemPub,
+		Xwing:  xwingPub,
 	}, nil
+}
+
+// ParseRequestEncXwingPubkey decodes the base64url-encoded X-Wing request public key
+func ParseRequestEncXwingPubkey(b64 string) (*xwing.PublicKey, error) {
+	if b64 == "" {
+		return nil, errors.New("the server did not return the user's request public key")
+	}
+
+	b, err := base64.RawURLEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid request public key encoding: %w", err)
+	}
+
+	pub, err := xwing.NewPublicKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("invalid request public key: %w", err)
+	}
+
+	return pub, nil
 }
 
 // VerifyAndPinAnchor validates the hybrid anchor bundle in resp, verifies both signatures, then checks or pins the anchor in ts
@@ -243,44 +260,23 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 		return false, fmt.Errorf("invalid pubkey bundle signature: %w", err)
 	}
 
-	// The bundle is signed once at signup and never re-signed
-	// The advertised pubkeyBundleVersion (absent on servers that predate versioning, i.e. v1) selects the canonical payload to reconstruct
-	version := resp.PubkeyBundleVersion
-	if version == 0 {
-		version = protocolv2.PubkeyBundleVersion1
+	// Bundles of other versions cover other keys, so they're refused
+	err = resp.checkVersion()
+	if err != nil {
+		return false, err
 	}
-	switch version {
-	case protocolv2.PubkeyBundleVersion1:
-		// Legacy payload: always bound to WrappedKeyEpoch = 1, so it is reconstructed with that constant rather than the server-reported epoch
-		// Servers used to echo the user's live epoch in the response, which advances on password changes and would make verification fail for a signature that is still valid
-		bundlePayload := &protocolv2.PubkeyBundlePayload{
-			UserID:                 resp.UserID,
-			RequestEncEcdhPubkey:   string(resp.EcdhP256),
-			RequestEncMlkemPubkey:  resp.Mlkem768,
-			AnchorEs384Crv:         es384JWK.Crv,
-			AnchorEs384Kty:         es384JWK.Kty,
-			AnchorEs384X:           es384JWK.X,
-			AnchorEs384Y:           es384JWK.Y,
-			AnchorMldsa87PublicKey: resp.AnchorMldsa87PublicKey,
-			WrappedKeyEpoch:        protocolv2.PubkeyBundleWrappedKeyEpoch,
-		}
-		err = protocolv2.VerifyHybridBundle(es384Pub, mldsa87PubBytes, bundlePayload, sigEs, sigMl)
-	case protocolv2.PubkeyBundleVersion2:
-		bundlePayload := &protocolv2.PubkeyBundlePayloadV2{
-			UserID:                 resp.UserID,
-			RequestEncEcdhPubkey:   string(resp.EcdhP256),
-			RequestEncMlkemPubkey:  resp.Mlkem768,
-			AnchorEs384Crv:         es384JWK.Crv,
-			AnchorEs384Kty:         es384JWK.Kty,
-			AnchorEs384X:           es384JWK.X,
-			AnchorEs384Y:           es384JWK.Y,
-			AnchorMldsa87PublicKey: resp.AnchorMldsa87PublicKey,
-			V:                      protocolv2.PubkeyBundleVersion2,
-		}
-		err = protocolv2.VerifyHybridBundleV2(es384Pub, mldsa87PubBytes, bundlePayload, sigEs, sigMl)
-	default:
-		return false, fmt.Errorf("server advertised unsupported pubkey bundle version %d - please upgrade revaulter", version)
+
+	bundlePayload := &protocolv2.PubkeyBundlePayload{
+		UserID:                 resp.UserID,
+		RequestEncXwingPubkey:  resp.RequestEncXwingPubkey,
+		AnchorEs384Crv:         es384JWK.Crv,
+		AnchorEs384Kty:         es384JWK.Kty,
+		AnchorEs384X:           es384JWK.X,
+		AnchorEs384Y:           es384JWK.Y,
+		AnchorMldsa87PublicKey: resp.AnchorMldsa87PublicKey,
+		V:                      protocolv2.PubkeyBundleVersion,
 	}
+	err = protocolv2.VerifyHybridBundle(es384Pub, mldsa87PubBytes, bundlePayload, sigEs, sigMl)
 	if err != nil {
 		return false, fmt.Errorf("pubkey bundle signature verification failed: %w", err)
 	}
@@ -296,7 +292,7 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 	}
 
 	// The bundle signature verified above covers these exact strings
-	keysChanged, err := ts.checkOrRecordRequestKeys(server, resp.UserID, requestKeysHash(string(resp.EcdhP256), resp.Mlkem768))
+	keysChanged, err := ts.checkOrRecordRequestKey(server, resp.UserID, requestKeyHash(resp.RequestEncXwingPubkey))
 	if err != nil {
 		return false, err
 	}

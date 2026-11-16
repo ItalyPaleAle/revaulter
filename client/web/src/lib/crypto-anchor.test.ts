@@ -128,8 +128,7 @@ describe('hybrid attestation signatures', () => {
         const kp = await generateAnchorKeyPair()
         const sig = await signPubkeyBundleHybrid(kp, {
             userId: 'u-1',
-            requestEncEcdhPubkey: '{"kty":"EC","crv":"P-256","x":"a","y":"b"}',
-            requestEncMlkemPubkey: bytesToBase64Url(new Uint8Array(32)),
+            requestEncXwingPubkey: bytesToBase64Url(new Uint8Array(1216)),
             anchorEs384Crv: kp.es384.publicKeyJwk.crv,
             anchorEs384Kty: kp.es384.publicKeyJwk.kty,
             anchorEs384X: kp.es384.publicKeyJwk.x,
@@ -142,11 +141,10 @@ describe('hybrid attestation signatures', () => {
     })
 
     it('produces a stable canonical pubkey bundle body with ordered key=value lines', () => {
-        // This must byte-match the expected body in pkg/protocolv2/anchor_test.go TestPubkeyBundlePayloadV2CanonicalBody (modulo values)
+        // This must byte-match the expected body in pkg/protocolv2/anchor_test.go TestPubkeyBundlePayloadCanonicalBody (modulo values)
         const payload: PubkeyBundlePayload = {
             userId: 'u-1',
-            requestEncEcdhPubkey: 'ecdh',
-            requestEncMlkemPubkey: 'mlkem',
+            requestEncXwingPubkey: 'xwing',
             anchorEs384Crv: 'P-384',
             anchorEs384Kty: 'EC',
             anchorEs384X: 'aaa',
@@ -157,14 +155,13 @@ describe('hybrid attestation signatures', () => {
         expect(pubkeyBundlePayloadCanonicalBody(payload)).toBe(
             [
                 'userId=u-1',
-                'requestEncEcdhPubkey=ecdh',
-                'requestEncMlkemPubkey=mlkem',
+                'requestEncXwingPubkey=xwing',
                 'anchorEs384Crv=P-384',
                 'anchorEs384Kty=EC',
                 'anchorEs384X=aaa',
                 'anchorEs384Y=bbb',
                 'anchorMldsa87PublicKey=mldsa87',
-                'v=2',
+                'v=3',
             ].join('\n')
         )
     })

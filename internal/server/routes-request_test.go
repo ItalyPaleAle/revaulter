@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -17,31 +15,34 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 func newTestRequestCreateBody(t *testing.T) protocolv2.RequestCreateBody {
 	t.Helper()
 
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-
-	cliJWK, err := protocolv2.ECP256PublicJWKFromECDH(priv.PublicKey())
-	require.NoError(t, err)
-
-	mlkemCiphertext := []byte{0xfb, 0xff, 0xff}
-	encryptedPayloadNonce := []byte{0x01, 0x02}
-	encryptedPayload := []byte{0xfb, 0xef}
-
+	// Standard base64 with padding, which the server normalizes
 	return protocolv2.RequestCreateBody{
 		KeyLabel:              "disk-key",
 		Algorithm:             "A256GCM",
 		Note:                  "ticket 42 / primary",
 		RequestEncAlg:         protocolv2.TransportAlg,
-		CliEphemeralPublicKey: cliJWK,
-		MlkemCiphertext:       base64.StdEncoding.EncodeToString(mlkemCiphertext),
-		EncryptedPayloadNonce: base64.StdEncoding.EncodeToString(encryptedPayloadNonce),
-		EncryptedPayload:      base64.StdEncoding.EncodeToString(encryptedPayload),
+		KemCiphertext:         base64.StdEncoding.EncodeToString(testKemCiphertext()),
+		EncryptedPayloadNonce: base64.StdEncoding.EncodeToString([]byte("nonce-123456")),
+		EncryptedPayload:      base64.StdEncoding.EncodeToString(testEncryptedPayload()),
 	}
+}
+
+func testKemCiphertext() []byte {
+	b := make([]byte, xwing.CiphertextSize)
+	for i := range b {
+		b[i] = 0xfb
+	}
+	return b
+}
+
+func testEncryptedPayload() []byte {
+	return []byte{0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xfb, 0xef, 0xff}
 }
 
 func TestValidateV2CreateBodyValidEncryptNormalizesBase64(t *testing.T) {
@@ -49,9 +50,9 @@ func TestValidateV2CreateBodyValidEncryptNormalizesBase64(t *testing.T) {
 
 	err := validateV2CreateBody(protocolv2.OperationEncrypt, &body)
 	require.NoError(t, err)
-	assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte{0xfb, 0xff, 0xff}), body.MlkemCiphertext)
-	assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x02}), body.EncryptedPayloadNonce)
-	assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte{0xfb, 0xef}), body.EncryptedPayload)
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString(testKemCiphertext()), body.KemCiphertext)
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte("nonce-123456")), body.EncryptedPayloadNonce)
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString(testEncryptedPayload()), body.EncryptedPayload)
 }
 
 func TestValidateV2CreateBodyValidSign(t *testing.T) {
@@ -75,6 +76,11 @@ func TestValidateV2CreateBodyAcceptedEncryptionAlgorithms(t *testing.T) {
 		"chacha20-poly1305",
 		"ChaCha20-Poly1305",
 		"chacha20poly1305",
+		"XC20P",
+		"xc20p",
+		"xchacha20-poly1305",
+		"XChaCha20-Poly1305",
+		"xchacha20poly1305",
 	}
 	ops := []string{protocolv2.OperationEncrypt, protocolv2.OperationDecrypt}
 
@@ -186,28 +192,36 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			wantErr: "unsupported requestEncAlg",
 		},
 		{
-			name: "invalid cli ephemeral public key",
+			name: "request encryption algorithm of an earlier release",
 			op:   protocolv2.OperationEncrypt,
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
-				body.CliEphemeralPublicKey.Kty = "RSA"
+				body.RequestEncAlg = "ecdh-p256+mlkem768+a256gcm"
 			},
-			wantErr: `invalid cliEphemeralPublicKey: invalid JWK 'kty': "RSA"`,
+			wantErr: "unsupported requestEncAlg",
 		},
 		{
-			name: "empty mlkem ciphertext",
+			name: "empty KEM ciphertext",
 			op:   protocolv2.OperationEncrypt,
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
-				body.MlkemCiphertext = ""
+				body.KemCiphertext = ""
 			},
-			wantErr: "mlkemCiphertext is empty or invalid",
+			wantErr: "invalid request envelope: kemCiphertext must be 1120 bytes",
 		},
 		{
-			name: "malformed mlkem ciphertext",
+			name: "malformed KEM ciphertext",
 			op:   protocolv2.OperationEncrypt,
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
-				body.MlkemCiphertext = "***"
+				body.KemCiphertext = "***"
 			},
-			wantErr: "mlkemCiphertext is empty or invalid",
+			wantErr: "invalid request envelope: invalid kemCiphertext format",
+		},
+		{
+			name: "ML-KEM ciphertext without the X25519 part",
+			op:   protocolv2.OperationEncrypt,
+			mutateBody: func(body *protocolv2.RequestCreateBody) {
+				body.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, 1088))
+			},
+			wantErr: "invalid request envelope: kemCiphertext must be 1120 bytes",
 		},
 		{
 			name: "empty encrypted payload nonce",
@@ -215,7 +229,7 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
 				body.EncryptedPayloadNonce = ""
 			},
-			wantErr: "encryptedPayloadNonce is empty or invalid",
+			wantErr: "invalid request envelope: nonce must be 12 bytes",
 		},
 		{
 			name: "malformed encrypted payload nonce",
@@ -223,7 +237,15 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
 				body.EncryptedPayloadNonce = "***"
 			},
-			wantErr: "encryptedPayloadNonce is empty or invalid",
+			wantErr: "invalid request envelope: invalid nonce format",
+		},
+		{
+			name: "encrypted payload nonce too long",
+			op:   protocolv2.OperationEncrypt,
+			mutateBody: func(body *protocolv2.RequestCreateBody) {
+				body.EncryptedPayloadNonce = base64.RawURLEncoding.EncodeToString(make([]byte, 24))
+			},
+			wantErr: "invalid request envelope: nonce must be 12 bytes",
 		},
 		{
 			name: "empty encrypted payload",
@@ -231,7 +253,7 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
 				body.EncryptedPayload = ""
 			},
-			wantErr: "encryptedPayload is empty or invalid",
+			wantErr: "invalid request envelope: ciphertext must be at least 16 bytes",
 		},
 		{
 			name: "malformed encrypted payload",
@@ -239,7 +261,15 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
 				body.EncryptedPayload = "***"
 			},
-			wantErr: "encryptedPayload is empty or invalid",
+			wantErr: "invalid request envelope: invalid ciphertext format",
+		},
+		{
+			name: "encrypted payload shorter than the tag",
+			op:   protocolv2.OperationEncrypt,
+			mutateBody: func(body *protocolv2.RequestCreateBody) {
+				body.EncryptedPayload = base64.RawURLEncoding.EncodeToString(make([]byte, 15))
+			},
+			wantErr: "invalid request envelope: ciphertext must be at least 16 bytes",
 		},
 		{
 			name: "encrypted payload too large",

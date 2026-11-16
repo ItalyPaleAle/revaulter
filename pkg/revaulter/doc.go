@@ -20,7 +20,7 @@ Every operation blocks until the user approves the request in their browser (or 
 
 	res, err := client.Encrypt(ctx, revaulter.EncryptRequest{
 		KeyLabel:  "my-secret",
-		Algorithm: revaulter.AlgorithmA256GCM,
+		Algorithm: revaulter.AlgorithmXC20P,
 		Plaintext: []byte("hello world"),
 	})
 

@@ -42,7 +42,7 @@ Encryption keys are derived from the passkey in the browser and never leave the 
 - The server never sees plaintext payloads: it stores only opaque, encrypted envelopes.
 - All sensitive cryptographic operations happen in the user's browser using the [Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API) or JavaScript-browser cryptography ([noble](https://paulmillr.com/noble/)).
 - Request payloads are encrypted end-to-end between the CLI and the browser.
-- Requests and responses are encrypted with hybrid ECDH P-256 + ML-KEM-768 key agreement, for post-quantum protection.
+- Requests and responses are encrypted with X-Wing for post-quantum protection (a hybrid of ML-KEM-768 and X25519).
 
 For a full description of the cryptographic architecture, see [Cryptography architecture](/docs/crypto-architecture).
 
@@ -78,7 +78,7 @@ Support depends on the complete browser, operating system, passkey provider, and
 
 Revaulter supports three operations:
 
-- **Encrypt:** encrypt a value with AES-256-GCM (`A256GCM`) or ChaCha20-Poly1305 (`C20P`)
+- **Encrypt:** encrypt a value with XChaCha20-Poly1305 (`XC20P`, the default), AES-256-GCM (`A256GCM`), or ChaCha20-Poly1305 (`C20P`)
 - **Decrypt:** decrypt a value encrypted with one of those algorithms
 - **Sign:** sign data with ECDSA P-256 (`ES256`), Ed25519 (`Ed25519`), or Ed25519ph (`Ed25519ph`)
 

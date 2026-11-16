@@ -212,6 +212,161 @@ func TestOpenFileRejectsAnUnreadableFile(t *testing.T) {
 	require.ErrorContains(t, err, "failed to parse")
 }
 
+// createTestFile creates an encrypted file with the given server and key label, and returns the options that created it
+func createTestFile(t *testing.T, wrapper *fakeWrapper, server string, keyLabel string) openOptions {
+	t.Helper()
+
+	opts := openOptions{
+		Path:      filepath.Join(t.TempDir(), "notes.txt"),
+		Server:    server,
+		KeyLabel:  keyLabel,
+		Algorithm: revaulter.AlgorithmA256GCM,
+		Create:    true,
+		Saving:    true,
+	}
+
+	file, _, err := openFile(t.Context(), testLogger(), wrapper, opts)
+	require.NoError(t, err)
+	err = file.Save([]byte("old contents"))
+	require.NoError(t, err)
+
+	return opts
+}
+
+func TestOpenFileConflictsWithHeader(t *testing.T) {
+	const server = "https://revaulter.example.com"
+
+	t.Run("saving with another key label fails", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+
+		opts.KeyLabel = "notes-v2"
+		_, _, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.ErrorContains(t, err, `is encrypted with key label "notes", not "notes-v2"`)
+		require.ErrorContains(t, err, "--rotate-key")
+		require.Equal(t, 0, wrapper.unwrapCalls, "the key isn't unwrapped for a request that cannot be used")
+	})
+
+	t.Run("saving with another server fails", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+
+		opts.Server = "https://other.example.com"
+		_, _, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.ErrorContains(t, err, `was encrypted with the Revaulter server "https://revaulter.example.com", not "https://other.example.com"`)
+		require.ErrorContains(t, err, "--rotate-key")
+		require.Equal(t, 0, wrapper.unwrapCalls)
+	})
+
+	t.Run("saving without a key label uses the file's", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+
+		opts.KeyLabel = ""
+		file, got, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.NoError(t, err)
+		require.Equal(t, []byte("old contents"), got)
+		require.Equal(t, "notes", file.keyInfo.KeyLabel)
+	})
+
+	t.Run("reading with another key label or server only warns", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+
+		opts.Saving = false
+		opts.Create = false
+		opts.KeyLabel = "notes-v2"
+		opts.Server = "https://other.example.com"
+		file, got, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.NoError(t, err)
+		require.Equal(t, []byte("old contents"), got)
+		require.Equal(t, "notes", file.keyInfo.KeyLabel)
+		require.Equal(t, server, file.keyInfo.Server)
+	})
+}
+
+func TestOpenFileRotatesKey(t *testing.T) {
+	const server = "https://revaulter.example.com"
+
+	t.Run("new label and server", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+		before, err := parseHeader(mustReadFile(t, opts.Path))
+		require.NoError(t, err)
+
+		opts.KeyLabel = "notes-v2"
+		opts.Server = "https://other.example.com"
+		opts.RotateKey = true
+		file, plaintext, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.NoError(t, err)
+		require.Empty(t, plaintext)
+		require.Equal(t, 0, wrapper.unwrapCalls, "rotating doesn't need the old key")
+		require.Equal(t, 2, wrapper.wrapCalls)
+		err = file.Save([]byte("new contents"))
+		require.NoError(t, err)
+
+		after, err := parseHeader(mustReadFile(t, opts.Path))
+		require.NoError(t, err)
+		require.Equal(t, "notes-v2", after.Revaulter.KeyLabel)
+		require.Equal(t, "https://other.example.com", after.Revaulter.Server)
+		require.NotEqual(t, before.Revaulter.WrappedKey, after.Revaulter.WrappedKey)
+
+		// The old key can no longer decrypt the file
+		opts.RotateKey = false
+		_, got, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.NoError(t, err)
+		require.Equal(t, []byte("new contents"), got)
+	})
+
+	t.Run("keeps the file's label without a new one", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+		opts := createTestFile(t, wrapper, server, "notes")
+
+		opts.KeyLabel = ""
+		opts.RotateKey = true
+		file, _, err := openFile(t.Context(), testLogger(), wrapper, opts)
+		require.NoError(t, err)
+		require.Equal(t, "notes", file.keyInfo.KeyLabel)
+		require.Equal(t, 0, wrapper.unwrapCalls)
+	})
+
+	t.Run("creates a file that does not exist", func(t *testing.T) {
+		wrapper := newFakeWrapper(t)
+
+		file, _, err := openFile(t.Context(), testLogger(), wrapper, openOptions{
+			Path:      filepath.Join(t.TempDir(), "notes.txt"),
+			Server:    server,
+			KeyLabel:  "notes",
+			Algorithm: revaulter.AlgorithmA256GCM,
+			Create:    true,
+			Saving:    true,
+			RotateKey: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, "notes", file.keyInfo.KeyLabel)
+		require.Equal(t, 1, wrapper.wrapCalls)
+	})
+
+	t.Run("refuses to overwrite a file it didn't write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "notes.txt")
+		err := os.WriteFile(path, []byte("this is not a JWE"), 0o600)
+		require.NoError(t, err)
+
+		wrapper := newFakeWrapper(t)
+		_, _, err = openFile(t.Context(), testLogger(), wrapper, openOptions{
+			Path:      path,
+			Server:    server,
+			KeyLabel:  "notes",
+			Algorithm: revaulter.AlgorithmA256GCM,
+			Create:    true,
+			Saving:    true,
+			RotateKey: true,
+		})
+		require.ErrorContains(t, err, "failed to parse")
+		require.Equal(t, 0, wrapper.wrapCalls)
+	})
+}
+
 func TestRequestNote(t *testing.T) {
 	t.Run("uses the file name", func(t *testing.T) {
 		require.Equal(t, "revaulter-edit notes.txt", requestNote("", "/home/alice/notes.txt"))
