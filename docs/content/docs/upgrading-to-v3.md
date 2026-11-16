@@ -11,6 +11,7 @@ v3 changes how requests and responses are encrypted, so v2 clients can't send re
 
 - **Security keys without a PIN:** v3 requires user verification (a PIN or biometric) to sign in. Security keys without a PIN return a different secret once the browser verifies the user, so they can't unlock your keys after the upgrade. If you currently sign in with one in v2, add another passkey that verifies you, such as a security key with a PIN or a platform passkey, under **Settings → Passkeys** _before_ you upgrade.
 - **Open registration:** in v3, when `disableSignup` isn't set, only the first account can be created. If anyone should still be able to create an account, set `disableSignup: false`.
+- **Session signing key:** `sessionSigningKey` must be at least 32 characters, or the server doesn't start. If yours is shorter, generate a new one with `openssl rand -base64 32`. Changing it only signs everyone out. A `secretKey` shorter than 32 characters keeps working, with a warning, because changing it would make every account unusable.
 - **Pending requests:** approve or cancel them. Requests that are still pending during the upgrade can't be approved afterwards, so they must be sent again.
 - **Backups:** [back up the database](/docs/backups/). The server migrates it when it starts, and backups made with v2 can still be restored with v3.
 

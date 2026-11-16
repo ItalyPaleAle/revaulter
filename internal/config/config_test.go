@@ -1,7 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"encoding/hex"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +130,43 @@ func TestValidateConfig(t *testing.T) {
 		err := config.Validate(nil)
 		require.Error(t, err)
 		require.ErrorContains(t, err, "session signing key is too short")
+	})
+
+	t.Run("fails when sessionSigningKey is shorter than 32 characters", func(t *testing.T) {
+		t.Cleanup(SetTestConfig(map[string]any{
+			"sessionSigningKey": strings.Repeat("s", 31),
+		}))
+
+		err := config.Validate(nil)
+		require.ErrorContains(t, err, "must be at least 32 characters")
+	})
+
+	t.Run("accepts a sessionSigningKey of 32 characters", func(t *testing.T) {
+		t.Cleanup(SetTestConfig(map[string]any{
+			"sessionSigningKey": strings.Repeat("s", 32),
+		}))
+
+		err := config.Validate(nil)
+		require.NoError(t, err)
+	})
+
+	t.Run("warns when secretKey is shorter than 32 characters", func(t *testing.T) {
+		// A secret key can't be changed, so a shorter one from an existing instance is accepted
+		t.Cleanup(SetTestConfig(map[string]any{
+			"secretKey": strings.Repeat("k", 20),
+		}))
+
+		var logs bytes.Buffer
+		err := config.Validate(slog.New(slog.NewTextHandler(&logs, nil)))
+		require.NoError(t, err)
+		require.Contains(t, logs.String(), "'secretKey' is shorter than 32 characters")
+
+		// A long enough one doesn't warn
+		logs.Reset()
+		config.SecretKey = strings.Repeat("k", 32)
+		err = config.Validate(slog.New(slog.NewTextHandler(&logs, nil)))
+		require.NoError(t, err)
+		require.NotContains(t, logs.String(), "secretKey")
 	})
 }
 
@@ -317,7 +357,7 @@ func TestValidateFrancis(t *testing.T) {
 	t.Run("succeeds with a non-loopback peer address and a session signing key", func(t *testing.T) {
 		t.Cleanup(SetTestConfig(map[string]any{
 			"francisPeerAddress": "revaulter-1.internal:7571",
-			"sessionSigningKey":  "session-signing-key-0123456789",
+			"sessionSigningKey":  "session-signing-key-0123456789abcd",
 		}))
 
 		err := config.Validate(nil)

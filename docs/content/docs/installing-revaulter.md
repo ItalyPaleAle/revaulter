@@ -123,7 +123,7 @@ The data stored in Francis is ephemeral and never included in backups.
 
 ## Secret key
 
-Generate a secret key:
+Generate a secret key of at least 32 random bytes:
 
 ```bash
 openssl rand -base64 32
@@ -136,7 +136,7 @@ openssl rand -base64 32
 
 ## Session signing key
 
-Generate a session signing key:
+Generate a session signing key of at least 32 random bytes:
 
 ```bash
 openssl rand -base64 32
