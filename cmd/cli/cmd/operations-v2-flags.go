@@ -395,6 +395,13 @@ func (f *v2OperationFlagsEncrypt) FormatResult(state string, plain []byte, forma
 		return nil, fmt.Errorf("invalid encrypt response: %w", err)
 	}
 
+	// The browser echoes the additional data it bound to the ciphertext, and omits it when there's none
+	// Any difference from what was requested, including a missing value, means the ciphertext isn't bound to the data the caller asked for
+	err = checkEchoedAdditionalData(f.resolvedAADB64, resp.AdditionalData)
+	if err != nil {
+		return nil, err
+	}
+
 	out := encryptOutputJSON{
 		Kind:           cliEnvelopeKind,
 		Algorithm:      resp.Algorithm,
@@ -575,6 +582,26 @@ func checkDecryptInputSizes(valueB64, aadB64, prefix string) error {
 func validateEncryptionAlgorithmFlag(algorithm string) error {
 	if !protocolv2.IsSupportedEncryptionAlgorithm(algorithm) {
 		return fmt.Errorf("unsupported encryption algorithm %q: expected 'XC20P', 'A256GCM', or 'C20P'", algorithm)
+	}
+
+	return nil
+}
+
+// checkEchoedAdditionalData returns an error if the additional data in an encrypt response isn't the requested one
+// Both values are base64-encoded, and empty when there's no additional data
+func checkEchoedAdditionalData(requestedB64 string, echoedB64 string) error {
+	requested, err := utils.DecodeBase64String(requestedB64)
+	if err != nil {
+		return fmt.Errorf("invalid additional data: %w", err)
+	}
+
+	echoed, err := utils.DecodeBase64String(echoedB64)
+	if err != nil {
+		return fmt.Errorf("invalid additionalData in encrypt response: %w", err)
+	}
+
+	if !bytes.Equal(requested, echoed) {
+		return errors.New("encrypt response additional data does not match the request")
 	}
 
 	return nil

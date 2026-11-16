@@ -132,23 +132,24 @@ func (s *Server) MiddlewareRequestResult(c *gin.Context) {
 		return
 	}
 
-	// Check the token against the one issued for the request, before looking up the user
-	rec, err := s.actors.User(userID).Get(c.Request.Context(), c.Param("state"))
-	if err != nil {
-		AbortWithErrorJSON(c, err)
-		return
-	}
-	if rec == nil || !resultTokenMatches(token, rec.ResultTokenHash) {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
-		return
-	}
-
+	// Look up the user first
 	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
 	}
 	if user == nil || user.Status != "active" {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
+		return
+	}
+
+	// Check the token against the one issued for the request
+	rec, err := s.actors.User(user.ID).Get(c.Request.Context(), c.Param("state"))
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+	if rec == nil || !resultTokenMatches(token, rec.ResultTokenHash) {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
 		return
 	}

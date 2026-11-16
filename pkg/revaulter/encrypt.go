@@ -147,18 +147,19 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 		return nil, fmt.Errorf("invalid encrypt response: %w", err)
 	}
 
-	// The browser echoes the additional data it bound to the ciphertext
-	// Any difference from what was requested means the message is not the one the caller asked for
-	aad := req.AdditionalData
+	// The browser echoes the additional data it bound to the ciphertext, and omits it when there's none
+	// Any difference from what was requested, including a missing value, means the ciphertext isn't bound to the data the caller asked for
+	var echoedAAD []byte
 	if resp.AdditionalData != "" {
-		aad, err = decodeResponseField("additionalData", resp.AdditionalData)
+		echoedAAD, err = decodeResponseField("additionalData", resp.AdditionalData)
 		if err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(aad, req.AdditionalData) {
-			return nil, errors.New("encrypt response additional data does not match the request")
-		}
 	}
+	if !bytes.Equal(echoedAAD, req.AdditionalData) {
+		return nil, errors.New("encrypt response additional data does not match the request")
+	}
+	aad := req.AdditionalData
 
 	return &EncryptResult{
 		KeyLabel:       keyLabel,

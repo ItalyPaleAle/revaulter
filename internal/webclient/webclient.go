@@ -39,6 +39,19 @@ const FrameOptions = "DENY"
 // ContentTypeOptions is the X-Content-Type-Options value sent with every response
 const ContentTypeOptions = "nosniff"
 
+// ReferrerPolicy is the Referrer-Policy value sent with every response
+// Other sites never get a Referer, and same-origin requests keep it and their Origin header, which "no-referrer" would turn into "null" on POST requests
+const ReferrerPolicy = "same-origin"
+
+// CrossOriginOpenerPolicy is the Cross-Origin-Opener-Policy value sent with every response
+// Pages from other origins that open the app, or that it opens, get no reference to its window
+const CrossOriginOpenerPolicy = "same-origin"
+
+// CrossOriginResourcePolicy is the Cross-Origin-Resource-Policy value sent with every response
+// Other origins can't embed the app's responses, such as scripts or images, in their pages
+// It doesn't affect requests from servers or CLIs, nor CORS requests
+const CrossOriginResourcePolicy = "same-origin"
+
 // HashedAssetCacheControl is the Cache-Control value for files whose name contains a hash of their content
 const HashedAssetCacheControl = "public, max-age=2592000"
 

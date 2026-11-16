@@ -4,7 +4,7 @@
 package backup
 
 // latestSchemaLevel is the schema level after every migration bundled with the binary
-const latestSchemaLevel = 7
+const latestSchemaLevel = 8
 
 // tableHistory lists every persistent table included in a backup, with every column it had at any schema level, in FK-safe restore order
 // Use tablesAtLevel to get the tables and columns of one schema level

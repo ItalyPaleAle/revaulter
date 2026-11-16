@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/base64"
 	"errors"
 	"math/big"
 	"os"
@@ -691,4 +693,58 @@ func TestUserIDFromTrustStore(t *testing.T) {
 		err = encrypt(t, client)
 		require.NoError(t, err)
 	})
+}
+
+func TestEncryptChecksTheEchoedAdditionalData(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested []byte
+		echoed    string
+		errMsg    string
+	}{
+		{name: "omitted although requested", requested: []byte("bound metadata"), echoed: "", errMsg: "additional data does not match"},
+		{name: "different from the requested one", requested: []byte("bound metadata"), echoed: base64.RawURLEncoding.EncodeToString([]byte("other metadata")), errMsg: "additional data does not match"},
+		{name: "added although not requested", requested: nil, echoed: base64.RawURLEncoding.EncodeToString([]byte("other metadata")), errMsg: "additional data does not match"},
+		{name: "none requested and none echoed", requested: nil, echoed: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, client := newTestClient(t)
+			srv.SetEncryptAdditionalData(tt.echoed)
+
+			_, err := client.Encrypt(t.Context(), EncryptRequest{
+				KeyLabel:       "my-key",
+				Plaintext:      []byte("hello revaulter"),
+				AdditionalData: tt.requested,
+			})
+			if tt.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
+}
+
+func TestVerifyRequiresTheKeysAlgorithm(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	message := []byte("message")
+	signature := ed25519.Sign(priv, message)
+
+	// Ed25519 and Ed25519ph keys are derived separately, so a key published for one never verifies signatures for the other
+	edKey := &SigningKey{Algorithm: AlgorithmEd25519, PublicKey: pub}
+	err = edKey.Verify(VerifyRequest{Algorithm: AlgorithmEd25519ph, Message: message, Signature: signature})
+	require.ErrorContains(t, err, `key is for algorithm "Ed25519", but the signature was requested for "Ed25519ph"`)
+
+	phKey := &SigningKey{Algorithm: AlgorithmEd25519ph, PublicKey: pub}
+	err = phKey.Verify(VerifyRequest{Algorithm: AlgorithmEd25519, Message: message, Signature: signature})
+	require.ErrorContains(t, err, `key is for algorithm "Ed25519ph", but the signature was requested for "Ed25519"`)
+
+	// The key's own algorithm works, whether it's given or not
+	err = edKey.Verify(VerifyRequest{Algorithm: AlgorithmEd25519, Message: message, Signature: signature})
+	require.NoError(t, err)
+	err = edKey.Verify(VerifyRequest{Message: message, Signature: signature})
+	require.NoError(t, err)
 }

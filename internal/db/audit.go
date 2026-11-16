@@ -200,8 +200,9 @@ type AuditEventInput struct {
 // Empty fields are treated as "no filter"
 // UserID and System are mutually exclusive: a system event has no actor user, so combining them is rejected with ErrAuditFilterConflict
 type AuditFilter struct {
-	// UserID filters to events where actor_user_id matches
-	// Empty means no actor filter
+	// UserID filters to events where the user is the actor or the target
+	// Failed logins with one of a user's passkeys have no actor, only the user as target
+	// Empty means no user filter
 	UserID string
 	// System filters to events written by a background/system path (auth_method = "system")
 	System bool
@@ -421,7 +422,7 @@ func (s *AuditStore) List(ctx context.Context, filter AuditFilter, limit int, cu
 
 	if filter.UserID != "" {
 		args = append(args, filter.UserID)
-		clauses = append(clauses, fmt.Sprintf("actor_user_id = $%d", len(args)))
+		clauses = append(clauses, fmt.Sprintf("(actor_user_id = $%d OR target_user_id = $%d)", len(args), len(args)))
 	}
 	if filter.System {
 		args = append(args, string(AuditAuthMethodSystem))

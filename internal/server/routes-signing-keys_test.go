@@ -246,6 +246,9 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 	require.Equal(t, "public, max-age=600", header.Get("Cache-Control"))
 	require.Contains(t, header.Get("Content-Type"), "application/x-pem-file")
 	require.Equal(t, "nosniff", header.Get("X-Content-Type-Options"))
+	require.Equal(t, "same-origin", header.Get("Referrer-Policy"))
+	require.Equal(t, "same-origin", header.Get("Cross-Origin-Opener-Policy"))
+	require.Equal(t, "same-origin", header.Get("Cross-Origin-Resource-Policy"))
 	require.Equal(t, "default-src 'none'; sandbox", header.Get("Content-Security-Policy"))
 	require.Equal(t, km.PEM, string(body))
 

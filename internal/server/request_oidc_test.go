@@ -368,6 +368,10 @@ func TestServerRequestResultToken(t *testing.T) {
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "ResultToken "+resultTokenPrefix+"wrong", "", nil)
 	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
+	// A token for a user that doesn't exist fails the same way
+	//nolint:bodyclose
+	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "ResultToken "+resultTokenPrefix+"user-nobody_abcdefghijklmnop", "", nil)
+	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
 
 	// Result tokens must use the ResultToken scheme, and only work to retrieve results
 	//nolint:bodyclose

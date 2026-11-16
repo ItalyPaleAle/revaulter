@@ -11,6 +11,7 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 	"github.com/italypaleale/revaulter/internal/config"
+	"github.com/italypaleale/revaulter/internal/webclient"
 )
 
 // MiddlewareMaxBodySize is a middleware that limits the size of the request body
@@ -76,9 +77,17 @@ func validateTrustedRequestID(v string) bool {
 	return true
 }
 
-// MiddlewareNoSniff stops browsers from guessing a response's content type, so they never run a response as a page or a script unless its type says it is one
-func (s *Server) MiddlewareNoSniff(c *gin.Context) {
-	c.Header("X-Content-Type-Options", "nosniff")
+// MiddlewareSecurityHeaders sets the security headers that every response gets
+// - X-Content-Type-Options stops browsers from guessing a response's content type, so they never run a response as a page or a script unless its type says it is one
+// - Referrer-Policy keeps URLs of the app from being sent to other sites
+// - Cross-Origin-Opener-Policy isolates the app's window from pages of other origins
+// - Cross-Origin-Resource-Policy stops other origins from embedding the app's responses
+func (s *Server) MiddlewareSecurityHeaders(c *gin.Context) {
+	h := c.Writer.Header()
+	h.Set("X-Content-Type-Options", webclient.ContentTypeOptions)
+	h.Set("Referrer-Policy", webclient.ReferrerPolicy)
+	h.Set("Cross-Origin-Opener-Policy", webclient.CrossOriginOpenerPolicy)
+	h.Set("Cross-Origin-Resource-Policy", webclient.CrossOriginResourcePolicy)
 }
 
 // MiddlewareNoCache is a middleware that disables caching on clients and CDNs

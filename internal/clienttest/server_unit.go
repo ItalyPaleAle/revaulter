@@ -66,6 +66,7 @@ type Server struct {
 	ed25519Key ed25519.PrivateKey
 
 	mu             sync.Mutex
+	encryptAAD     *string
 	oidcToken      string
 	counter        int
 	pending        map[string]*pendingRequest
@@ -216,6 +217,15 @@ func (f *Server) LastUserAgent() string {
 	defer f.mu.Unlock()
 
 	return f.lastAgent
+}
+
+// SetEncryptAdditionalData makes the simulated browser echo aad as the additional data of encrypt results, instead of the requested one
+// An empty value omits it
+func (f *Server) SetEncryptAdditionalData(aad string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.encryptAAD = &aad
 }
 
 // SetOIDCToken replaces the OIDC token the server accepts
@@ -450,8 +460,14 @@ func (f *Server) performOperation(state string, req *pendingRequest) ([]byte, er
 			"nonce":     base64.RawURLEncoding.EncodeToString(nonce),
 			"tag":       base64.RawURLEncoding.EncodeToString(tag),
 		}
-		if req.Inner.AdditionalData != "" {
-			out["additionalData"] = req.Inner.AdditionalData
+		echoedAAD := req.Inner.AdditionalData
+		f.mu.Lock()
+		if f.encryptAAD != nil {
+			echoedAAD = *f.encryptAAD
+		}
+		f.mu.Unlock()
+		if echoedAAD != "" {
+			out["additionalData"] = echoedAAD
 		}
 		return json.Marshal(out)
 

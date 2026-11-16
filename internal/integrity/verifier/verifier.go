@@ -351,9 +351,15 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 		})
 	}
 
-	// Every response must stop browsers from guessing its type
+	// Validate some security headers in responses
 	if !strings.EqualFold(headerValue(header, "X-Content-Type-Options"), webclient.ContentTypeOptions) {
 		add("X-Content-Type-Options", strconv.Quote(webclient.ContentTypeOptions))
+	}
+	if !strings.EqualFold(headerValue(header, "Referrer-Policy"), webclient.ReferrerPolicy) {
+		add("Referrer-Policy", strconv.Quote(webclient.ReferrerPolicy))
+	}
+	if !strings.EqualFold(headerValue(header, "Cross-Origin-Resource-Policy"), webclient.CrossOriginResourcePolicy) {
+		add("Cross-Origin-Resource-Policy", strconv.Quote(webclient.CrossOriginResourcePolicy))
 	}
 
 	mediaType, params, _ := mime.ParseMediaType(headerValue(header, "Content-Type"))
@@ -364,6 +370,9 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 		}
 		if !strings.EqualFold(headerValue(header, "X-Frame-Options"), webclient.FrameOptions) {
 			add("X-Frame-Options", strconv.Quote(webclient.FrameOptions))
+		}
+		if !strings.EqualFold(headerValue(header, "Cross-Origin-Opener-Policy"), webclient.CrossOriginOpenerPolicy) {
+			add("Cross-Origin-Opener-Policy", strconv.Quote(webclient.CrossOriginOpenerPolicy))
 		}
 		if mediaType != "text/html" || !strings.EqualFold(params["charset"], "utf-8") {
 			add("Content-Type", strconv.Quote("text/html; charset=utf-8"))

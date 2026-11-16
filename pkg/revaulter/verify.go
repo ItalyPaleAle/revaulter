@@ -106,8 +106,8 @@ func (k *SigningKey) Verify(req VerifyRequest) error {
 			return err
 		}
 
-		// Ed25519 and Ed25519ph share the same key material, so the key's algorithm only needs to be compatible, not identical
-		if !compatibleSigningAlgorithms(algorithm, k.Algorithm) {
+		// Revaulter derives a different key for each algorithm, so a key only verifies signatures made with its own algorithm
+		if k.Algorithm != "" && algorithm != k.Algorithm {
 			return fmt.Errorf("key is for algorithm %q, but the signature was requested for %q", k.Algorithm, algorithm)
 		}
 	}
@@ -172,18 +172,4 @@ func (k *SigningKey) Verify(req VerifyRequest) error {
 	}
 
 	return nil
-}
-
-// compatibleSigningAlgorithms reports whether a signature made with algorithm a can be verified with a key published for algorithm b
-func compatibleSigningAlgorithms(a, b string) bool {
-	if a == b || b == "" {
-		return true
-	}
-
-	// Ed25519 and Ed25519ph use the same key type, and the server stores them as the same JWK
-	isEd := func(alg string) bool {
-		return alg == protocolv2.SigningAlgEd25519 || alg == protocolv2.SigningAlgEd25519ph
-	}
-
-	return isEd(a) && isEd(b)
 }

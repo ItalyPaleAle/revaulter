@@ -429,6 +429,9 @@ func newEncryptResponse(t *testing.T, state, alg string) []byte {
 
 func TestEncryptFormatResultRewritesEnvelope(t *testing.T) {
 	f := newEncryptFlagsWithRequired(t)
+	// The response echoes the additional data of the request
+	err := f.AdditionalData.Set("YWFk")
+	require.NoError(t, err)
 	require.NoError(t, f.Validate())
 
 	plain := newEncryptResponse(t, "state-1", "A256GCM")
@@ -690,4 +693,50 @@ func TestDecryptChecksAlgorithmNonceAndTag(t *testing.T) {
 		err = f.Validate()
 		require.ErrorContains(t, err, "--json: nonce for XC20P must be 24 bytes, got 12")
 	})
+}
+
+func TestEncryptFormatResultChecksTheEchoedAdditionalData(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested string
+		echoed    string
+		errMsg    string
+	}{
+		{name: "same additional data", requested: "YWFk", echoed: "YWFk"},
+		{name: "same additional data in another base64 encoding", requested: "YWFkLQ==", echoed: "YWFkLQ"},
+		{name: "none requested and none echoed"},
+		{name: "omitted although requested", requested: "YWFk", errMsg: "additional data does not match"},
+		{name: "different from the requested one", requested: "YWFk", echoed: "b3RoZXI", errMsg: "additional data does not match"},
+		{name: "added although not requested", echoed: "b3RoZXI", errMsg: "additional data does not match"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newEncryptFlagsWithRequired(t)
+			if tt.requested != "" {
+				err := f.AdditionalData.Set(tt.requested)
+				require.NoError(t, err)
+			}
+			err := f.Validate()
+			require.NoError(t, err)
+
+			plain, err := json.Marshal(map[string]string{
+				"state":          "state-1",
+				"operation":      "encrypt",
+				"algorithm":      f.Algorithm,
+				"value":          "dmFs",
+				"nonce":          testNonceB64,
+				"tag":            testTagB64,
+				"additionalData": tt.echoed,
+			})
+			require.NoError(t, err)
+
+			_, err = f.FormatResult("state-1", plain, "json")
+			if tt.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
 }

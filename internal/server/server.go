@@ -221,7 +221,7 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	// Create the Gin router and add various middlewares
 	s.appRouter = gin.New()
 	s.appRouter.Use(gin.Recovery())
-	s.appRouter.Use(s.MiddlewareNoSniff)
+	s.appRouter.Use(s.MiddlewareSecurityHeaders)
 	s.appRouter.Use(s.MiddlewareMaxBodySize(1 << 20)) // 1MB
 	s.appRouter.Use(location.Default())
 

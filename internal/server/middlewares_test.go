@@ -47,3 +47,27 @@ func TestValidTrustedRequestID(t *testing.T) {
 	require.False(t, validateTrustedRequestID("bad/value"))
 	require.False(t, validateTrustedRequestID("bad\nvalue"))
 }
+
+func TestMiddlewareSecurityHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	srv := &Server{}
+	router := gin.New()
+	router.Use(srv.MiddlewareSecurityHeaders)
+	router.GET("/api", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	router.NoRoute(func(c *gin.Context) {
+		c.Status(http.StatusNotFound)
+	})
+
+	for _, path := range []string{"/api", "/missing"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+
+		require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"), path)
+		require.Equal(t, "same-origin", w.Header().Get("Referrer-Policy"), path)
+		require.Equal(t, "same-origin", w.Header().Get("Cross-Origin-Opener-Policy"), path)
+		require.Equal(t, "same-origin", w.Header().Get("Cross-Origin-Resource-Policy"), path)
+		require.Empty(t, w.Header().Get("Strict-Transport-Security"), path)
+	}
+}

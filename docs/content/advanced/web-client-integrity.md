@@ -52,8 +52,8 @@ If any of those steps fails, you have evidence that the server binary was swappe
 
 Besides the files themselves, the check compares the headers that protect them with the ones Revaulter sends:
 
-- Pages (`/` and `index.html`): `Content-Security-Policy`, `X-Frame-Options`, and `Content-Type: text/html; charset=utf-8`
-- Every file: `X-Content-Type-Options: nosniff`, and a `Content-Type` that isn't an HTML page
+- Pages (`/` and `index.html`): `Content-Security-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy: same-origin`, and `Content-Type: text/html; charset=utf-8`
+- Every file: `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and a `Content-Type` that isn't an HTML page
 - Files that keep their name across releases, such as `index.html`, `sw.js`, and the web app manifest: a `Cache-Control` header with `no-cache` or `no-store`, so browsers don't keep using an old copy
 
 Headers that vary between servers and proxies (e.g. `Date`, `ETag`, or `Server`, aren't checked). Proxies can add headers, but must not remove or change these.

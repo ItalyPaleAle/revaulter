@@ -524,18 +524,26 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 	}
 
 	// Finish the login
-	res, err := s.loginFinish(c, req)
+	var attempt loginAttempt
+	res, err := s.loginFinish(c, req, &attempt)
 	if err != nil {
 		logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(), "Login failed",
 			slog.String("client_ip", c.ClientIP()),
 		)
 
 		// The success row is written only when the login is recorded, so record the failure separately
-		s.auditEvent(c, auditFields{
+		// When the login was with one of a user's passkeys, the user is the target, so they see the failure in their audit log
+		failure := auditFields{
 			EventType:  db.AuditAuthLoginFinish,
 			Outcome:    db.AuditOutcomeFailure,
 			AuthMethod: db.AuditAuthMethodNone,
-		})
+		}
+		if attempt.userID != "" {
+			failure.TargetUserID = attempt.userID
+			failure.CredentialID = attempt.credentialID
+			failure.Metadata, _ = json.Marshal(map[string]any{"passkeyVerified": attempt.passkeyVerified})
+		}
+		s.auditEvent(c, failure)
 
 		AbortWithErrorJSON(c, err)
 		return
@@ -1992,7 +2000,16 @@ type loginFinishRes struct {
 //nolint:errname
 var invalidLoginResponseError = NewResponseError(http.StatusUnauthorized, "Invalid login")
 
-func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest) (loginFinishRes, error) {
+// loginAttempt describes the user and passkey a login was for, so a failed login can be shown to that user
+type loginAttempt struct {
+	// userID is set only when the assertion names one of the user's passkeys, so nobody can add failures to a user's audit log without knowing both the user handle and a credential ID
+	userID       string
+	credentialID string
+	// passkeyVerified is true when the passkey's signature verified, so a later check failed, such as a sign counter that went backwards, which can mean the passkey was cloned
+	passkeyVerified bool
+}
+
+func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest, attempt *loginAttempt) (loginFinishRes, error) {
 	as := s.db.AuthStore()
 	ctx := c.Request.Context()
 
@@ -2058,6 +2075,15 @@ func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest) (logi
 		discoveredDBUser = user
 		discoveredUser = userRecord
 
+		// The user handle and the credential ID come from the client, so a failure is attributed only when the credential is one of the user's
+		for _, cred := range userRecord.credentials {
+			if bytes.Equal(cred.ID, rawID) {
+				attempt.userID = user.ID
+				attempt.credentialID = base64.RawURLEncoding.EncodeToString(rawID)
+				break
+			}
+		}
+
 		return userRecord, nil
 	}
 
@@ -2080,6 +2106,9 @@ func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest) (logi
 		logWebAuthnError(ctx, "login", err)
 		return loginFinishRes{}, NewResponseError(http.StatusUnauthorized, "Passkey verification failed")
 	}
+
+	attempt.passkeyVerified = true
+
 	if discoveredUser == nil || (discoveredDBUser == nil && discoveredSignup == nil) {
 		return loginFinishRes{}, invalidLoginResponseError
 	}

@@ -309,6 +309,9 @@ func newFixtureServer(t *testing.T, tamper func(urlPath string, header http.Head
 
 		h := w.Header()
 		h.Set("X-Content-Type-Options", webclient.ContentTypeOptions)
+		h.Set("Referrer-Policy", webclient.ReferrerPolicy)
+		h.Set("Cross-Origin-Opener-Policy", webclient.CrossOriginOpenerPolicy)
+		h.Set("Cross-Origin-Resource-Policy", webclient.CrossOriginResourcePolicy)
 		h.Set("Content-Type", file.contentType)
 		if webclient.IsHTMLPage(file.path) {
 			h.Set("Content-Security-Policy", webclient.ContentSecurityPolicy)
@@ -424,6 +427,34 @@ func TestVerifyManifestFiles_ChecksHeaders(t *testing.T) {
 			change:     func(h http.Header) { h.Del("X-Content-Type-Options") },
 			wantPath:   "index.BRYUrt02.js",
 			wantHeader: "X-Content-Type-Options",
+		},
+		{
+			name:       "Referrer-Policy removed from a script",
+			urlPath:    "/index.BRYUrt02.js",
+			change:     func(h http.Header) { h.Del("Referrer-Policy") },
+			wantPath:   "index.BRYUrt02.js",
+			wantHeader: "Referrer-Policy",
+		},
+		{
+			name:       "Referrer-Policy weakened on the root page",
+			urlPath:    "/",
+			change:     func(h http.Header) { h.Set("Referrer-Policy", "unsafe-url") },
+			wantPath:   "/",
+			wantHeader: "Referrer-Policy",
+		},
+		{
+			name:       "Cross-Origin-Resource-Policy removed from a script",
+			urlPath:    "/index.BRYUrt02.js",
+			change:     func(h http.Header) { h.Del("Cross-Origin-Resource-Policy") },
+			wantPath:   "index.BRYUrt02.js",
+			wantHeader: "Cross-Origin-Resource-Policy",
+		},
+		{
+			name:       "Cross-Origin-Opener-Policy removed from the root page",
+			urlPath:    "/",
+			change:     func(h http.Header) { h.Del("Cross-Origin-Opener-Policy") },
+			wantPath:   "/",
+			wantHeader: "Cross-Origin-Opener-Policy",
 		},
 		{
 			name:       "script served as a page",
