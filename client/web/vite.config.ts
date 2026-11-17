@@ -24,6 +24,21 @@ export default defineConfig(({ mode }) => {
         additionalPlugins.push(analyzer())
     }
 
+    // In "e2e" mode, write a marker into dist, so scripts/build-binaries.sh can refuse to release a server that embeds this build
+    // The marker must stay in sync with E2E_WEB_CLIENT_MARKER in that script
+    if (isE2E) {
+        additionalPlugins.push({
+            name: 'e2e-build-marker',
+            generateBundle() {
+                this.emitFile({
+                    type: 'asset',
+                    fileName: 'e2e-build.txt',
+                    source: 'REVAULTER_E2E_WEB_CLIENT_BUILD: this web client was built for the e2e tests and must not be released\n',
+                })
+            },
+        })
+    }
+
     // Argon2id cost baked into the bundle at build time
     const argon2idCost = isE2E
         ? // E2E mode uses a trivially small cost to optimize test runs

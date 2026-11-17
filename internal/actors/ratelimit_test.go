@@ -12,7 +12,7 @@ import (
 
 func TestRateLimiter(t *testing.T) {
 	h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
-	rl, err := h.NewRateLimiter("test-limiter", 2, time.Minute)
+	rl, err := h.NewRateLimiter("test-limiter", WithRate(2, time.Minute))
 	require.NoError(t, err)
 	RunTestHost(t, h)
 
@@ -60,7 +60,7 @@ func TestRateLimiterFailsOpen(t *testing.T) {
 
 	t.Run("before the host starts", func(t *testing.T) {
 		h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
-		rl, err := h.NewRateLimiter("test-limiter", 1, time.Minute)
+		rl, err := h.NewRateLimiter("test-limiter", WithRate(1, time.Minute))
 		require.NoError(t, err)
 
 		requireAllowed(t, rl)
@@ -68,7 +68,7 @@ func TestRateLimiterFailsOpen(t *testing.T) {
 
 	t.Run("after the host stops", func(t *testing.T) {
 		h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
-		rl, err := h.NewRateLimiter("test-limiter", 1, time.Minute)
+		rl, err := h.NewRateLimiter("test-limiter", WithRate(1, time.Minute))
 		require.NoError(t, err)
 
 		ctx, cancel := context.WithCancel(t.Context())
@@ -105,15 +105,21 @@ func TestHostRejectsCallsWhenNotRunning(t *testing.T) {
 func TestNewRateLimiterValidates(t *testing.T) {
 	h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
 
-	_, err := h.NewRateLimiter("", 1, time.Minute)
+	_, err := h.NewRateLimiter("", WithRate(1, time.Minute))
 	require.Error(t, err)
 
-	_, err = h.NewRateLimiter("zero-rate", 0, time.Minute)
+	_, err = h.NewRateLimiter("zero-rate", WithRate(0, time.Minute))
 	require.Error(t, err)
 
-	_, err = h.NewRateLimiter("duplicate", 1, time.Minute)
+	_, err = h.NewRateLimiter("zero-period", WithRate(1, 0))
+	require.Error(t, err)
+
+	_, err = h.NewRateLimiter("no-rate", WithFailClosed())
+	require.Error(t, err, "WithRate is required")
+
+	_, err = h.NewRateLimiter("duplicate", WithRate(1, time.Minute))
 	require.NoError(t, err)
-	_, err = h.NewRateLimiter("duplicate", 1, time.Minute)
+	_, err = h.NewRateLimiter("duplicate", WithRate(1, time.Minute))
 	require.Error(t, err, "names must be unique")
 }
 
@@ -123,12 +129,12 @@ func TestRateLimiterAcrossReplicas(t *testing.T) {
 	francisDSN := filepath.Join(t.TempDir(), "francis.db")
 
 	hostA := newUnstartedTestHost(t, dbConn, francisDSN)
-	rlA, err := hostA.NewRateLimiter("test-limiter", 2, time.Minute)
+	rlA, err := hostA.NewRateLimiter("test-limiter", WithRate(2, time.Minute))
 	require.NoError(t, err)
 	RunTestHost(t, hostA)
 
 	hostB := newUnstartedTestHost(t, dbConn, francisDSN)
-	rlB, err := hostB.NewRateLimiter("test-limiter", 2, time.Minute)
+	rlB, err := hostB.NewRateLimiter("test-limiter", WithRate(2, time.Minute))
 	require.NoError(t, err)
 	RunTestHost(t, hostB)
 
@@ -143,4 +149,32 @@ func TestRateLimiterAcrossReplicas(t *testing.T) {
 	assert.Greater(t, retryAfter, time.Duration(0))
 	allowed, _ = rlB.Allow(t.Context(), "198.51.100.60")
 	assert.False(t, allowed)
+}
+
+func TestRateLimiterFailsClosed(t *testing.T) {
+	t.Run("before the host starts", func(t *testing.T) {
+		h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
+		rl, err := h.NewRateLimiter("test-limiter", WithRate(10, time.Minute), WithFailClosed())
+		require.NoError(t, err)
+
+		allowed, retryAfter := rl.Allow(t.Context(), "198.51.100.70")
+		assert.False(t, allowed)
+		assert.Equal(t, failClosedRetryAfter, retryAfter)
+	})
+
+	t.Run("when the check fails", func(t *testing.T) {
+		h := newUnstartedTestHost(t, newTestDB(t), ":memory:")
+		rl, err := h.NewRateLimiter("test-limiter", WithRate(10, time.Minute), WithFailClosed())
+		require.NoError(t, err)
+		RunTestHost(t, h)
+
+		// Keys can't contain slashes, so the check fails
+		allowed, retryAfter := rl.Allow(t.Context(), "invalid/key")
+		assert.False(t, allowed)
+		assert.Equal(t, failClosedRetryAfter, retryAfter)
+
+		// Valid keys are still counted normally
+		allowed, _ = rl.Allow(t.Context(), "198.51.100.71")
+		assert.True(t, allowed)
+	})
 }

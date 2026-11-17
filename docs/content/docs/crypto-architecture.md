@@ -289,6 +289,7 @@ Signing public keys can optionally be published on the server so external verifi
 - The key ID is the RFC 7638 JWK thumbprint of the public key: the base64url-encoded SHA-256 of the canonical JSON `{"crv":"P-256","kty":"EC","x":"…","y":"…"}` for ES256 keys, or `{"crv":"Ed25519","kty":"OKP","x":"…"}` for Ed25519 and Ed25519ph keys
 - When the web client publishes a key, it also stores a publication proof signed by the [anchor](#anchor-key), so verifiers who pinned the anchor can check that the key belongs to the account
 - There's no soft delete or revocation list: verifiers should treat a 404 for a known key ID as a revocation
+- That only works while the server is honest. A publication proof never expires, so a compromised server can keep serving a key, with its proof, after you unpublish or delete it. To stop trusting a key in that case, remove its key ID from the verifiers you control
 - Public endpoints are unauthenticated and take only the opaque key ID; there is no listing or enumeration endpoint
 
 ## Anchor key

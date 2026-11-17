@@ -1266,3 +1266,13 @@ An external verifier receives a message, a detached signature (64 bytes), and th
 `Ed25519` signatures are verified over the message with any standard Ed25519 library. `Ed25519ph` signatures are verified with Ed25519ph (RFC 8032), over the message's SHA-512 digest.
 
 > ECDSA signatures are non-deterministic: signing the same digest twice produces two different signatures, and both are valid. Don't compare signatures to check whether two messages are the same.
+
+## Rate-limiting
+
+Requests over a rate limit get `429 Too Many Requests`, with a `Retry-After` header in seconds:
+
+- `/v2/request/*` and the public signing key endpoints are limited per client IP address
+- Login and registration (`/v2/auth/register/*` and `/v2/auth/login/*`) are limited per client IP address
+- The other `/v2/auth/*` and `/v2/api/*` endpoints, which need a session, are limited per user
+
+IPv6 clients are counted by their /64 prefix.

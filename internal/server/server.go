@@ -44,9 +44,12 @@ var (
 	// Rate limit for CLI request creation
 	// 200 req/m
 	requestRateLimit = 200
-	// Rate limit for auth endpoints
+	// Rate limit for the unauthenticated login and registration endpoints, per client IP
 	// 30 req/m
 	authRateLimitRPM = 30
+	// Rate limit for the calls of a signed-in user, per user
+	// 120 req/m
+	userRateLimitRPM = 120
 	// Rate limit for unauthenticated public signing key fetch
 	// 120 req/m
 	publicKeyRateLimitRPM = 120
@@ -170,7 +173,12 @@ func (s *Server) init(log *slog.Logger, traceExporter sdkTrace.SpanExporter) (er
 	}
 
 	// Throttle wrapped primary key delivery per user
-	s.wrappedKeyLimiter, err = s.actors.NewRateLimiter("revaulter-wrapped-key", wrappedKeyRateLimit, wrappedKeyRateLimitPeriod)
+	// It fails closed, since its purpose is to stop someone with a passkey from collecting wrapped keys to guess the password offline
+	s.wrappedKeyLimiter, err = s.actors.NewRateLimiter(
+		"revaulter-wrapped-key",
+		actors.WithRate(wrappedKeyRateLimit, wrappedKeyRateLimitPeriod),
+		actors.WithFailClosed(),
+	)
 	if err != nil {
 		return err
 	}
@@ -272,17 +280,35 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	sessionMw := s.MiddlewareSession(false)
 	sessionReadyMw := s.MiddlewareSession(true)
 
-	// Rate limiters for request creation, authentication, and public key endpoints, by client IP
+	// Rate limiters for request creation, login and registration, and public key endpoints, by client IP, and for the calls of signed-in users, by user
 	// They run on the Francis host, so all replicas share each client's budget
-	requestRateLimiter, err := s.newRateLimitMiddleware("revaulter-request", requestRateLimit, time.Minute)
+	// The login and registration limiter fails closed, since it slows down guessing, and those endpoints need the Francis host anyway
+	requestRateLimiter, err := s.newRateLimitMiddleware(
+		"revaulter-request",
+		actors.WithRate(requestRateLimit, time.Minute),
+	)
 	if err != nil {
 		return err
 	}
-	authRateLimiter, err := s.newRateLimitMiddleware("revaulter-auth", authRateLimitRPM, time.Minute)
+	authRateLimiter, err := s.newRateLimitMiddleware(
+		"revaulter-auth",
+		actors.WithRate(authRateLimitRPM, time.Minute),
+		actors.WithFailClosed(),
+	)
 	if err != nil {
 		return err
 	}
-	publicKeyRateLimiter, err := s.newRateLimitMiddleware("revaulter-pubkey", publicKeyRateLimitRPM, time.Minute)
+	userRateLimiter, err := s.newUserRateLimitMiddleware(
+		"revaulter-user",
+		actors.WithRate(userRateLimitRPM, time.Minute),
+	)
+	if err != nil {
+		return err
+	}
+	publicKeyRateLimiter, err := s.newRateLimitMiddleware(
+		"revaulter-pubkey",
+		actors.WithRate(publicKeyRateLimitRPM, time.Minute),
+	)
 	if err != nil {
 		return err
 	}
@@ -312,7 +338,7 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 
 	// API and auth groups are browser-facing, apply CSRF protection
 	v2APIGroup := v2RouteGroup.Group("/api")
-	v2APIGroup.Use(csrfMw, sessionReadyMw)
+	v2APIGroup.Use(csrfMw, sessionReadyMw, userRateLimiter)
 	v2APIGroup.GET("/list", s.RouteV2APIList)
 	v2APIGroup.GET("/request/:state", s.RouteV2APIRequestGet)
 	v2APIGroup.POST("/confirm", s.RouteV2APIConfirm)
@@ -323,30 +349,31 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2APIGroup.DELETE("/signing-keys/:id", s.RouteV2APISigningKeyDelete)
 	v2APIGroup.GET("/audit-events", s.RouteV2APIAuditEvents)
 
+	// Login and registration are limited by client IP, and the other auth routes, which need a session, by user
 	v2AuthGroup := v2RouteGroup.Group("/auth")
-	v2AuthGroup.Use(csrfMw, authRateLimiter)
-	v2AuthGroup.POST("/register/begin", s.RouteV2AuthRegisterBegin)
-	v2AuthGroup.POST("/register/finish", s.RouteV2AuthRegisterFinish)
-	v2AuthGroup.POST("/login/begin", s.RouteV2AuthLoginBegin)
-	v2AuthGroup.POST("/login/finish", s.RouteV2AuthLoginFinish)
-	v2AuthGroup.GET("/session", sessionReadyMw, s.RouteV2AuthSession)
-	v2AuthGroup.GET("/pubkey-bundle", sessionReadyMw, s.RouteV2AuthPubkeyBundle)
-	v2AuthGroup.POST("/pubkey-bundle", sessionReadyMw, s.RouteV2AuthSetPubkeyBundle)
-	v2AuthGroup.POST("/finalize-signup", sessionMw, s.RouteV2AuthFinalizeSignup)
-	v2AuthGroup.POST("/reauth/begin", sessionReadyMw, s.RouteV2AuthReauthBegin)
-	v2AuthGroup.POST("/allowed-ips", sessionReadyMw, s.RouteV2AuthAllowedIPs)
-	v2AuthGroup.POST("/regenerate-request-key", sessionReadyMw, s.RouteV2AuthRequestKeyRegenerate)
-	v2AuthGroup.POST("/request-auth-methods", sessionReadyMw, s.RouteV2AuthRequestAuthMethods)
-	v2AuthGroup.POST("/request-oidc-issuers/add", sessionReadyMw, s.RouteV2AuthAddRequestOIDCIssuer)
-	v2AuthGroup.POST("/request-oidc-issuers/delete", sessionReadyMw, s.RouteV2AuthDeleteRequestOIDCIssuer)
-	v2AuthGroup.POST("/update-display-name", sessionReadyMw, s.RouteV2AuthUpdateDisplayName)
-	v2AuthGroup.POST("/update-wrapped-key", sessionReadyMw, s.RouteV2AuthUpdateWrappedKey)
-	v2AuthGroup.GET("/credentials", sessionReadyMw, s.RouteV2AuthListCredentials)
-	v2AuthGroup.POST("/credentials/add/begin", sessionReadyMw, s.RouteV2AuthAddCredentialBegin)
-	v2AuthGroup.POST("/credentials/add/finish", sessionReadyMw, s.RouteV2AuthAddCredentialFinish)
-	v2AuthGroup.POST("/credentials/rename", sessionReadyMw, s.RouteV2AuthRenameCredential)
-	v2AuthGroup.POST("/credentials/delete", sessionReadyMw, s.RouteV2AuthDeleteCredential)
-	v2AuthGroup.POST("/logout", sessionMw, s.RouteV2AuthLogout)
+	v2AuthGroup.Use(csrfMw)
+	v2AuthGroup.POST("/register/begin", authRateLimiter, s.RouteV2AuthRegisterBegin)
+	v2AuthGroup.POST("/register/finish", authRateLimiter, s.RouteV2AuthRegisterFinish)
+	v2AuthGroup.POST("/login/begin", authRateLimiter, s.RouteV2AuthLoginBegin)
+	v2AuthGroup.POST("/login/finish", authRateLimiter, s.RouteV2AuthLoginFinish)
+	v2AuthGroup.GET("/session", sessionReadyMw, userRateLimiter, s.RouteV2AuthSession)
+	v2AuthGroup.GET("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthPubkeyBundle)
+	v2AuthGroup.POST("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthSetPubkeyBundle)
+	v2AuthGroup.POST("/finalize-signup", sessionMw, userRateLimiter, s.RouteV2AuthFinalizeSignup)
+	v2AuthGroup.POST("/reauth/begin", sessionReadyMw, userRateLimiter, s.RouteV2AuthReauthBegin)
+	v2AuthGroup.POST("/allowed-ips", sessionReadyMw, userRateLimiter, s.RouteV2AuthAllowedIPs)
+	v2AuthGroup.POST("/regenerate-request-key", sessionReadyMw, userRateLimiter, s.RouteV2AuthRequestKeyRegenerate)
+	v2AuthGroup.POST("/request-auth-methods", sessionReadyMw, userRateLimiter, s.RouteV2AuthRequestAuthMethods)
+	v2AuthGroup.POST("/request-oidc-issuers/add", sessionReadyMw, userRateLimiter, s.RouteV2AuthAddRequestOIDCIssuer)
+	v2AuthGroup.POST("/request-oidc-issuers/delete", sessionReadyMw, userRateLimiter, s.RouteV2AuthDeleteRequestOIDCIssuer)
+	v2AuthGroup.POST("/update-display-name", sessionReadyMw, userRateLimiter, s.RouteV2AuthUpdateDisplayName)
+	v2AuthGroup.POST("/update-wrapped-key", sessionReadyMw, userRateLimiter, s.RouteV2AuthUpdateWrappedKey)
+	v2AuthGroup.GET("/credentials", sessionReadyMw, userRateLimiter, s.RouteV2AuthListCredentials)
+	v2AuthGroup.POST("/credentials/add/begin", sessionReadyMw, userRateLimiter, s.RouteV2AuthAddCredentialBegin)
+	v2AuthGroup.POST("/credentials/add/finish", sessionReadyMw, userRateLimiter, s.RouteV2AuthAddCredentialFinish)
+	v2AuthGroup.POST("/credentials/rename", sessionReadyMw, userRateLimiter, s.RouteV2AuthRenameCredential)
+	v2AuthGroup.POST("/credentials/delete", sessionReadyMw, userRateLimiter, s.RouteV2AuthDeleteCredential)
+	v2AuthGroup.POST("/logout", sessionMw, userRateLimiter, s.RouteV2AuthLogout)
 
 	// Add test routes if any
 	for _, addRoutes := range testRoutes {

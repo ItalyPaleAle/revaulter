@@ -178,3 +178,5 @@ err = key.Verify(revaulter.VerifyRequest{Message: manifest, Signature: signature
 ```
 
 `key.PublicKey` is a standard `*ecdsa.PublicKey` or `ed25519.PublicKey`, so you can also pass it to other libraries.
+
+Unpublishing or deleting a key in the web interface makes an honest server stop serving it. A compromised server could keep serving it with its original proof, so a verifier that must stop trusting a key should remove it from its own configuration as well.
