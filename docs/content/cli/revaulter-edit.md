@@ -55,11 +55,25 @@ revaulter-edit [edit] [flags] FILE
 
 If the file does not exist, a new random key is generated and wrapped with Revaulter, and the file is created the first time the editor saves.
 
-The decrypted contents are written only to a temporary file that only your user can read, which is overwritten and deleted when the editor exits.
-
 The editor is taken from `--editor`, then from the `$VISUAL` and `$EDITOR` environment variables.
 
 Editors that open the file in an existing window and return right away, such as `code` (Visual Studio Code) and `subl` (Sublime Text), are launched with the `--wait` flag automatically, so the session lasts as long as the file is open. Pass `--no-auto-wait` to omit it.
+
+#### Where the decrypted contents go
+
+The decrypted contents are written only to a temporary file, in a directory that only your user can access. The directory is created in `$XDG_RUNTIME_DIR` if it's set, then in `/dev/shm` on Linux, which are usually kept in memory. Otherwise, it goes in the system's temporary directory, which is on disk on macOS and Windows.
+
+When the editor exits, every file in that directory is overwritten with zeros, including backups that some editors save next to the file, and then the directory is deleted. The same happens when you close the terminal or stop `revaulter-edit` with `kill`: the editor is stopped first, and anything it saved is still encrypted and written to the file.
+
+If `revaulter-edit` can't clean up, for example because it crashed or was killed with `kill -9`, the next `edit` deletes the directory it left behind.
+
+`vim`, `nvim`, `gvim`, and `mvim` are launched with `-i NONE -n -c "silent! set nobackup noundofile"`, so they don't keep copies of the contents in their history, swap, backup, or undo files. Passing your own `-i` in the editor command replaces `-i NONE`. This isn't done for `vi`, since on some systems it isn't vim and rejects those options: use `vim` as your editor to get it.
+
+All of this is best-effort:
+
+- On SSDs, and on copy-on-write file systems such as APFS and Btrfs, the old contents can survive elsewhere on the disk after they're overwritten.
+- Editors and their plugins can keep copies elsewhere, such as the local history of Visual Studio Code.
+- A copy of the contents can end up in swap space when the system is low on memory.
 
 ### `cat`
 

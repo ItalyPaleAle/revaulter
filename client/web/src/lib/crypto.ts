@@ -331,11 +331,11 @@ export async function wrapPrimaryKey(params: {
  * Parses and validates a wrapped primary key envelope from its base64url-encoded form
  */
 // Upper bounds for the Argon2id cost read from a wrapped key envelope
-// The envelope comes from the server, so these keep a malformed or malicious value from hanging the browser tab
-// They leave plenty of room above the cost new envelopes are created with (m=128 MiB, t=4, p=1)
-const MAX_ARGON2ID_MEMORY_KIB = 1 << 20 // 1 GiB
-const MAX_ARGON2ID_ITERATIONS = 16
-const MAX_ARGON2ID_PARALLELISM = 8
+// The envelope comes from the server, so these keep a malformed or malicious value from making an unlock much slower than usual: at most 4 times the work of the cost new envelopes are created with (m=128 MiB, t=4, p=1)
+// They leave room to raise that cost in a future version, and must stay in sync with the server's bounds in internal/server/wrapped-primary-key.go
+const MAX_ARGON2ID_MEMORY_KIB = 256 << 10 // 256 MiB
+const MAX_ARGON2ID_ITERATIONS = 8
+const MAX_ARGON2ID_PARALLELISM = 4
 // Wrapped keys are always created with a 16-byte Argon2id salt
 const ARGON2ID_SALT_LENGTH = 16
 

@@ -53,6 +53,9 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Delete the decrypted contents that earlier sessions left behind now, rather than after the approval, which can take a while
+	removeStaleTempDirs(logging.LogFromContext(cmd.Context()), tempDirBases())
+
 	file, plaintext, err := openForCommand(cmd, args, true, false)
 	if err != nil {
 		return err

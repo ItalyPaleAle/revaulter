@@ -20,10 +20,10 @@ const (
 	wrappedPrimaryKeyCiphertextSize = 32 + 16
 	wrappedPrimaryKeySaltSize       = 16
 
-	// Bounds for the Argon2id cost, which match the ones the browser accepts when unwrapping
-	wrappedPrimaryKeyMaxArgon2idMemoryKiB   = 1 << 20
-	wrappedPrimaryKeyMaxArgon2idIterations  = 16
-	wrappedPrimaryKeyMaxArgon2idParallelism = 8
+	// Bounds for the Argon2id cost, which must match the ones the browser accepts when unwrapping, in client/web/src/lib/crypto.ts
+	wrappedPrimaryKeyMaxArgon2idMemoryKiB   = 256 << 10 // 256 MiB
+	wrappedPrimaryKeyMaxArgon2idIterations  = 8
+	wrappedPrimaryKeyMaxArgon2idParallelism = 4
 )
 
 type wrappedPrimaryKeyEnvelope struct {

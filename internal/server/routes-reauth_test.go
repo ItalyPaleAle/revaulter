@@ -550,11 +550,11 @@ func TestServerV2UpdateWrappedKeyRejectsInvalidWrappers(t *testing.T) {
 		return doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/update-wrapped-key", body, alice.cookie)
 	}
 
-	passwordEnvelope := func(m int) string {
+	passwordEnvelope := func(m, iterations, p int) string {
 		b, err := json.Marshal(map[string]any{
 			"v":                1,
 			"passwordRequired": true,
-			"argon2id":         map[string]any{"m": m, "t": 1, "p": 1, "salt": base64.RawURLEncoding.EncodeToString(make([]byte, 16))},
+			"argon2id":         map[string]any{"m": m, "t": iterations, "p": p, "salt": base64.RawURLEncoding.EncodeToString(make([]byte, 16))},
 			"nonce":            base64.RawURLEncoding.EncodeToString(make([]byte, 12)),
 			"ciphertext":       base64.RawURLEncoding.EncodeToString(make([]byte, 48)),
 		})
@@ -563,14 +563,17 @@ func TestServerV2UpdateWrappedKeyRejectsInvalidWrappers(t *testing.T) {
 	}
 
 	cases := map[string]map[string]any{
-		"empty primary key":     {"wrappedPrimaryKey": ""},
-		"garbage primary key":   {"wrappedPrimaryKey": "new-key-blob"},
-		"argon2id out of range": {"wrappedPrimaryKey": passwordEnvelope(4)},
-		"empty anchor key":      {"wrappedAnchorKey": ""},
-		"garbage anchor key":    {"wrappedAnchorKey": "garbage"},
-		"missing signature":     {"signatureEs384": ""},
-		"truncated ML-DSA leg":  {"signatureMldsa87": "AAAA"},
-		"malformed signatures":  {"signatureEs384": "x", "signatureMldsa87": "y"},
+		"empty primary key":             {"wrappedPrimaryKey": ""},
+		"garbage primary key":           {"wrappedPrimaryKey": "new-key-blob"},
+		"argon2id memory too low":       {"wrappedPrimaryKey": passwordEnvelope(4, 1, 1)},
+		"argon2id memory above 256 MiB": {"wrappedPrimaryKey": passwordEnvelope(256<<10+1, 1, 1)},
+		"argon2id iterations above 8":   {"wrappedPrimaryKey": passwordEnvelope(8, 9, 1)},
+		"argon2id parallelism above 4":  {"wrappedPrimaryKey": passwordEnvelope(40, 1, 5)},
+		"empty anchor key":              {"wrappedAnchorKey": ""},
+		"garbage anchor key":            {"wrappedAnchorKey": "garbage"},
+		"missing signature":             {"signatureEs384": ""},
+		"truncated ML-DSA leg":          {"signatureMldsa87": "AAAA"},
+		"malformed signatures":          {"signatureEs384": "x", "signatureMldsa87": "y"},
 	}
 	for name, override := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -581,8 +584,10 @@ func TestServerV2UpdateWrappedKeyRejectsInvalidWrappers(t *testing.T) {
 		})
 	}
 
-	// A valid password-protected envelope is accepted by the validation
-	err := validateWrappedPrimaryKeyEnvelope(passwordEnvelope(8))
+	// Valid password-protected envelopes are accepted by the validation, up to the maximum cost
+	err := validateWrappedPrimaryKeyEnvelope(passwordEnvelope(8, 1, 1))
+	require.NoError(t, err)
+	err = validateWrappedPrimaryKeyEnvelope(passwordEnvelope(256<<10, 8, 4))
 	require.NoError(t, err)
 
 	// Nothing was changed

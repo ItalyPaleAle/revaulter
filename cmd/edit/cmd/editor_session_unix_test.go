@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -237,4 +239,72 @@ func TestEditSessionHoldsTheLogWhileTheEditorRuns(t *testing.T) {
 
 	// Everything shows up once the editor has exited
 	require.Contains(t, string(mustReadFile(t, logPath)), "Saved the encrypted file")
+}
+
+// runSessionAndSignal runs an edit session, and sends the signal to this process once the fake editor has created the started file
+// The fake editor records the path of the temporary file in the started file, so the test can check that it's gone afterwards
+func runSessionAndSignal(t *testing.T, file *encryptedFile, script string, sig syscall.Signal) (session *editSession, tempPath string, err error) {
+	t.Helper()
+
+	started := filepath.Join(t.TempDir(), "started")
+
+	// The signal must only be sent while the session is catching it, or it would end the test process
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			data, rErr := os.ReadFile(started)
+			if rErr == nil && len(data) > 0 {
+				_ = syscall.Kill(os.Getpid(), sig)
+				return
+			}
+		}
+	}()
+
+	// The path is written to a file next to the started file, then moved into place, so it's never read half-written
+	session, err = runSession(t, file, nil, `printf %s "$1" > `+started+`.tmp; mv `+started+`.tmp `+started+`; `+script)
+	close(done)
+
+	return session, string(mustReadFile(t, started)), err
+}
+
+func TestEditSessionStopsOnSIGTERM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	file := newTestFile(t, path)
+
+	// SIGTERM reaches only this process, which passes it on to the editor, so the long sleep ends right away
+	start := time.Now()
+	session, tempPath, err := runSessionAndSignal(t, file, `printf 'edited' > "$1"; exec sleep 30`, syscall.SIGTERM)
+	require.ErrorContains(t, err, "the session was stopped by a signal (terminated)")
+	require.Less(t, time.Since(start), 10*time.Second, "the editor must be stopped")
+
+	// What the editor saved before the signal is kept, and the temporary directory is deleted
+	require.Equal(t, 1, session.saveCount)
+	got, err := file.Decrypt(mustReadFile(t, path))
+	require.NoError(t, err)
+	require.Equal(t, []byte("edited"), got)
+	require.NoDirExists(t, filepath.Dir(tempPath))
+}
+
+func TestEditSessionKillsAnEditorThatDoesNotExit(t *testing.T) {
+	prev := editorStopTimeout
+	editorStopTimeout = 200 * time.Millisecond
+	t.Cleanup(func() {
+		editorStopTimeout = prev
+	})
+
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	file := newTestFile(t, path)
+
+	// SIGHUP isn't passed on, because a closing terminal sends it to the editor too, so this editor never sees it and must be killed
+	start := time.Now()
+	_, tempPath, err := runSessionAndSignal(t, file, `exec sleep 30`, syscall.SIGHUP)
+	require.ErrorContains(t, err, "the session was stopped by a signal (hangup)")
+	require.Less(t, time.Since(start), 10*time.Second, "the editor must be killed")
+	require.NoDirExists(t, filepath.Dir(tempPath))
 }

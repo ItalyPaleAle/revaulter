@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/italypaleale/go-kit/fsutil"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -146,36 +147,9 @@ func SaveTrustStore(path string, ts *TrustStore) error {
 	}
 
 	// Write atomically via rename to avoid partial writes on crash
-	tmp, err := os.CreateTemp(dir, "trust-*.json")
+	err = fsutil.WriteFile(path, b, 0o600)
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
-	}
-
-	tmpPath := tmp.Name()
-	defer func() {
-		_ = os.RemoveAll(tmpPath)
-	}()
-
-	err = tmp.Chmod(0o600)
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("failed to chmod trust store: %w", err)
-	}
-
-	_, err = tmp.Write(b)
-	if err != nil {
-		_ = tmp.Close()
 		return fmt.Errorf("failed to write trust store: %w", err)
-	}
-
-	err = tmp.Close()
-	if err != nil {
-		return fmt.Errorf("failed to close temp file: %w", err)
-	}
-
-	err = os.Rename(tmpPath, path)
-	if err != nil {
-		return fmt.Errorf("failed to rename trust store: %w", err)
 	}
 
 	return nil
