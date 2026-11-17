@@ -1,7 +1,10 @@
 package server
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"uuid"
 
@@ -19,6 +22,27 @@ func (s *Server) MiddlewareMaxBodySize(maxSize int64) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSize)
 	}
+}
+
+// MiddlewareRecovery recovers from panics in the next handlers, logs them with their stack trace, and responds with an internal server error
+// It replaces gin.Recovery, which prints panics to stderr with the log package instead of slog, and for panics caused by a broken connection also prints the request's headers, including cookies
+// Panics caused by a broken connection, and http.ErrAbortHandler, aren't logged, since they're not bugs, and gin aborts those requests without a response
+func (s *Server) MiddlewareRecovery() gin.HandlerFunc {
+	// Without a writer, gin doesn't print anything itself
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, rec any) {
+		// Middlewares such as otelgin restore the request's original context when a panic unwinds them, so the request-scoped logger is usually gone at this point
+		// The request ID is in the Gin context instead, which isn't restored
+		// The route is logged instead of the path, which can contain values that the logger middleware masks
+		slog.ErrorContext(c.Request.Context(), "Panic while handling the request",
+			slog.String("id", c.GetString("request-id")),
+			slog.String("route", c.FullPath()),
+			slog.Any("panic", rec),
+			slog.String("stack", string(debug.Stack())),
+		)
+
+		// The response hides the error's message, like for every internal server error
+		AbortWithErrorJSON(c, fmt.Errorf("panic: %v", rec))
+	})
 }
 
 // MiddlewareRequestId is a middleware that generates a unique request ID for each request
