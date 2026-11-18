@@ -106,16 +106,14 @@ type e2eSeedRequestRequest struct {
 	TimeoutSec    int    `json:"timeoutSec,omitempty"`
 	State         string `json:"state,omitempty"`
 	Status        string `json:"status,omitempty"`
-	// When set, the request carries a payload encrypted to the user's request keys, as a client sends it
-	// Otherwise, it carries a dummy payload that the browser can't decrypt
+	// When set, encrypts a real payload to the user's request key instead of using a dummy envelope
 	Payload *e2eSeedRequestPayload `json:"payload,omitempty"`
 }
 
 type e2eSeedRequestPayload struct {
 	// Value of the operation, base64url-encoded
 	Value string `json:"value"`
-	// Verification code inside the payload
-	// It isn't validated, so tests can send invalid codes
+	// Sent unvalidated so tests can exercise invalid verification codes
 	VerificationCode string `json:"verificationCode,omitempty"`
 }
 
@@ -154,7 +152,7 @@ func init() {
 }
 
 // RouteE2EClearRequestKey is the handler for POST /__e2e__/clear-request-key
-// It removes the user's request key and pubkey bundle like the migration to v3 does, so the user looks like one created by an earlier release
+// Clears the user's request key and bundle to simulate a pre-v3 account
 func (s *Server) RouteE2EClearRequestKey(c *gin.Context) {
 	var req struct {
 		UserID string `json:"userId"`
@@ -436,7 +434,7 @@ func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
 	})
 }
 
-// e2eEncryptRequestPayload encrypts a request payload to the user's request keys, like a client does, and returns the envelope as JSON
+// e2eEncryptRequestPayload encrypts req.Payload to the user's X-Wing request key and returns the JSON envelope
 func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedRequestRequest) (string, error) {
 	user, err := s.db.AuthStore().GetUserByID(ctx, req.UserID)
 	if err != nil {

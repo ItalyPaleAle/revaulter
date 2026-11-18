@@ -15,8 +15,8 @@ import (
 	"github.com/italypaleale/revaulter/testdata"
 )
 
-// v290Wrapper unwraps the content key of the v2.9.0 file with the operation key the v2.9.0 browser code derived
-// It stands in for the browser, whose decryption of the wrapped key client/web/src/lib/v2-compat.test.ts checks
+// v290Wrapper unwraps the v2.9.0 fixture's content key using its pre-derived operation key
+// Browser-side unwrapping is tested in client/web/src/lib/v2-compat.test.ts
 type v290Wrapper struct {
 	t           *testing.T
 	vector      testdata.V290EditFileVector
@@ -30,7 +30,6 @@ func (w *v290Wrapper) Wrap(context.Context, string, string, []byte, string) (*wr
 func (w *v290Wrapper) Unwrap(_ context.Context, wk *wrappedKey, _ string) ([]byte, error) {
 	w.unwrapCalls++
 
-	// The request for the browser carries the label and algorithm from the file's header
 	require.Equal(w.t, w.vector.KeyLabel, wk.KeyLabel)
 	require.Equal(w.t, w.vector.Algorithm, wk.Algorithm)
 
@@ -44,7 +43,6 @@ func (w *v290Wrapper) Unwrap(_ context.Context, wk *wrappedKey, _ string) ([]byt
 	return aead.Open(nil, wk.Nonce, append(append([]byte{}, wk.Ciphertext...), wk.Tag...), nil)
 }
 
-// TestOpenV290File checks that a file written by revaulter-edit v2.9.0 can be read and edited
 func TestOpenV290File(t *testing.T) {
 	vectors, err := testdata.LoadV290CompatVectors()
 	require.NoError(t, err)
@@ -65,7 +63,6 @@ func TestOpenV290File(t *testing.T) {
 	require.Equal(t, ef.Plaintext, string(plaintext))
 	require.Equal(t, 1, wrapper.unwrapCalls)
 
-	// Saving new contents keeps the file's key, label, and algorithm
 	err = file.Save([]byte("API_TOKEN=edited-by-revaulter-edit-v3\n"))
 	require.NoError(t, err)
 

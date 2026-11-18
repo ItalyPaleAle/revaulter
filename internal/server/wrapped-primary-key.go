@@ -20,7 +20,7 @@ const (
 	wrappedPrimaryKeyCiphertextSize = 32 + 16
 	wrappedPrimaryKeySaltSize       = 16
 
-	// Bounds for the Argon2id cost, which must match the ones the browser accepts when unwrapping, in client/web/src/lib/crypto.ts
+	// Argon2id cost bounds, which must match client/web/src/lib/crypto.ts
 	wrappedPrimaryKeyMaxArgon2idMemoryKiB   = 256 << 10 // 256 MiB
 	wrappedPrimaryKeyMaxArgon2idIterations  = 8
 	wrappedPrimaryKeyMaxArgon2idParallelism = 4

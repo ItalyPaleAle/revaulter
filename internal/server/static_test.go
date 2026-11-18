@@ -96,7 +96,7 @@ func TestWebManifestIconsExist(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, manifest.Icons)
 
-	// Browsers need the icons to offer to install the app, and the manifest can't refer to the hashed names Vite gives to imported assets
+	// Manifest icon paths are unhashed static files not verified at bundle time
 	base, err := url.Parse("/manifest.webmanifest")
 	require.NoError(t, err)
 	for _, icon := range manifest.Icons {
@@ -141,7 +141,6 @@ func TestServeStaticFilesCacheHeaders(t *testing.T) {
 }
 
 func TestServeStaticFilesIgnoresConditionalRequests(t *testing.T) {
-	// A copy cached during a compromise could carry any validator, so the server must never confirm a cached copy as current
 	w := serveStaticTestFile(t, "/", http.Header{
 		"If-Modified-Since": []string{time.Now().Add(365 * 24 * time.Hour).UTC().Format(http.TimeFormat)},
 		"If-None-Match":     []string{`"forged"`},

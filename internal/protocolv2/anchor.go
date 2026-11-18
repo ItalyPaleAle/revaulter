@@ -24,9 +24,8 @@ const (
 	WrappedAnchorAADFmt = "revaulter/v2/wrapped-anchor\nuserId=%s\nv=1"
 )
 
-// PubkeyBundleVersion is the version of the pubkey bundle format, which is bound into the signed payload as its `v` line
-// The bundle is hybrid-signed in the browser, at signup or, for accounts created before v3, the first time the user signs in after upgrading
-// Bundles of earlier versions covered the P-256 and ML-KEM-768 request keys that v3 replaced, so they're no longer accepted
+// PubkeyBundleVersion is the only accepted pubkey bundle version (`v` in the signed payload)
+// Earlier versions covered pre-v3 request keys and are rejected
 const PubkeyBundleVersion int64 = 3
 
 // Fixed sizes for the PQ and classical legs of the hybrid anchor
@@ -87,7 +86,7 @@ func ParseAttestationPayload(body string) (AttestationPayload, error) {
 	return p, nil
 }
 
-// PubkeyBundlePayload is the canonicalized payload that the anchor signs to bind the user's long-lived request-encryption public key and the anchor pubkeys together into a single hybrid-signed bundle
+// PubkeyBundlePayload is the canonical payload signed by the anchor to bind the user's request public key and anchor public keys
 // The order is critical: client and server must produce identical bytes
 // The ES384 anchor pubkey is flattened to its JWK members (crv, kty, x, y) so every field stays on a single line, consistent with every other key=value canonical body in this codebase
 type PubkeyBundlePayload struct {
@@ -107,9 +106,7 @@ func (p PubkeyBundlePayload) CanonicalBody() string {
 	return canonicalBodyFromTaggedFields(p)
 }
 
-// checkTaggedFieldValues returns an error if a string field of a canonical payload contains a line break
-// Fields are separated by '\n', so a value with a line break could make the body of one payload read as the body of another
-// Verifiers call it before checking a signature, so a payload like that never verifies
+// checkTaggedFieldValues rejects string fields containing CR or LF so values cannot inject extra key=value lines
 func checkTaggedFieldValues(payload any) error {
 	v := reflect.Indirect(reflect.ValueOf(payload))
 	t := v.Type()
@@ -254,9 +251,8 @@ func VerifyHybridAttestation(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, 
 
 // VerifyHybridBundle verifies both legs of the hybrid signature covering the canonical pubkey-bundle message
 //
-// SECURITY: This is a consistency check only - it proves that the holder of both anchor private keys produced the bundle, but it does NOT establish trust in those pubkeys
-// In a self-signed bundle (like the one submitted during signup) the signer's pubkeys are chosen by the caller, so a successful verification only confirms internal consistency
-// Callers MUST independently bind the anchor pubkeys to the principal they represent (e.g., by pinning them at registration and comparing on subsequent use) before trusting the payload
+// SECURITY: This checks only that both anchor private keys signed the bundle
+// Callers must verify that the anchor public keys belong to the expected user before trusting the payload
 func VerifyHybridBundle(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *PubkeyBundlePayload, sigEs384 []byte, sigMldsa87 []byte) error {
 	if payload.V != PubkeyBundleVersion {
 		return fmt.Errorf("unsupported pubkey bundle version %d", payload.V)
@@ -368,8 +364,7 @@ func AnchorFingerprint(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte) (strin
 	return utils.SHA256Hex(es384Bytes, mldsa87PubBytes), nil
 }
 
-// DecodeBase64Signature decodes a base64url-encoded signature of the given size
-// Signatures on the wire are always canonical base64url without padding, and other encodings are refused
+// DecodeBase64Signature decodes a canonical unpadded base64url signature and checks expectedSize when positive
 func DecodeBase64Signature(s string, expectedSize int) ([]byte, error) {
 	if s == "" {
 		return nil, errors.New("signature is empty")

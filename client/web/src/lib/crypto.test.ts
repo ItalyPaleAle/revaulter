@@ -35,7 +35,6 @@ import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
 
-// Encodings of X25519 points of low order, shared with internal/xwing/xwing_test.go
 const LOW_ORDER_X25519_POINTS = (
     JSON.parse(
         readFileSync(
@@ -45,12 +44,11 @@ const LOW_ORDER_X25519_POINTS = (
     ) as { points: string[] }
 ).points.map((h) => Uint8Array.from(h.match(/../g) ?? [], (b) => Number.parseInt(b, 16)))
 
-// Returns X-Wing public keys that requests can't be encrypted to, by description
 function invalidXwingPublicKeys(): Record<string, string> {
     const valid = ml_kem768_x25519.keygen().publicKey
     const out: Record<string, string> = {}
 
-    // The first 12-bit coefficient of the ML-KEM-768 encapsulation key, set to 0xFFF and to q = 3329, isn't reduced modulo q
+    // Set the first 12-bit ML-KEM-768 coefficient to unreduced values (0xFFF and q = 3329)
     const unreducedMax = valid.slice()
     unreducedMax[0] = 0xff
     unreducedMax[1] |= 0x0f
@@ -373,7 +371,6 @@ describe('parseWrappedPrimaryKeyEnvelope', () => {
         return bytesToBase64Url(new TextEncoder().encode(json))
     }
 
-    // Wrapped keys are always created with a 16-byte salt, so the envelope from the server must have one too
     it.each([
         ['15 bytes', 15],
         ['17 bytes', 17],
@@ -526,7 +523,6 @@ describe('deriveRequestEncXwingKeyPair', () => {
 })
 
 describe('decryptRequestPayload', () => {
-    // Encrypts a request payload to the user's request key, like a client does
     async function encryptRequest(publicKeyB64: string, inner: object, aad: Uint8Array) {
         const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(base64UrlToBytes(publicKeyB64))
         const hkdfKey = await crypto.subtle.importKey('raw', sharedSecret, 'HKDF', false, ['deriveKey'])
@@ -566,7 +562,6 @@ describe('decryptRequestPayload', () => {
         expect(inner.value).toBe('aGVsbG8')
         expect(inner.clientTransportKey).toBe(transportKey)
 
-        // Another user's key, and other AAD, can't decrypt it
         await expect(
             decryptRequestPayload({ userId: 'other', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
         ).rejects.toThrow()
@@ -770,7 +765,6 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
             )
         ).rejects.toThrow('Invalid X-Wing public key')
 
-        // A low-order X25519 point in the key is rejected by noble
         const lowOrder = ml_kem768_x25519.keygen().publicKey
         lowOrder.fill(0, 1184)
         await expect(

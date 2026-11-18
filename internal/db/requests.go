@@ -30,7 +30,7 @@ func (s V2RequestStatus) IsTerminal() bool {
 	}
 }
 
-// How the requester authenticated, as shown on the request in the web client
+// Requestor authentication methods recorded on a request
 const (
 	RequestorAuthRequestKey = "requestKey"
 	RequestorAuthOIDC       = "oidc"
@@ -51,7 +51,7 @@ type V2RequestListItem struct {
 	// How the requester authenticated: requestKey or oidc
 	RequestorAuth string `json:"requestorAuth,omitempty"`
 
-	// Issuer and subject of the OIDC token the requester authenticated with
+	// Set when RequestorAuth is RequestorAuthOIDC
 	OIDCIssuer  string `json:"oidcIssuer,omitempty"`
 	OIDCSubject string `json:"oidcSubject,omitempty"`
 }

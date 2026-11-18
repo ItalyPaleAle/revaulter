@@ -22,7 +22,7 @@ func (s *Server) newRateLimitMiddleware(name string, opts ...actors.RateLimiterO
 	return MiddlewareRateLimit(rl), nil
 }
 
-// newUserRateLimitMiddleware registers a rate limiter on the Francis host, and returns a middleware that applies it by signed-in user
+// newUserRateLimitMiddleware registers a Francis rate limiter keyed by signed-in user
 func (s *Server) newUserRateLimitMiddleware(name string, opts ...actors.RateLimiterOption) (gin.HandlerFunc, error) {
 	rl, err := s.actors.NewRateLimiter(name, opts...)
 	if err != nil {
@@ -33,9 +33,9 @@ func (s *Server) newUserRateLimitMiddleware(name string, opts ...actors.RateLimi
 }
 
 // MiddlewareRateLimit returns a Gin middleware that enforces a per-client-IP rate limit
-// IPv6 clients are counted by their /64 prefix, which a single client usually controls whole
+// IPv6 addresses are grouped by /64 prefix
 // Requests that exceed the limit receive HTTP 429 Too Many Requests, with a Retry-After header
-// If the limit can't be checked, the request is allowed, unless the limiter fails closed
+// Check errors fail open unless rl was created with WithFailClosed
 func MiddlewareRateLimit(rl *actors.RateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		clientIP := c.ClientIP()
@@ -47,9 +47,8 @@ func MiddlewareRateLimit(rl *actors.RateLimiter) gin.HandlerFunc {
 	}
 }
 
-// MiddlewareUserRateLimit returns a Gin middleware that enforces a rate limit per signed-in user
-// It must run after the session middleware, and counts requests without a user by client IP
-// Users behind the same address then don't share a budget for the calls they make once signed in
+// MiddlewareUserRateLimit returns a Gin middleware that rate-limits by signed-in user, falling back to client IP
+// It must run after the session middleware
 func MiddlewareUserRateLimit(rl *actors.RateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := c.GetString(contextKeyUserID)
@@ -74,9 +73,7 @@ func applyRateLimit(c *gin.Context, rl *actors.RateLimiter, key string) {
 	c.Next()
 }
 
-// rateLimitClientKey returns the key a client's requests are counted under
-// IPv6 clients are counted as a whole /64
-// IPv4 addresses, including IPv4-mapped IPv6 ones, are counted by address
+// rateLimitClientKey keys IPv4 (including IPv4-mapped IPv6) by address and IPv6 by /64 prefix
 func rateLimitClientKey(clientIP string) string {
 	addr, err := netip.ParseAddr(clientIP)
 	if err != nil {

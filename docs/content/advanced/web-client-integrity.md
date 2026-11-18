@@ -56,7 +56,7 @@ Besides the files themselves, the check compares the headers that protect them w
 - Every file: `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and a `Content-Type` that isn't an HTML page
 - Files that keep their name across releases, such as `index.html`, `sw.js`, and the web app manifest: a `Cache-Control` header with `no-cache` or `no-store`, so browsers don't keep using an old copy
 
-Headers that vary between servers and proxies (e.g. `Date`, `ETag`, or `Server`, aren't checked). Proxies can add headers, but must not remove or change these.
+Headers that vary between servers and proxies (e.g. `Date`, `ETag`, or `Server`) aren't checked. Proxies can add headers, but must not remove or change these.
 
 The expected values are built into the CLI, so use a CLI from the same release as the server. If a release changes one of these headers, CLIs from other releases report a mismatch.
 

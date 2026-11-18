@@ -84,18 +84,15 @@ func TestConfigLoader(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Empty strings and zero numbers keep the defaults
 		assert.Equal(t, "default", cfg.AString)
 		assert.Equal(t, 7, cfg.AnInt)
 
-		// An explicit false is applied, and sets optional booleans
 		assert.False(t, cfg.ABool)
 		require.NotNil(t, cfg.AnOptionalBool)
 		assert.False(t, *cfg.AnOptionalBool)
 	})
 
 	t.Run("optional boolean", func(t *testing.T) {
-		// Unset stays nil
 		cfg := &testConfig{}
 		err := Load(cfg, LoadOptions{
 			FilePath:                 "testdata/full.yaml",
@@ -105,7 +102,6 @@ func TestConfigLoader(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, cfg.AnOptionalBool)
 
-		// Env vars set it
 		t.Setenv("TEST_AN_OPTIONAL_BOOL", "true")
 		cfg = &testConfig{}
 		err = Load(cfg, LoadOptions{

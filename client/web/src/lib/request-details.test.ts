@@ -6,7 +6,6 @@ import type { V2PendingRequestItem, V2RequestDetail } from '$lib/v2-types'
 const USER_ID = 'user-1'
 
 function listItem(): V2PendingRequestItem {
-    // The list omits empty values
     return {
         state: '3f1c2a7e-5b6d-4e8f-9a0b-1c2d3e4f5a6b',
         status: 'pending',
@@ -24,7 +23,7 @@ function listItem(): V2PendingRequestItem {
 }
 
 function requestDetail(): V2RequestDetail {
-    // The request has empty strings for the values the list omits
+    // Detail responses return "" for optional fields omitted from list items
     return {
         ...listItem(),
         note: '',

@@ -28,7 +28,6 @@ type PubkeyResponse struct {
 	PubkeyBundleVersion int64 `json:"pubkeyBundleVersion"`
 }
 
-// checkVersion returns an error if the bundle isn't in the format of this release
 func (resp *PubkeyResponse) checkVersion() error {
 	switch {
 	case resp.PubkeyBundleVersion < protocolv2.PubkeyBundleVersion:
@@ -182,7 +181,7 @@ type userPublicKeys struct {
 	Xwing  *xwing.PublicKey
 }
 
-// fetchAndVerifyUserPubkeys fetches the user's request public key alongside the hybrid anchor bundle, so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
+// fetchAndVerifyUserPubkeys fetches and verifies the user's request public key and anchor bundle, pinning the anchor on first contact
 func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys, error) {
 	resp, err := c.FetchPubkeyBundle(ctx)
 	if err != nil {
@@ -210,8 +209,7 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 	}, nil
 }
 
-// ParseRequestEncXwingPubkey decodes the base64url-encoded X-Wing request public key, and checks that it's a key requests can be encrypted to
-// The anchor signs the exact string, so it must be the canonical encoding of the key
+// ParseRequestEncXwingPubkey decodes a canonical unpadded base64url X-Wing public key and validates it
 func ParseRequestEncXwingPubkey(b64 string) (*xwing.PublicKey, error) {
 	if b64 == "" {
 		return nil, errors.New("the server did not return the user's request public key")
@@ -261,14 +259,12 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 		return false, fmt.Errorf("invalid pubkey bundle signature: %w", err)
 	}
 
-	// Bundles of other versions cover other keys, so they're refused
 	err = resp.checkVersion()
 	if err != nil {
 		return false, err
 	}
 
-	// The hash of the request key is recorded with the pin, and any later change to it is treated as a compromise of the anchor
-	// A key that requests can't be encrypted to must never be recorded, or the trust store would stay stuck on it
+	// Validate the request key before pinning so an unusable key is never recorded in the trust store
 	_, err = ParseRequestEncXwingPubkey(resp.RequestEncXwingPubkey)
 	if err != nil {
 		return false, err

@@ -24,15 +24,10 @@ func (s *Server) MiddlewareMaxBodySize(maxSize int64) func(c *gin.Context) {
 	}
 }
 
-// MiddlewareRecovery recovers from panics in the next handlers, logs them with their stack trace, and responds with an internal server error
-// It replaces gin.Recovery, which prints panics to stderr with the log package instead of slog, and for panics caused by a broken connection also prints the request's headers, including cookies
-// Panics caused by a broken connection, and http.ErrAbortHandler, aren't logged, since they're not bugs, and gin aborts those requests without a response
+// MiddlewareRecovery logs handler panics via slog and returns HTTP 500 without dumping headers on broken pipes (unlike gin.Recovery)
 func (s *Server) MiddlewareRecovery() gin.HandlerFunc {
-	// Without a writer, gin doesn't print anything itself
 	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, rec any) {
-		// Middlewares such as otelgin restore the request's original context when a panic unwinds them, so the request-scoped logger is usually gone at this point
-		// The request ID is in the Gin context instead, which isn't restored
-		// The route is logged instead of the path, which can contain values that the logger middleware masks
+		// Read request-id from Gin's context (unwound middlewares reset c.Request.Context()) and log FullPath() to avoid unmasked path params
 		slog.ErrorContext(c.Request.Context(), "Panic while handling the request",
 			slog.String("id", c.GetString("request-id")),
 			slog.String("route", c.FullPath()),
@@ -40,7 +35,6 @@ func (s *Server) MiddlewareRecovery() gin.HandlerFunc {
 			slog.String("stack", string(debug.Stack())),
 		)
 
-		// The response hides the error's message, like for every internal server error
 		AbortWithErrorJSON(c, fmt.Errorf("panic: %v", rec))
 	})
 }
@@ -101,11 +95,7 @@ func validateTrustedRequestID(v string) bool {
 	return true
 }
 
-// MiddlewareSecurityHeaders sets the security headers that every response gets
-// - X-Content-Type-Options stops browsers from guessing a response's content type, so they never run a response as a page or a script unless its type says it is one
-// - Referrer-Policy keeps URLs of the app from being sent to other sites
-// - Cross-Origin-Opener-Policy isolates the app's window from pages of other origins
-// - Cross-Origin-Resource-Policy stops other origins from embedding the app's responses
+// MiddlewareSecurityHeaders sets default security headers on every response
 func (s *Server) MiddlewareSecurityHeaders(c *gin.Context) {
 	h := c.Writer.Header()
 	h.Set("X-Content-Type-Options", webclient.ContentTypeOptions)

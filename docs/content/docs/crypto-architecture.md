@@ -462,15 +462,15 @@ Behavior when the password is set, changed, or removed:
 - Only the wrapper of the credential used to make the change is updated
 - Other credentials keep their existing wrapper, so they keep unlocking with the password they had before, or with no password
 - To update another credential, sign in with it, unlock it with its current password, and change the password again from that session
-- A credential added while signed in is wrapped with the password of the credential the session signed in with, and gets that credential's epoch, so a credential added from a stale one is stale too
+- A credential added while signed in is wrapped with the current session passkey's password and inherits its epoch, so a credential added from a stale passkey is also marked stale
 
 > ⚠️ **Warning:** Changing the password doesn't revoke the old password on other passkeys. Anyone who has one of those passkeys and knows its old password can still unlock the primary key. If a password may have leaked, change it while signed in with each passkey, and delete any passkey you can't update.
 >
-> Changing the password doesn't revoke old wrappers of the passkey you change it on either. The `primaryKey` and the passkey's `prfSecret` never change, so a copy of the old wrapper, from a database backup or kept by a compromised server, still unlocks with that passkey and the old password. If a passkey may be compromised, delete it: changing its password isn't enough.
+> Changing the password also doesn't revoke older wrappers of the same passkey. Because `primaryKey` and the passkey's `prfSecret` never change, an old wrapper from a database backup or a compromised server still unlocks with that passkey and the old password. If a passkey may be compromised, delete it.
 
 The user record stores a `wrappedKeyEpoch` that advances on every password change, and each credential records the epoch of its wrapper.  
 When a credential's epoch is older than the user's, the server reports it as stale, meaning the most recent password change was made with a different credential.  
-When a credential is added, the anchor-signed attestation carries the epoch of the credential the session signed in with, and the server only accepts that epoch.  
+When a credential is added, its anchor-signed attestation carries the session passkey's epoch, and the server accepts only that epoch.  
 It doesn't re-wrap stale credentials automatically: unlocking a stale wrapper requires its old password, so re-wrapping it at that point wouldn't apply the new one.
 
 ```mermaid
@@ -520,12 +520,12 @@ In every case, the server only sees the encrypted payload.
 
 ### Verification codes
 
-The request public key isn't secret, so anyone who has them, including the server, can create a request that looks like a real one.
-To tell them apart, the CLI generates a random verification code for every request, puts it inside the encrypted payload, and prints it.
-The web UI shows the same code on the request (as 3 emojis or as 6 characters).
+The request public key isn't secret, so anyone who has it (including the server) can encrypt a forged request.
+To distinguish genuine requests, the CLI generates a random verification code for each request, includes it in the encrypted payload, and prints it.
+The web UI displays the same code on the request (as 3 emojis or 6 characters).
 
-The server can't read the payload, so it can't show the right code on a request it made up.
-The note, the requester's IP, and the OIDC issuer and subject come from the server, so only the code shows that a request is the one you made.
+Because the server can't read the encrypted payload, a request it forges won't have the matching code.
+The note, client IP, and OIDC claims all come from the server, so only the verification code confirms that a request came from your client.
 
 ## Response transport encryption path
 
@@ -596,7 +596,7 @@ Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byt
 
 - The server cannot perform user cryptographic operations because it never has the unwrapped `primaryKey`
 - The server can't substitute its own request keys for an account's, because clients check that the public key bundle is signed by the anchor they pinned
-- The server can create requests of its own, but it can't show the requester's verification code on them, so approve a request only when its code matches the one shown by the requester
+- The server can create forged requests, but it can't know the requester's verification code, so approve a request only when its code matches the one shown by the requester
 - A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding or removing a trusted OIDC issuer all require a fresh passkey assertion with user verification
 - Registering a passkey and signing in require user verification (a PIN or biometric), so a stolen security key isn't enough to sign in
 - A passkey change or password change normally requires only re-wrapping, not re-encrypting application data

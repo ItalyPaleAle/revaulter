@@ -58,8 +58,7 @@ type User struct {
 	RequestOIDC                  []RequestOIDCIssuer
 }
 
-// HasRequestEncKey reports whether the user has published an X-Wing request key in a pubkey bundle of the current version
-// Accounts created before v3 get their request key the first time the user signs in after upgrading
+// HasRequestEncKey reports whether the user has a current-version X-Wing request key bundle
 func (u *User) HasRequestEncKey() bool {
 	return u.RequestEncXwingPubkey != "" && u.PubkeyBundleVersion == protocolv2.PubkeyBundleVersion
 }
@@ -127,7 +126,6 @@ type FinalizeSignupInput struct {
 	AttestationSignatureMldsa87  string
 }
 
-// SetPubkeyBundleInput is the input for SetPubkeyBundle
 type SetPubkeyBundleInput struct {
 	UserID                       string
 	RequestEncXwingPubkey        string
@@ -310,10 +308,10 @@ func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthC
 	return out, nil
 }
 
-// firstUserLockKey is the key of the Postgres advisory lock that LockUserCreation takes
+// firstUserLockKey is the Postgres advisory lock key for LockUserCreation ("rvltfirs")
 const firstUserLockKey int64 = 0x72766c7466697273
 
-// HasUsers reports whether at least one user account exists, not counting the user with ID exceptUserID, which can be empty
+// HasUsers reports whether any user exists other than exceptUserID (if non-empty)
 func (s *AuthStore) HasUsers(ctx context.Context, exceptUserID string) (bool, error) {
 	var found int
 	err := s.db.
@@ -328,12 +326,10 @@ func (s *AuthStore) HasUsers(ctx context.Context, exceptUserID string) (bool, er
 	return true, nil
 }
 
-// LockUserCreation stops other transactions that call it from going further until this transaction ends
-// Calling it before HasUsers makes checking for users and adding one atomic, so two signups can't both see that there are no users
-// SQLite transactions are already serialized, so this is a no-op there
+// LockUserCreation acquires a transaction-scoped Postgres advisory lock to serialize first-user creation
+// SQLite write transactions are already serialized, so this is a no-op there
 func (s *AuthStore) LockUserCreation(ctx context.Context) error {
 	if !s.db.IsTransaction() {
-		// Indicates a development-time error
 		panic("LockUserCreation must be invoked in a transaction")
 	}
 
@@ -496,9 +492,8 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	return updatedUser, nil
 }
 
-// SetPubkeyBundle stores the request-encryption key and the pubkey bundle signatures of an active, ready user that has no request-encryption key yet
-// It's used for accounts created before the v3 protocol, whose browser publishes the new key the first time the user signs in after upgrading
-// The key is set once only: if the user has one already, it returns ErrPubkeyBundleAlreadySet
+// SetPubkeyBundle sets the X-Wing request key and bundle signatures for an active, ready user without a key
+// Returns ErrUserNotFound if the user is missing or inactive, or ErrPubkeyBundleAlreadySet if a key is already set
 func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput) (*User, error) {
 	now := time.Now().Unix()
 	updatedUser, err := scanUser(s.db.
@@ -685,9 +680,8 @@ func (s *AuthStore) GetCredentialByCredentialID(ctx context.Context, credentialI
 	return &rec, nil
 }
 
-// AddCredential adds a credential to an active user
-// in.WrappedKeyEpoch is the epoch of the password the credential's keys are wrapped with, which is older than the user's when the credential was added from a passkey that missed a password change
-// It returns ErrUserNotFound if the user doesn't exist or isn't active, and ErrWrappedKeyEpochChanged if in.WrappedKeyEpoch is newer than the user's epoch
+// AddCredential adds a credential to an active user at in.WrappedKeyEpoch (which may predate user.WrappedKeyEpoch if copied from a stale passkey)
+// Returns ErrUserNotFound if the user is missing or inactive, or ErrWrappedKeyEpochChanged if in.WrappedKeyEpoch exceeds the user's epoch
 func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) error {
 	if len(in.WrappedPrimaryKey) > 512 {
 		return errors.New("wrappedPrimaryKey is too large")
@@ -702,8 +696,6 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 		return errors.New("wrappedKeyEpoch must be positive")
 	}
 
-	// Insert only if the user is active and the credential's epoch isn't newer than the user's
-	// The credential stores that epoch, so key material wrapped with an older password shows as not updated by the last password change
 	now := time.Now().Unix()
 	affected, err := s.db.Exec(ctx,
 		`INSERT INTO v2_user_credentials (
@@ -726,7 +718,7 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 		return nil
 	}
 
-	// Nothing was inserted, so find out whether the user is gone or the epoch is newer than the user's
+	// Distinguish a missing or inactive user from an invalid epoch
 	var exists bool
 	err = s.db.
 		QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND status = 'active')`, in.UserID).
@@ -876,14 +868,12 @@ FROM v2_user_credentials WHERE user_id = $2
 	return ErrLastCredential
 }
 
-// MaxAllowedIPs is the maximum number of IP addresses and ranges a user can allow
-// Every request authenticated with a request key or OIDC token checks the client's address against all of them, so the list is capped
+// MaxAllowedIPs caps the per-user IP allowlist checked on each authenticated request
 const MaxAllowedIPs = 32
 
-// ErrTooManyAllowedIPs is returned when a list of allowed IPs has more than MaxAllowedIPs distinct entries
 var ErrTooManyAllowedIPs = fmt.Errorf("at most %d allowed IP addresses or ranges can be set", MaxAllowedIPs)
 
-// NormalizeAllowedIPs validates a list of IP addresses and CIDR ranges, and returns their canonical forms without duplicates or empty entries
+// NormalizeAllowedIPs validates IP addresses and CIDR ranges and returns deduplicated canonical strings
 func NormalizeAllowedIPs(allowedIPs []string) ([]string, error) {
 	seen := make(map[string]struct{}, min(len(allowedIPs), MaxAllowedIPs))
 	normalized := make([]string, 0, min(len(allowedIPs), MaxAllowedIPs))

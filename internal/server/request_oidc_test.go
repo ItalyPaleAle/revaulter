@@ -160,7 +160,6 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		require.Equal(t, bob.ID, tokenUserID)
 		require.Nil(t, getTestRequest(t, srv, alice.ID, state))
 
-		// The request records the verified claims, so the web client can show who made it
 		assert.Equal(t, db.RequestorAuthOIDC, rec.RequestorAuth)
 		assert.Equal(t, iss.URL, rec.OIDCIssuer)
 		assert.Equal(t, subject, rec.OIDCSubject)

@@ -180,7 +180,6 @@ func TestTrustStoreFailsClosedOnNoConfirm(t *testing.T) {
 	require.Error(t, err, "first contact with nil confirmer must refuse")
 }
 
-// signTestBundle signs a pubkey-bundle payload with both anchor legs and returns base64url-encoded signatures, mirroring what the browser produces
 func signTestBundle(t *testing.T, esPriv *ecdsa.PrivateKey, mlPriv *mldsa.PrivateKey, payload *protocolv2.PubkeyBundlePayload) (sigEsB64, sigMlB64 string) {
 	t.Helper()
 
@@ -394,7 +393,6 @@ func TestCheckOrPinAnchorCompletesFingerprintPin(t *testing.T) {
 	})
 }
 
-// testXwingPubkey returns the base64url-encoded X-Wing public key derived from a seed filled with b
 func testXwingPubkey(t *testing.T, b byte) string {
 	t.Helper()
 
@@ -403,7 +401,7 @@ func testXwingPubkey(t *testing.T, b byte) string {
 	return base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
 }
 
-// invalidXwingPubkeys returns request keys that are signed in a bundle but that requests can't be encrypted to, by description
+// invalidXwingPubkeys returns malformed or weak base64url X-Wing public keys keyed by test case
 func invalidXwingPubkeys(t *testing.T) map[string]string {
 	t.Helper()
 
@@ -411,7 +409,7 @@ func invalidXwingPubkeys(t *testing.T) map[string]string {
 	validBytes, err := base64.RawURLEncoding.DecodeString(valid)
 	require.NoError(t, err)
 
-	// A coefficient of 0xFFF in the ML-KEM-768 encapsulation key isn't reduced modulo q, which FIPS 203 requires to be rejected
+	// Unreduced 12-bit ML-KEM-768 coefficient (0xFFF >= q)
 	unreduced := bytes.Clone(validBytes)
 	unreduced[0] = 0xFF
 	unreduced[1] |= 0x0F
@@ -465,7 +463,7 @@ func TestVerifyAndPinAnchorRefusesInvalidRequestKeys(t *testing.T) {
 
 	for name, key := range invalidXwingPubkeys(t) {
 		t.Run(name, func(t *testing.T) {
-			// The anchor signs the invalid key, so only the check of the key itself can refuse it
+			// Sign the invalid key with a valid anchor so signature verification alone would pass
 			resp := newSignedTestBundle(t, esPriv, mlPriv, key)
 			ts, err := LoadTrustStore(filepath.Join(t.TempDir(), "trust.json"))
 			require.NoError(t, err)
@@ -478,7 +476,6 @@ func TestVerifyAndPinAnchorRefusesInvalidRequestKeys(t *testing.T) {
 	}
 }
 
-// newSignedTestBundle returns a pubkey bundle for user-1 with the given request key, signed by the given anchor
 func newSignedTestBundle(t *testing.T, esPriv *ecdsa.PrivateKey, mlPriv *mldsa.PrivateKey, xwingB64 string) *PubkeyResponse {
 	t.Helper()
 

@@ -90,7 +90,7 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 				err = protocolv2.VerifySigningKeyPossession(tc.Payload.Algorithm, tc.JWK, &tc.Payload, sig)
 				require.NoError(t, err)
 
-				// Ed25519 signatures are deterministic in Go too, so they must match byte for byte
+				// Ed25519 and Ed25519ph are deterministic, so re-signing must match the vector
 				if tc.Payload.Algorithm == protocolv2.SigningAlgEd25519 || tc.Payload.Algorithm == protocolv2.SigningAlgEd25519ph {
 					var (
 						seed []byte
@@ -184,7 +184,7 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 				assert.Equal(t, *tc.Text, code.Text())
 				assert.Equal(t, *tc.Emoji, code.Emoji())
 
-				// Displaying a code doesn't depend on its case
+				// Text and Emoji also normalize raw unparsed values
 				assert.Equal(t, *tc.Text, protocolv2.VerificationCode(tc.Input).Text())
 				assert.Equal(t, *tc.Emoji, protocolv2.VerificationCode(tc.Input).Emoji())
 			})

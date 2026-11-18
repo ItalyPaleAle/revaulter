@@ -8,18 +8,14 @@ import (
 	"unicode/utf8"
 )
 
-// VerificationCodeLength is the number of characters in a verification code
 const VerificationCodeLength = 6
 
-// verificationCodeAlphabet contains the characters of a verification code: digits and uppercase letters, except O, which looks like 0
+// verificationCodeAlphabet omits 'O' to avoid confusion with '0'
 const verificationCodeAlphabet = "0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
 
-// verificationCodeEmojiCount is the number of emojis a verification code is displayed with
 const verificationCodeEmojiCount = 3
 
-// verificationCodeEmojis are the emojis a verification code is displayed with
-// Each emoji stands for 6 bits of the code, so there are exactly 64
-// The web client has the same list, in client/web/src/lib/verification-code.ts
+// verificationCodeEmojis maps each 6-bit chunk to an emoji (must match client/web/src/lib/verification-code.ts)
 var verificationCodeEmojis = [64]string{
 	"🐶", "🐱", "🐰", "🦊", "🐻", "🐼", "🐨", "🦁", "🐮", "🐷", "🐸", "🐵", "🐧", "🐢", "🐙", "🦋",
 	"🍎", "🍋", "🍌", "🍉", "🍇", "🍓", "🍒", "🍍", "🥕", "🌽", "🍄", "🍕", "🍔", "🍩", "🧀", "🥐",
@@ -27,14 +23,11 @@ var verificationCodeEmojis = [64]string{
 	"🎈", "🎁", "🔑", "🔔", "🎸", "🥁", "📚", "🔨", "⚓", "🚗", "🚲", "🚀", "⛵", "🏠", "⏰", "💡",
 }
 
-// VerificationCode is a random code that the requester puts inside the end-to-end encrypted request payload, and shows to the user
-// The web client shows the same code on the request, so the user can check that the request they approve is the one they made
-// The server can't read the payload, so it can't put the code on a request it made up
+// VerificationCode is a short E2EE-bound code shown by both the requester and web client so the user can confirm they match
 type VerificationCode string
 
-// NewVerificationCode returns a new random verification code
 func NewVerificationCode() (VerificationCode, error) {
-	// Bytes at or above the largest multiple of the alphabet's size are skipped, so every character is equally likely
+	// Rejection-sample bytes >= limit to avoid modulo bias
 	const limit = 256 - 256%len(verificationCodeAlphabet)
 
 	code := make([]byte, 0, VerificationCodeLength)
@@ -98,8 +91,7 @@ func parseVerificationCode(s string) ([VerificationCodeLength]byte, error) {
 	return code, nil
 }
 
-// Text returns the code as text, in two groups of 3 characters
-// It returns an empty string if the code isn't valid
+// Text formats the code as "XXX XXX", or returns "" if invalids
 func (c VerificationCode) Text() string {
 	code, err := ParseVerificationCode(string(c))
 	if err != nil {
@@ -109,8 +101,7 @@ func (c VerificationCode) Text() string {
 	return string(code[:VerificationCodeLength/2]) + " " + string(code[VerificationCodeLength/2:])
 }
 
-// Emoji returns the code as 3 emojis, separated by spaces
-// It returns an empty string if the code isn't valid
+// Emoji formats the code as 3 space-separated emojis, or returns "" if invalid
 func (c VerificationCode) Emoji() string {
 	code, err := parseVerificationCode(string(c))
 	if err != nil {

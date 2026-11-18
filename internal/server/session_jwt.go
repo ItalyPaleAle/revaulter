@@ -176,9 +176,8 @@ func (s *Server) setSessionCookie(c *gin.Context, sess *authSessionToken) error 
 	return nil
 }
 
-// sessionInfoFromUser returns the session info for a user that finalized their signup
-// The epoch of the session's passkey defaults to the user's, which is right for the passkey just created at signup
-// Callers that load the session's passkey set CredentialWrappedKeyEpoch from it; the server checks it when a passkey is added, so a value left at the default can only make that fail
+// sessionInfoFromUser builds v2AuthSessionInfo for a finalized user
+// CredentialWrappedKeyEpoch defaults to user.WrappedKeyEpoch unless overridden from the session's credential
 func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 	allowedIPs := user.AllowedIPs
 	if allowedIPs == nil {

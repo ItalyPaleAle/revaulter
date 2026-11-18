@@ -241,14 +241,13 @@ func TestEditSessionHoldsTheLogWhileTheEditorRuns(t *testing.T) {
 	require.Contains(t, string(mustReadFile(t, logPath)), "Saved the encrypted file")
 }
 
-// runSessionAndSignal runs an edit session, and sends the signal to this process once the fake editor has created the started file
-// The fake editor records the path of the temporary file in the started file, so the test can check that it's gone afterwards
+// runSessionAndSignal starts an edit session, sends sig once the editor is running, and returns the temp file path
 func runSessionAndSignal(t *testing.T, file *encryptedFile, script string, sig syscall.Signal) (session *editSession, tempPath string, err error) {
 	t.Helper()
 
 	started := filepath.Join(t.TempDir(), "started")
 
-	// The signal must only be sent while the session is catching it, or it would end the test process
+	// Wait until the editor runs so editSession has installed its signal handler
 	done := make(chan struct{})
 	go func() {
 		for {
@@ -266,7 +265,6 @@ func runSessionAndSignal(t *testing.T, file *encryptedFile, script string, sig s
 		}
 	}()
 
-	// The path is written to a file next to the started file, then moved into place, so it's never read half-written
 	session, err = runSession(t, file, nil, `printf %s "$1" > `+started+`.tmp; mv `+started+`.tmp `+started+`; `+script)
 	close(done)
 
@@ -277,13 +275,11 @@ func TestEditSessionStopsOnSIGTERM(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "notes.txt")
 	file := newTestFile(t, path)
 
-	// SIGTERM reaches only this process, which passes it on to the editor, so the long sleep ends right away
 	start := time.Now()
 	session, tempPath, err := runSessionAndSignal(t, file, `printf 'edited' > "$1"; exec sleep 30`, syscall.SIGTERM)
 	require.ErrorContains(t, err, "the session was stopped by a signal (terminated)")
 	require.Less(t, time.Since(start), 10*time.Second, "the editor must be stopped")
 
-	// What the editor saved before the signal is kept, and the temporary directory is deleted
 	require.Equal(t, 1, session.saveCount)
 	got, err := file.Decrypt(mustReadFile(t, path))
 	require.NoError(t, err)
@@ -301,7 +297,7 @@ func TestEditSessionKillsAnEditorThatDoesNotExit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "notes.txt")
 	file := newTestFile(t, path)
 
-	// SIGHUP isn't passed on, because a closing terminal sends it to the editor too, so this editor never sees it and must be killed
+	// editSession does not forward SIGHUP, so "sleep 30" stays running until editorStopTimeout kills it
 	start := time.Now()
 	_, tempPath, err := runSessionAndSignal(t, file, `exec sleep 30`, syscall.SIGHUP)
 	require.ErrorContains(t, err, "the session was stopped by a signal (hangup)")

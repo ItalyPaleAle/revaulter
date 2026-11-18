@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const storageKey = 'revaulter-verification-code-format'
 
-/** Returns a minimal in-memory Storage */
 function memoryStorage(initial: Record<string, string> = {}) {
     const items = new Map(Object.entries(initial))
     return {
@@ -14,7 +13,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
     }
 }
 
-/** Imports a fresh copy of the module, which reads the saved format when it's loaded */
+// Re-import the module so top-level state re-reads localStorage
 async function loadModule() {
     vi.resetModules()
     const mod = await import('$lib/verification-code-format.svelte')

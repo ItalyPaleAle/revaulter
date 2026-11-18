@@ -55,7 +55,7 @@ type InsertSigningKeyInput struct {
 }
 
 var (
-	// ErrSigningKeyAlreadyExists is returned by Create when the user already has a row for the (algorithm, key_label) tuple or for the same key, or when the key is published and another user already published it
+	// ErrSigningKeyAlreadyExists is returned when a signing key conflicts with an existing label, key ID, or published key
 	ErrSigningKeyAlreadyExists = errors.New("a signing key already exists for this algorithm and keyLabel")
 	// ErrSigningKeyNotFound is returned by SetPublished when no row matches the given (user_id, id)
 	ErrSigningKeyNotFound = errors.New("signing key not found")
@@ -78,7 +78,7 @@ func NewSigningKeyStore(db adapter.Querier) (*SigningKeyStore, error) {
 // Create stores a new signing key for the given (user_id, algorithm, key_label) and returns the inserted row
 // Callers may include a publication proof in InsertSigningKeyInput (Publication* fields)
 // Empty proof fields are valid for Published=false rows ("unproven candidate") but rejected upstream for Published=true
-// Any unique constraint conflict returns ErrSigningKeyAlreadyExists: the user already has a key for (algorithm, key_label), the user already stored this key under another label, or another user already published this key
+// Returns ErrSigningKeyAlreadyExists on conflict with (user_id, algorithm, key_label), (id, user_id), or a published id
 func (s *SigningKeyStore) Create(ctx context.Context, in InsertSigningKeyInput) (*PublishedSigningKey, error) {
 	now := time.Now().Unix()
 	rec := &PublishedSigningKey{}
@@ -167,9 +167,8 @@ func (s *SigningKeyStore) GetByUserAndLabel(ctx context.Context, userID, algorit
 	)
 }
 
-// GetPublishedByID returns a signing key only if it has been explicitly published AND carries a stored publication proof
-// This is what the public HTTP endpoint uses, so auto-stored or unproven rows are not served
-// A unique index allows only one published row per id, so the result doesn't depend on which users stored the same key
+// GetPublishedByID returns the published, proven signing key for id, or nil if none exists
+// A partial unique index allows at most one published row per id across all users
 func (s *SigningKeyStore) GetPublishedByID(ctx context.Context, id string) (*PublishedSigningKey, error) {
 	rec, err := s.getOne(ctx,
 		`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
@@ -204,8 +203,7 @@ func (s *SigningKeyStore) IsPublishedByAnotherUser(ctx context.Context, userID, 
 	return true, nil
 }
 
-// GetForUser returns a signing key owned by the given user regardless of whether it is published
-// Returns nil if no matching row exists, including when only other users stored a key with this id, so a guessed id can't probe another user's keys
+// GetForUser returns the user's signing key with the given id (published or not), or nil if not found
 func (s *SigningKeyStore) GetForUser(ctx context.Context, userID, id string) (*PublishedSigningKey, error) {
 	return s.getOne(ctx,
 		`SELECT id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at
@@ -215,7 +213,6 @@ func (s *SigningKeyStore) GetForUser(ctx context.Context, userID, id string) (*P
 	)
 }
 
-// getOne runs a query that selects every column of at most one row, and returns nil if there's no row
 func (s *SigningKeyStore) getOne(ctx context.Context, query string, args ...any) (*PublishedSigningKey, error) {
 	rec := &PublishedSigningKey{}
 	var createdAt, updatedAt int64

@@ -20,9 +20,7 @@ export const SIGNING_KEY_PUBLICATION_VERSION = 1
 // Version mirrored from pkg/protocolv2.WrappedKeyUpdateVersion
 export const WRAPPED_KEY_UPDATE_VERSION = 1
 
-// Version mirrored from pkg/protocolv2.PubkeyBundleVersion
-// v3 bundles cover the X-Wing request key; bundles of earlier versions covered the P-256 and ML-KEM-768 keys it replaced, and are no longer accepted
-// The version is sent alongside the signatures so the server and CLI reconstruct the exact signed payload
+// Mirrors internal/protocolv2.PubkeyBundleVersion
 export const PUBKEY_BUNDLE_VERSION = 3
 
 // Fixed sizes mirrored from pkg/protocolv2.
@@ -59,7 +57,7 @@ export type AttestationPayload = {
     createdAt: number
 }
 
-// PubkeyBundlePayload mirrors pkg/protocolv2.PubkeyBundlePayload
+// Mirrors internal/protocolv2.PubkeyBundlePayload
 export type PubkeyBundlePayload = {
     userId: string
     requestEncXwingPubkey: string
@@ -349,7 +347,7 @@ export function canonicalAttestationMessage(body: string): Uint8Array {
  * This is the body that (with the domain-separation prefix) is signed by both anchor legs
  */
 export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): string {
-    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayload canonical body
+    // Field order must match internal/protocolv2.PubkeyBundlePayload
     return [
         `userId=${payload.userId}`,
         `requestEncXwingPubkey=${payload.requestEncXwingPubkey}`,
@@ -376,7 +374,7 @@ export async function verifyHybridSignature(
     sigEs384: string,
     sigMldsa87: string
 ): Promise<boolean> {
-    // The CLI and the server only accept the canonical encoding, so a signature in any other is refused here too
+    // Match the CLI and server by rejecting non-canonical base64url signatures
     let esSig: Uint8Array
     let mlSig: Uint8Array
     try {
@@ -451,10 +449,7 @@ export function canonicalSigningKeyPublicationMessage(body: string): Uint8Array 
     return new TextEncoder().encode(SIGNING_KEY_PUBLICATION_PREFIX + body)
 }
 
-/**
- * Returns the message that the published signing key itself signs over the same publication payload, to prove that the publisher holds its private key
- * Mirrors pkg/protocolv2.CanonicalSigningKeyPossessionMessage
- */
+/** Proof-of-possession message signed by the published key (mirrors internal/protocolv2.CanonicalSigningKeyPossessionMessage) */
 export function canonicalSigningKeyPossessionMessage(body: string): Uint8Array {
     return new TextEncoder().encode(SIGNING_KEY_POSSESSION_PREFIX + body)
 }

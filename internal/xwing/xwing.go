@@ -13,23 +13,21 @@ import (
 )
 
 const (
-	// SeedSize is the size of a private key, which is a seed that is expanded into the ML-KEM-768 and X25519 keys
+	// SeedSize is the byte length of an X-Wing private key seed
 	SeedSize = 32
-	// PublicKeySize is the size of an encoded public key: the ML-KEM-768 encapsulation key followed by the X25519 public key
+	// PublicKeySize is the encoded public key size (ML-KEM-768 key || X25519 key)
 	PublicKeySize = mlkem.EncapsulationKeySize768 + x25519Size // 1216
-	// CiphertextSize is the size of a ciphertext: the ML-KEM-768 ciphertext followed by the ephemeral X25519 public key
-	CiphertextSize = mlkem.CiphertextSize768 + x25519Size // 1120
-	// SharedSecretSize is the size of the shared secret
+	// CiphertextSize is the ciphertext size (ML-KEM-768 ciphertext || ephemeral X25519 key)
+	CiphertextSize   = mlkem.CiphertextSize768 + x25519Size // 1120
 	SharedSecretSize = 32
 
 	x25519Size = 32
 )
 
-// label is the domain separator the combiner appends, `\.//^\`
+// label is the X-Wing combiner domain separator
 const label = `\./` + `/^\`
 
-// lowOrderCheckKey is a fixed X25519 private key used to detect low-order public keys
-// X25519 returns all zeros for exactly the low-order points, whatever the private key, so any fixed key works
+// lowOrderCheckKey is an arbitrary X25519 scalar used to reject low-order public keys via ECDH
 var lowOrderCheckKey = [x25519Size]byte{1}
 
 var errUninitialized = errors.New("the X-Wing key is not initialized")
@@ -79,7 +77,6 @@ func x25519ECDH(priv *ecdh.PrivateKey, pub *ecdh.PublicKey) (ss []byte, err erro
 	return ss, err
 }
 
-// GenerateKey generates a new random private key
 func GenerateKey() (*PrivateKey, error) {
 	seed := make([]byte, SeedSize)
 	_, err := rand.Read(seed)
@@ -132,7 +129,6 @@ func (k *PrivateKey) Bytes() []byte {
 	return append([]byte(nil), k.seed...)
 }
 
-// PublicKey returns the public key that corresponds to the private key
 func (k *PrivateKey) PublicKey() *PublicKey {
 	if k == nil {
 		return nil
@@ -164,9 +160,7 @@ func (k *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid X25519 ciphertext: %w", err)
 	}
 
-	// The draft's pseudocode uses raw X25519, which returns an all-zero secret for a low-order ct_X, but crypto/ecdh returns an error instead
-	// crypto/hpke and @noble/post-quantum reject it the same way, so the Go and browser implementations behave identically
-	// Whether the result is all zeros depends only on ct_X, which is public, so the error reveals nothing about the private key
+	// Reject low-order ct_X (matching crypto/hpke and @noble/post-quantum), which depends only on public ct_X
 	ssX, err := x25519ECDH(k.x, peer)
 	if err != nil {
 		return nil, fmt.Errorf("X25519 failed: %w", err)
@@ -175,8 +169,7 @@ func (k *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return combine(ssM, ssX, ctX, k.pub.x.Bytes()), nil
 }
 
-// NewPublicKey parses an encoded public key
-// It checks the ML-KEM-768 encapsulation key as required by FIPS 203, and rejects low-order X25519 points, which no shared secret can be encapsulated to
+// NewPublicKey parses an encoded public key, validating the ML-KEM-768 key and rejecting low-order X25519 points
 func NewPublicKey(b []byte) (*PublicKey, error) {
 	if len(b) != PublicKeySize {
 		return nil, fmt.Errorf("invalid X-Wing public key size %d, expected %d", len(b), PublicKeySize)
@@ -191,8 +184,7 @@ func NewPublicKey(b []byte) (*PublicKey, error) {
 		return nil, fmt.Errorf("invalid X25519 public key: %w", err)
 	}
 
-	// crypto/ecdh only checks the length of X25519 public keys, and returns an error from ECDH when the result is all zeros
-	// The check uses a fixed private key, so it's deterministic and reads no randomness
+	// NewPublicKey on X25519 only checks length, so run a trial ECDH to reject low-order points
 	checker, err := x25519NewPrivateKey(lowOrderCheckKey[:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to create X25519 key: %w", err)
@@ -209,13 +201,11 @@ func NewPublicKey(b []byte) (*PublicKey, error) {
 	}, nil
 }
 
-// initialized reports whether the public key was created by NewPublicKey or NewPrivateKey
 func (pk *PublicKey) initialized() bool {
 	return pk != nil && pk.mlkem != nil && pk.x != nil
 }
 
-// Bytes returns the encoded public key
-// It returns nil if the key isn't initialized
+// Bytes returns the encoded public key, or nil if uninitialized
 func (pk *PublicKey) Bytes() []byte {
 	if !pk.initialized() {
 		return nil
@@ -227,7 +217,7 @@ func (pk *PublicKey) Bytes() []byte {
 	return out
 }
 
-// Encapsulate generates a shared secret and returns it with the ciphertext that encapsulates it to the public key
+// Encapsulate generates a shared secret and its ciphertext for pk
 func (pk *PublicKey) Encapsulate() (sharedSecret []byte, ciphertext []byte, err error) {
 	if !pk.initialized() {
 		return nil, nil, errUninitialized
@@ -243,8 +233,7 @@ func (pk *PublicKey) Encapsulate() (sharedSecret []byte, ciphertext []byte, err 
 	})
 }
 
-// encapsulate completes an encapsulation with the given ephemeral X25519 key and ML-KEM-768 encapsulation
-// Tests pass derandomized values to check known answers
+// encapsulate accepts injected randomness so tests can run known-answer vectors
 func (pk *PublicKey) encapsulate(ek *ecdh.PrivateKey, encapsulateMlkem func() (ss []byte, ct []byte)) (sharedSecret []byte, ciphertext []byte, err error) {
 	ctX := ek.PublicKey().Bytes()
 

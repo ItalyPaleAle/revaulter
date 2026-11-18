@@ -56,11 +56,7 @@ export async function v2LoginFinish(args: { challengeId: string; credential: unk
     return res.data
 }
 
-/**
- * Finalizes the signup by storing the X-Wing request public key, the wrapped primary key,
- * the user's long-lived hybrid anchor pubkeys + self-signatures over the pubkey
- * bundle, and the first credential's wrapped anchor + hybrid attestation.
- */
+/** Finalizes signup by storing the user's wrapped keys, anchor, signed pubkey bundle, and first-credential attestation */
 export async function v2FinalizeSignup(args: {
     requestEncXwingPubkey: string
     wrappedPrimaryKey?: string
@@ -170,10 +166,7 @@ export async function v2PubkeyBundle() {
     return res.data
 }
 
-/**
- * Stores the X-Wing request public key and the anchor's signatures over the pubkey bundle, for accounts created before v3
- * The server accepts it once only, and checks the signatures against the anchor stored at signup
- */
+/** Publishes the signed v3 pubkey bundle once for accounts created before v3 */
 export async function v2SetPubkeyBundle(args: {
     requestEncXwingPubkey: string
     pubkeyBundleSignatureEs384: string

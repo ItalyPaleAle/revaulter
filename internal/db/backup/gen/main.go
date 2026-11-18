@@ -1,5 +1,5 @@
-// gen introspects a SQLite and a Postgres database after each migration to generate tables_gen.go in the parent backup package
-// It records the schema level at which every table and column was added and dropped, so a backup can be restored with the schema it was made with
+// gen introspects SQLite and Postgres after each migration to generate tables_gen.go
+// It records when each table and column was added or dropped so backups restore against their source schema
 // Run via: TEST_DATABASE_DSN=<dsn> go generate ./internal/db/backup/
 package main
 
@@ -62,7 +62,6 @@ type historyEntry struct {
 	droppedAt int
 }
 
-// observe records that the entry exists at the level
 func (h *historyEntry) observe(name string, level int) error {
 	if h.droppedAt != 0 {
 		// The backup format can't describe a name that is dropped and then created again
@@ -207,7 +206,7 @@ func introspectSQLiteLevel(ctx context.Context, db *sql.DB) ([]table, error) {
 	return tables, nil
 }
 
-// record adds the tables and columns that exist at the level to the history, and marks the ones that no longer exist as dropped at the level
+// record updates schema history for level and marks absent tables or columns as dropped
 func (h *schemaHistory) record(level int, tables []table) error {
 	seenTables := make(map[string]bool, len(tables))
 	for _, t := range tables {
@@ -631,7 +630,6 @@ func writeGenFile(path string, levels int, tables []*tableHistory) error {
 	return nil
 }
 
-// levelRange returns the Go source of the schemaLevels value for the entry
 func levelRange(h historyEntry) string {
 	if h.droppedAt == 0 {
 		return fmt.Sprintf("schemaLevels{addedAt: %d}", h.addedAt)

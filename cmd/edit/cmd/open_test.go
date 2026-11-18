@@ -212,7 +212,6 @@ func TestOpenFileRejectsAnUnreadableFile(t *testing.T) {
 	require.ErrorContains(t, err, "failed to parse")
 }
 
-// createTestFile creates an encrypted file with the given server and key label, and returns the options that created it
 func createTestFile(t *testing.T, wrapper *fakeWrapper, server string, keyLabel string) openOptions {
 	t.Helper()
 
@@ -311,7 +310,6 @@ func TestOpenFileRotatesKey(t *testing.T) {
 		require.Equal(t, "https://other.example.com", after.Revaulter.Server)
 		require.NotEqual(t, before.Revaulter.WrappedKey, after.Revaulter.WrappedKey)
 
-		// The old key can no longer decrypt the file
 		opts.RotateKey = false
 		_, got, err := openFile(t.Context(), testLogger(), wrapper, opts)
 		require.NoError(t, err)

@@ -181,9 +181,8 @@ func (wr *webhookRequest) GetTeamsMessage() (webhook.TeamsMessage, error) {
 	}, nil
 }
 
-// cleanWebhookText makes a user-controlled value safe to show in a notification, and every format uses it before its own escaping
-// It keeps the value on one line, so it can't add lines that look like part of the message, by replacing line breaks and other non-printable characters with U+FFFD
-// It also adds a zero-width space after each "@", so the value can't mention anyone, such as with "@everyone" or "<@id>" on Discord
+// cleanWebhookText sanitizes user-controlled notification text before format-specific escaping
+// It replaces non-printable runes (including newlines) with U+FFFD and inserts U+200B after '@' to prevent mentions
 func cleanWebhookText(v string) string {
 	if v == "" {
 		return ""

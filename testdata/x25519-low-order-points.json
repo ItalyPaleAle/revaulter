@@ -1,5 +1,5 @@
 {
-  "source": "Encodings of X25519 points of low order, which X-Wing rejects in public keys and ciphertexts: the 7 values below 2^255 from the libsodium blocklist (0, 1, the two points of order 8, and p-1, p, p+1 for p = 2^255-19), each followed by the same value with the high bit set, which X25519 ignores. All values are hex",
+  "source": "Hex-encoded low-order X25519 points from the libsodium blocklist (0, 1, the two order-8 points, and p-1, p, p+1 for p = 2^255-19), each with the high bit clear and set.",
   "points": [
     "0000000000000000000000000000000000000000000000000000000000000000",
     "0000000000000000000000000000000000000000000000000000000000000080",

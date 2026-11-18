@@ -99,7 +99,6 @@ func TestAuthStoreHasUsers(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, hasUsers)
 
-		// The user passed as exceptUserID isn't counted
 		hasUsers, err = as.HasUsers(ctx, "only-user")
 		require.NoError(t, err)
 		require.False(t, hasUsers)
@@ -677,7 +676,7 @@ func TestAuthStoreAddCredentialEpoch(t *testing.T) {
 			require.NotNil(t, rec)
 			require.EqualValues(t, 2, rec.WrappedKeyEpoch)
 
-			// A credential added from a passkey that missed the password change keeps that older epoch, so it shows as not updated
+			// Storing an older epoch is allowed and preserves that epoch on the credential
 			err = as.AddCredential(ctx, newCredential("cred-epoch-1", 1))
 			require.NoError(t, err)
 			rec, err = as.GetCredentialByCredentialID(ctx, "cred-epoch-1", "user-1")
@@ -761,7 +760,7 @@ func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
 	runDBTest(t, func(t *testing.T, conn *DB) {
 		ctx := t.Context()
 
-		// Migrate only up to the level before the X-Wing request key, and add a user like an earlier release did
+		// Migrate to v6 (before X-Wing) and insert a legacy user row
 		err := RunMigrationsUpTo(ctx, conn, nil, 6)
 		require.NoError(t, err)
 		_, err = conn.Exec(ctx,
@@ -776,7 +775,7 @@ func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
 		err = RunMigrations(ctx, conn, nil)
 		require.NoError(t, err)
 
-		// The old keys and bundle are gone, and the anchor is kept, so pins stay valid
+		// Migration 7 clears pre-v3 bundle fields while preserving the anchor keys
 		user, err := conn.AuthStore().GetUserByID(ctx, "ursula")
 		require.NoError(t, err)
 		require.NotNil(t, user)
@@ -788,7 +787,6 @@ func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
 		assert.Equal(t, "mldsa87", user.AnchorMldsa87PublicKey)
 		assert.True(t, user.Ready)
 
-		// The old columns are dropped
 		var ecdh string
 		err = conn.QueryRow(ctx, `SELECT request_enc_ecdh_pubkey FROM v2_users WHERE id = 'ursula'`).Scan(&ecdh)
 		require.Error(t, err)
@@ -813,7 +811,7 @@ func TestSetPubkeyBundle(t *testing.T) {
 			})
 			require.NoError(t, rErr)
 
-			// A user that hasn't finalized the signup can't get a bundle this way
+			// Rejects unfinalized users (ready = false)
 			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
 			require.ErrorIs(t, rErr, ErrUserNotFound)
 
@@ -833,7 +831,6 @@ func TestSetPubkeyBundle(t *testing.T) {
 			assert.Equal(t, "sig-ml", user.PubkeyBundleSignatureMldsa87)
 			assert.EqualValues(t, 3, user.PubkeyBundleVersion)
 
-			// The key is set once only
 			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-2", PubkeyBundleVersion: 3})
 			require.ErrorIs(t, rErr, ErrPubkeyBundleAlreadySet)
 
@@ -848,7 +845,7 @@ func TestSetPubkeyBundle(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// A user that isn't active can't get a bundle either
+		// Rejects non-active users
 		_, err = conn.Exec(ctx,
 			`INSERT INTO v2_users (id, display_name, status, webauthn_user_id, request_key, ready, created_at, updated_at)
 				VALUES ('wendy', 'Wendy', 'disabled', 'wa-wendy', 'rk-wendy', true, 100, 200)`,
@@ -867,7 +864,6 @@ func TestSetPubkeyBundle(t *testing.T) {
 func TestUserHasRequestEncKey(t *testing.T) {
 	assert.True(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
 
-	// Accounts created before v3 have no key, and bundles of earlier versions covered other keys
 	assert.False(t, (&User{PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
 	assert.False(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: 2}).HasRequestEncKey())
 	assert.False(t, (&User{}).HasRequestEncKey())

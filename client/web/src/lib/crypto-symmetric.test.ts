@@ -384,7 +384,7 @@ describe('AEAD nonce and tag sizes', () => {
         await expect(
             performChaCha20Poly1305Operation({ mode: 'encrypt', keyBytes: key, value, nonce: new Uint8Array(24) })
         ).rejects.toThrow('requires a 12-byte nonce, got 24 bytes')
-        // WebCrypto would accept any IV length for AES-GCM, so this is checked explicitly
+        // WebCrypto natively accepts non-12-byte AES-GCM IVs
         await expect(
             performAesGcmOperation({ mode: 'encrypt', keyBytes: key, value, nonce: new Uint8Array(16) })
         ).rejects.toThrow('requires a 12-byte nonce, got 16 bytes')
@@ -505,15 +505,13 @@ describe('end-to-end operation key + AEAD round-trip per algorithm name', () => 
             derive('A256GCM'),
         ])
 
-        // All accepted spellings of XC20P derive the same key
         expect(bytesToHex(xchacha)).toBe(bytesToHex(xc20p))
         expect(bytesToHex(xc20p)).not.toBe(bytesToHex(c20p))
         expect(bytesToHex(xc20p)).not.toBe(bytesToHex(a256gcm))
     })
 
     it('XC20P operation key matches the pinned value', async () => {
-        // The HKDF info binds the canonical name `xchacha20-poly1305`
-        // Pinning the output means a change to the derivation can't silently make existing ciphertexts undecryptable
+        // HKDF info binds the canonical name `xchacha20-poly1305`
         const key = await deriveOperationKeyBytes({
             userId: 'user-1',
             keyLabel: 'disk-key',

@@ -95,7 +95,7 @@ func DecryptResponseEnvelope(state string, kp *TransportKeyPair, env *protocolv2
 	return plain, nil
 }
 
-// DeriveTransportKey derives the AES-256-GCM key protecting the browser's response, from the X-Wing shared secret
+// DeriveTransportKey derives the response AES-256-GCM key from the X-Wing shared secret
 func DeriveTransportKey(sharedSecret []byte, state string) ([]byte, error) {
 	key, err := hkdf.Key(sha256.New, sharedSecret, nil, "revaulter/v2/transport/"+state, 32)
 	if err != nil {
@@ -104,7 +104,7 @@ func DeriveTransportKey(sharedSecret []byte, state string) ([]byte, error) {
 	return key, nil
 }
 
-// DeriveRequestEncKey derives the AES-256-GCM key protecting a request payload, from the X-Wing shared secret
+// DeriveRequestEncKey derives the request AES-256-GCM key from the X-Wing shared secret
 func DeriveRequestEncKey(sharedSecret []byte) ([]byte, error) {
 	key, err := hkdf.Key(sha256.New, sharedSecret, nil, "revaulter/v2/request-enc", 32)
 	if err != nil {
@@ -114,7 +114,6 @@ func DeriveRequestEncKey(sharedSecret []byte) ([]byte, error) {
 }
 
 // EncryptRequestPayload encrypts the inner request payload to the user's X-Wing request key
-// It encapsulates a shared secret to the key, and derives an AES-256-GCM key from it with HKDF
 func EncryptRequestPayload(
 	peer *xwing.PublicKey,
 	payload protocolv2.RequestPayloadInner,
@@ -162,7 +161,6 @@ func EncryptRequestPayload(
 	return kemCiphertextB64, nonceB64, ciphertextB64, nil
 }
 
-// newAESGCM returns an AES-256-GCM AEAD with the standard 12-byte nonce
 func newAESGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {

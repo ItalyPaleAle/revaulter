@@ -123,7 +123,7 @@ func TestServerV2SignupFlow(t *testing.T) {
 	assert.Equal(t, finalizeBody["wrappedPrimaryKey"], res.Body["wrappedPrimaryKey"])
 }
 
-// TestServerV2SignupOnlyFirstAccountByDefault checks that, when disableSignup is unset, only the first account can be created, including by signups that started before it was finalized
+// Verifies that unset disableSignup allows only one account, even across concurrent in-flight signups
 func TestServerV2SignupOnlyFirstAccountByDefault(t *testing.T) {
 	setTestConfig(t, "v2-signup-first-account.db", map[string]any{
 		"baseUrl":         testWebAuthnOrigin,
@@ -415,7 +415,6 @@ func sessionCookieFromResponse(t *testing.T, res signupTestResponse) *http.Cooki
 	return nil
 }
 
-// TestServerV2AddCredentialEpoch checks that a passkey added while signed in with another passkey takes that passkey's epoch, so a passkey added from one that missed a password change shows as not updated too
 func TestServerV2AddCredentialEpoch(t *testing.T) {
 	setTestConfig(t, "v2-add-credential-epoch.db", testWebAuthnConfig())
 	srv := newTestServer(t, nil, nil, nil)
@@ -425,7 +424,7 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 
 	alice := seedV2PasskeyUser(t, srv, "user-alice", "Alice")
 
-	// Change the password with Alice's first passkey: the user and that passkey move to epoch 2, while her second passkey, which missed the change, stays at epoch 1
+	// Advance Alice's first passkey to epoch 2 and leave her second passkey at epoch 1
 	stale := alice.addPasskey(t, srv)
 	staleCredentialID := base64.RawURLEncoding.EncodeToString(stale.credentialID)
 	_, err := as.AdvanceWrappedKeyEpoch(t.Context(), alice.user.ID)
@@ -468,7 +467,6 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 		return res, credentialID
 	}
 
-	// storedEpoch returns the epoch stored with a passkey
 	storedEpoch := func(t *testing.T, credentialID string) int64 {
 		t.Helper()
 
@@ -510,7 +508,6 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.StatusCode, res.Body)
 		assert.EqualValues(t, 1, storedEpoch(t, credentialID))
 
-		// Settings show it as not updated by the last password change, like the passkey it was added from
 		rec, err := as.GetCredentialByCredentialID(t.Context(), credentialID, alice.user.ID)
 		require.NoError(t, err)
 		item := findCredentialItem(t, client, alice.cookie, rec.ID)
@@ -551,7 +548,7 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 	})
 }
 
-// findCredentialItem returns the passkey with the given ID from the list the settings page shows
+// findCredentialItem fetches /v2/auth/credentials and returns the entry matching id
 func findCredentialItem(t *testing.T, client *http.Client, cookie *http.Cookie, id string) map[string]any {
 	t.Helper()
 

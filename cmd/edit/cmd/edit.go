@@ -31,7 +31,7 @@ Every time the editor saves, the contents are encrypted again and written back t
 The decrypted contents only exist in a temporary file that only the current user can read, and that is deleted when the editor exits.
 
 If the file does not exist, a new random encryption key is generated and wrapped with Revaulter, and the file is created the first time the editor saves.
-If the file does exist, its own key is reused, so a --key-label or --server that differs from the file's is an error. To re-encrypt a file with a new key, use "write --rotate-key".
+Existing files reuse their key, and passing a different --key-label or --server fails. To re-encrypt a file with a new key, use "write --rotate-key".
 
 This is the default sub-command: running "revaulter-edit FILE" is the same as "revaulter-edit edit FILE".`,
 		Args: cobra.ArbitraryArgs,
@@ -53,7 +53,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Delete the decrypted contents that earlier sessions left behind now, rather than after the approval, which can take a while
+	// Clean up leftover temp directories before waiting for browser approval
 	removeStaleTempDirs(logging.LogFromContext(cmd.Context()), tempDirBases())
 
 	file, plaintext, err := openForCommand(cmd, args, true, false)

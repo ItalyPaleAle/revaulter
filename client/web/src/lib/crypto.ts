@@ -11,20 +11,18 @@ import { assertCanonicalKeyLabel } from '$lib/key-label'
 import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 import type { Argon2idCost, V2RequestPayloadInner, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
 
-/** Identifies X-Wing (MLKEM768-X25519) with AES-256-GCM, for both request and response envelopes; mirrors protocolv2.TransportAlg */
+/** Mirrors internal/protocolv2.TransportAlg */
 export const TRANSPORT_ALG = 'xwing+a256gcm'
 
-// Sizes of X-Wing keys and ciphertexts, and of the AES-256-GCM nonce and tag of envelopes
 export const XWING_SEED_SIZE = 32
 export const XWING_PUBLIC_KEY_SIZE = 1216
 export const XWING_CIPHERTEXT_SIZE = 1120
 const ENVELOPE_NONCE_SIZE = 12
 const ENVELOPE_TAG_SIZE = 16
 
-/** Maximum size of the decoded ciphertext of an envelope; mirrors protocolv2.MaxEnvelopeCiphertextSize */
+/** Max decoded envelope ciphertext size in bytes (mirrors internal/protocolv2.MaxEnvelopeCiphertextSize) */
 export const MAX_ENVELOPE_CIPHERTEXT_SIZE = 300 << 10
 
-/** Decodes the fields of a request or response envelope, and checks their sizes */
 function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphertext: string }): {
     kemCiphertext: Uint8Array
     nonce: Uint8Array
@@ -59,7 +57,6 @@ function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphe
     return { kemCiphertext, nonce, ciphertext }
 }
 
-/** Decodes a field of an envelope, which the server and the clients always encode as canonical base64url */
 function decodeEnvelopeField(value: string, name: string): Uint8Array {
     try {
         return canonicalBase64UrlToBytes(value ?? '')
@@ -68,10 +65,7 @@ function decodeEnvelopeField(value: string, name: string): Uint8Array {
     }
 }
 
-/**
- * Decodes a base64url-encoded X-Wing public key, and checks that a shared secret can be encapsulated to it
- * Besides the size, this checks the ML-KEM-768 encapsulation key as FIPS 203 requires, and rejects low-order X25519 points, like xwing.NewPublicKey in Go
- */
+/** Decodes and validates a canonical base64url X-Wing public key (FIPS 203 ML-KEM-768 check and non-low-order X25519, matching internal/xwing.NewPublicKey) */
 export function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
     let publicKey: Uint8Array
     try {
@@ -84,8 +78,7 @@ export function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
         throw new Error(`Invalid X-Wing public key: it must be ${XWING_PUBLIC_KEY_SIZE} bytes`)
     }
 
-    // Noble checks both halves of the key when encapsulating, so a deterministic encapsulation fails exactly when encrypting to the key would
-    // The checks don't depend on the randomness, and the result is discarded
+    // Noble validates both key halves during encapsulate regardless of randomness, so run a dummy encapsulate and discard the secret
     try {
         const { sharedSecret } = ml_kem768_x25519.encapsulate(publicKey, new Uint8Array(64))
         sharedSecret.fill(0)
@@ -96,7 +89,6 @@ export function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
     return publicKey
 }
 
-/** Expands an X-Wing shared secret via HKDF-SHA256 into an AES-256-GCM key, bound to the label */
 async function deriveEnvelopeAesKey(sharedSecret: Uint8Array, hkdfInfo: string): Promise<CryptoKey> {
     const hkdfKey = await crypto.subtle.importKey('raw', asBuf(sharedSecret), 'HKDF', false, ['deriveKey'])
     return crypto.subtle.deriveKey(
@@ -113,17 +105,13 @@ async function deriveEnvelopeAesKey(sharedSecret: Uint8Array, hkdfInfo: string):
     )
 }
 
-/**
- * Encrypts the browser response envelope that is sent back to the original CLI/client.
- * Encapsulates a shared secret to the client's X-Wing transport key, which is new for every request, and derives an AES-256-GCM key bound to the request's state from it.
- */
+/** Encrypts the response payload to the client's ephemeral X-Wing transport key, bound to the request state */
 export async function encryptTransportEnvelope(
     state: string,
     clientTransportKey: string,
     plaintext: Uint8Array,
     aad?: Uint8Array
 ): Promise<V2ResponseEnvelope> {
-    // Noble checks the ML-KEM key and rejects a low-order X25519 point
     const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(decodeXwingPublicKey(clientTransportKey))
 
     let aesKey: CryptoKey
@@ -154,10 +142,7 @@ export async function encryptTransportEnvelope(
     }
 }
 
-/**
- * Decrypts a transport envelope with the X-Wing private key (the 32-byte seed) of the transport key it was encrypted to
- * The same request `state` must be supplied so HKDF derives the matching AES key
- */
+/** Decrypts a response envelope using the client's 32-byte X-Wing transport seed and request state */
 export async function decryptTransportEnvelope(
     state: string,
     transportSecretKey: Uint8Array,
@@ -330,13 +315,10 @@ export async function wrapPrimaryKey(params: {
 /**
  * Parses and validates a wrapped primary key envelope from its base64url-encoded form
  */
-// Upper bounds for the Argon2id cost read from a wrapped key envelope
-// The envelope comes from the server, so these keep a malformed or malicious value from making an unlock much slower than usual: at most 4 times the work of the cost new envelopes are created with (m=128 MiB, t=4, p=1)
-// They leave room to raise that cost in a future version, and must stay in sync with the server's bounds in internal/server/wrapped-primary-key.go
+// Cap untrusted server Argon2id params so unlock cannot stall; must match internal/server/wrapped-primary-key.go
 const MAX_ARGON2ID_MEMORY_KIB = 256 << 10 // 256 MiB
 const MAX_ARGON2ID_ITERATIONS = 8
 const MAX_ARGON2ID_PARALLELISM = 4
-// Wrapped keys are always created with a 16-byte Argon2id salt
 const ARGON2ID_SALT_LENGTH = 16
 
 function isIntegerInRange(value: unknown, min: number, max: number): boolean {
@@ -380,7 +362,6 @@ export function parseWrappedPrimaryKeyEnvelope(wrapped: string): WrappedPrimaryK
             throw new Error('Invalid wrapped key envelope: Argon2id memory is out of range')
         }
 
-        // Any other length means the envelope wasn't created by this client
         let salt: Uint8Array
         try {
             salt = base64UrlToBytes(envelope.argon2id.salt)
@@ -442,7 +423,6 @@ export async function deriveOperationKeyBytes(params: {
     algorithm: string
     primaryKey: Uint8Array
 }): Promise<Uint8Array> {
-    // The server and the CLI always refer to keys by their canonical label, so deriving from any other spelling would produce a key nothing else uses
     assertCanonicalKeyLabel(params.keyLabel)
 
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
@@ -462,17 +442,14 @@ export async function deriveOperationKeyBytes(params: {
     return new Uint8Array(bits)
 }
 
-/**
- * Performs a decrypt operation that the user approved: derives the operation key, and decrypts the value with the nonce and tag the client sent
- * The nonce and tag come from the client, and WebCrypto's AES-GCM would accept other sizes, so both are checked exactly
- */
+/** Derives the operation key and decrypts an AEAD payload */
 export async function decryptOperationValue(params: {
     userId: string
     keyLabel: string
     algorithm: string
     primaryKey: Uint8Array
     value: Uint8Array
-    // Base64url-encoded, as they travel in the request payload
+    // Base64url-encoded
     nonce?: string
     tag?: string
     aad: Uint8Array
@@ -536,10 +513,7 @@ class InfoObj {
     }
 }
 
-/**
- * Derives the 32-byte seed of the deterministic X-Wing (MLKEM768-X25519) key that clients encrypt requests to, from the primary key
- * The seed is the X-Wing private key: the caller must zero it once done
- */
+/** Derives the 32-byte X-Wing request-encryption seed from the primary key; caller must zero it */
 async function deriveRequestEncXwingSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
     const info = new TextEncoder().encode(`revaulter/v2/requestEncXwingKey\nuserId=${params.userId}\nv=1`)
@@ -554,11 +528,8 @@ async function deriveRequestEncXwingSeed(params: { userId: string; primaryKey: U
 }
 
 /**
- * Derives the deterministic X-Wing (MLKEM768-X25519) key pair that clients encrypt requests to, from the primary key
- * The browser publishes the public key in the pubkey bundle, which the anchor signs
- *
- * Returns the 32-byte X-Wing seed, which is the private key, and the base64url-encoded public key
- * Callers that only need the public key must zero the secret key
+ * Derives the user's deterministic X-Wing request-encryption keypair from the primary key
+ * Callers must zero `secretKey` when done
  */
 export async function deriveRequestEncXwingKeyPair(params: {
     userId: string
@@ -566,8 +537,7 @@ export async function deriveRequestEncXwingKeyPair(params: {
 }): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
     const seed = await deriveRequestEncXwingSeed(params)
 
-    // X-Wing expands the seed with SHAKE256 into the ML-KEM-768 and X25519 keys
-    // The secret key noble returns is a copy of the seed
+    // keygen returns a copy of seed as secretKey, so zero our local seed
     try {
         const { secretKey, publicKey } = ml_kem768_x25519.keygen(seed)
         return {
@@ -579,10 +549,7 @@ export async function deriveRequestEncXwingKeyPair(params: {
     }
 }
 
-/**
- * Checks the shape of a decrypted request payload
- * The client that encrypted the payload chose its content, so every field is checked before it's used
- */
+/** Parses and validates a decrypted request payload */
 function parseRequestPayloadInner(plain: ArrayBuffer): V2RequestPayloadInner {
     let parsed: unknown
     try {
@@ -614,9 +581,7 @@ function parseRequestPayloadInner(plain: ArrayBuffer): V2RequestPayloadInner {
     }
 }
 
-/**
- * Decrypts an E2EE request payload envelope, which a client encrypted to the user's X-Wing request key
- */
+/** Decrypts a request payload envelope with the user's X-Wing request key */
 export async function decryptRequestPayload(params: {
     userId: string
     primaryKey: Uint8Array
@@ -627,7 +592,6 @@ export async function decryptRequestPayload(params: {
 }): Promise<V2RequestPayloadInner> {
     const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(params)
 
-    // The seed is the X-Wing private key, which noble expands when decapsulating
     const seed = await deriveRequestEncXwingSeed({
         userId: params.userId,
         primaryKey: params.primaryKey,
@@ -795,9 +759,8 @@ export async function signDigestEd25519ph(secretKey: Uint8Array, digest: Uint8Ar
 }
 
 /**
- * Signs the proof of possession for a signing key publication with the signing key itself, and returns the base64url-encoded signature
- * The message is the publication payload's canonical body under its own prefix: ES256 signs its SHA-256 digest, Ed25519 signs the message, and Ed25519ph signs its SHA-512 digest
- * Mirrors pkg/protocolv2.VerifySigningKeyPossession
+ * Signs a signing-key publication payload with the signing key itself to prove possession
+ * Mirrors internal/protocolv2.VerifySigningKeyPossession
  */
 export async function signSigningKeyPossession(params: {
     algorithm: string

@@ -33,7 +33,6 @@ test('settings page opens at /settings with sidebar tabs and footer links', asyn
         await expect(nav.locator('button', { hasText: 'Firewall' })).toBeVisible()
         await expect(nav.locator('button', { hasText: 'Audit logs' })).toBeVisible()
 
-        // Sidebar footer shows version and links to Docs and GitHub
         await expect(page.getByText(/^Revaulter\s+/)).toBeVisible()
         await expect(page.getByRole('link', { name: 'Documentation' })).toHaveAttribute(
             'href',
@@ -56,7 +55,6 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         expect(new URL(page.url()).pathname).toBe('/settings')
         await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
 
-        // On mobile viewports, the sidebar collapses behind a toggle button
         await page.setViewportSize({ width: 375, height: 667 })
         const menuToggle = page.getByRole('button', { name: 'Toggle settings menu' })
         await expect(menuToggle).toBeVisible()

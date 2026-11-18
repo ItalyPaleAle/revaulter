@@ -1,8 +1,7 @@
 {
     "$comment": [
         "Shared test vectors for every byte string that the Go and TypeScript implementations must construct identically.",
-        "These cover the canonical bodies and domain-separated messages that anchor signatures are computed over, the AEAD additional authenticated data, RFC 7638 JWK thumbprints, the canonical form of key labels, which every key derivation is bound to, and how verification codes are displayed.",
-        "They also cover the X-Wing request key derived from a primary key, and request and response envelopes that each implementation must decrypt.",
+        "Covers anchor-signed messages, AEAD AAD, JWK thumbprints, key labels, verification codes, X-Wing request keys, and request/response envelopes.",
         "A mismatch between the two implementations means signatures produced by the browser will not verify in Go (or vice versa), so both test suites read this file and assert against it:",
         "  - Go:         internal/protocolv2/canonical_vectors_test.go and internal/clientcore/canonical_vectors_test.go",
         "  - TypeScript: client/web/src/lib/canonical-vectors.test.ts",

@@ -16,8 +16,7 @@ import (
 var (
 	// allowEmptyFlag permits replacing the contents of a file with nothing
 	allowEmptyFlag bool
-	// rotateKeyFlag replaces the content encryption key of an existing file with a new one
-	rotateKeyFlag bool
+	rotateKeyFlag  bool
 )
 
 func newWriteCmd() *cobra.Command {
@@ -28,9 +27,9 @@ func newWriteCmd() *cobra.Command {
 
 This is the counterpart of "cat", for encrypting a file without opening an editor: it makes it possible to encrypt a file that already exists, to update one from a script, or to edit one with an editor this command cannot launch itself.
 
-If the file does not exist, a new random encryption key is generated and wrapped with Revaulter. If it does exist, its own key is unwrapped and reused, so the contents are replaced without changing the key. A --key-label or --server that differs from the file's is then an error.
+If the file does not exist, a new random encryption key is generated and wrapped with Revaulter. Existing files reuse their key so only the contents change, and passing a different --key-label or --server fails.
 
-With --rotate-key, the file gets a new random encryption key instead, wrapped with --key-label, or with the file's current label if --key-label isn't set.`,
+Pass --rotate-key to encrypt the file with a new random key instead, using --key-label if set or keeping the file's current label.`,
 		Example: `  # Encrypt an existing cleartext file, then remove the original
   revaulter-edit write secrets.txt.enc < secrets.txt
 
@@ -47,7 +46,7 @@ With --rotate-key, the file gets a new random encryption key instead, wrapped wi
 	}
 
 	cmd.Flags().BoolVar(&allowEmptyFlag, "allow-empty", false, "Allow replacing the contents of the file with nothing")
-	cmd.Flags().BoolVar(&rotateKeyFlag, "rotate-key", false, "Encrypt the file with a new key, wrapped with --key-label or the file's current label, instead of reusing its key")
+	cmd.Flags().BoolVar(&rotateKeyFlag, "rotate-key", false, "Generate a new encryption key for the file (using --key-label if set, or the file's current label)")
 
 	return cmd
 }

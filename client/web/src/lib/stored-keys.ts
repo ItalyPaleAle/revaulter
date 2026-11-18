@@ -57,8 +57,7 @@ export async function findStoredKeyMismatches(params: {
         problems.push('anchor ML-DSA-87 public key')
     }
 
-    // Request public key, which is derived from the primary key
-    // The CLI verifies the bundle signature over the exact string, so it must be the canonical encoding too
+    // Compare exact strings because the CLI verifies the bundle signature over the raw base64url string
     const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId, primaryKey })
     secretKey.fill(0)
     if (bundle.requestEncXwingPubkey !== publicKeyB64) {
@@ -84,7 +83,6 @@ export function trustCommand(server: string, userId: string, fingerprint: string
     ].join(' ')
 }
 
-/** Returns the pubkey bundle payload for the request key and the anchor */
 function pubkeyBundlePayload(
     userId: string,
     requestEncXwingPubkey: string,
@@ -102,10 +100,7 @@ function pubkeyBundlePayload(
     }
 }
 
-/**
- * Derives the X-Wing request key from the primary key and signs the pubkey bundle that covers it with the anchor
- * Used at signup, and for accounts created before v3, the first time the user signs in after upgrading
- */
+/** Derives the user's X-Wing request key and signs the v3 pubkey bundle with the anchor */
 export async function signRequestEncKeyBundle(params: {
     userId: string
     primaryKey: Uint8Array
@@ -125,12 +120,10 @@ export async function signRequestEncKeyBundle(params: {
 }
 
 async function bundleSignatureValid(bundle: V2PubkeyBundle, anchor: AnchorKeyPair): Promise<boolean> {
-    // Bundles of other versions cover other keys
     if (bundle.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
         return false
     }
 
-    // The signed payload covers the stored values exactly as the server sends them to the CLI
     const body = pubkeyBundlePayloadCanonicalBody(
         pubkeyBundlePayload(bundle.userId, bundle.requestEncXwingPubkey, anchor)
     )

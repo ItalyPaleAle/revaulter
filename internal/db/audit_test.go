@@ -439,7 +439,6 @@ func TestAuditStoreListUserFilterIncludesTargetedEvents(t *testing.T) {
 				require.NoError(t, iErr)
 			}
 
-			// Alice's own events, a failed login with one of her passkeys, which has no actor, and events of others
 			insert(AuditAuthLoginFinish, AuditOutcomeSuccess, &alice, &alice)
 			insert(AuditAuthLogout, AuditOutcomeSuccess, &alice, nil)
 			insert(AuditAuthLoginFinish, AuditOutcomeFailure, nil, &alice)
@@ -454,7 +453,6 @@ func TestAuditStoreListUserFilterIncludesTargetedEvents(t *testing.T) {
 				require.True(t, (e.ActorUserID != nil && *e.ActorUserID == alice) || (e.TargetUserID != nil && *e.TargetUserID == alice))
 			}
 
-			// The user filter combines with the others, and with pagination
 			logins, cursor, lErr := store.List(ctx, AuditFilter{UserID: alice, EventType: AuditAuthLoginFinish}, 1, "")
 			require.NoError(t, lErr)
 			require.Len(t, logins, 1)

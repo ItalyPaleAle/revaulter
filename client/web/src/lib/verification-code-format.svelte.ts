@@ -1,11 +1,9 @@
-/** How verification codes are displayed */
 export type VerificationCodeFormat = 'emoji' | 'text'
 
-/** Key in localStorage where the last format the user picked is saved */
 const storageKey = 'revaulter-verification-code-format'
 
 function loadFormat(): VerificationCodeFormat {
-    // Storage can be missing, or throw when the browser blocks it, in which case the format isn't persisted
+    // Default to 'emoji' when localStorage is unavailable or blocked
     try {
         return globalThis.localStorage?.getItem(storageKey) === 'text' ? 'text' : 'emoji'
     } catch {
@@ -17,19 +15,18 @@ function saveFormat(format: VerificationCodeFormat) {
     try {
         globalThis.localStorage?.setItem(storageKey, format)
     } catch {
-        // Ignore the error: the format just isn't persisted
+        // Storage unavailable or blocked
     }
 }
 
 const state = $state<{ format: VerificationCodeFormat }>({ format: loadFormat() })
 
-/** Format verification codes are displayed in, which is shared by every request */
+/** Shared display format for request verification codes */
 export const verificationCodeFormat = {
     get current(): VerificationCodeFormat {
         return state.format
     },
 
-    /** Switches between emojis and text, and saves the choice */
     toggle() {
         state.format = state.format === 'emoji' ? 'text' : 'emoji'
         saveFormat(state.format)

@@ -71,8 +71,7 @@ func Restore(ctx context.Context, conn *db.DB, r io.Reader) error {
 		return fmt.Errorf("applying migrations to target database: %w", err)
 	}
 
-	// The backup has the tables and columns of its own schema level, which may include some that later migrations dropped
-	// The application applies those migrations on its next startup
+	// Use the backup's schema level so dropped columns can be restored before later migrations run on startup
 	tables := tablesAtLevel(hdr.SchemaLevel)
 	specByName := make(map[string]tableSpec, len(tables))
 	for _, spec := range tables {

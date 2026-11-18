@@ -12,15 +12,12 @@ const (
 	// EncryptionAlgC20P is ChaCha20-Poly1305, with a random 96-bit nonce
 	EncryptionAlgC20P = "C20P"
 	// EncryptionAlgXC20P is XChaCha20-Poly1305, with a random 192-bit nonce
-	// The nonce is large enough that a key can encrypt any number of messages without a nonce collision becoming likely
 	EncryptionAlgXC20P = "XC20P"
 )
 
-// DefaultEncryptionAlgorithm is the algorithm clients use when the caller doesn't choose one
 const DefaultEncryptionAlgorithm = EncryptionAlgXC20P
 
-// NormalizeEncryptionAlgorithm returns the canonical name of a supported encryption algorithm and reports whether the input was supported
-// The comparison is case-insensitive, and accepts the JOSE names as well as the long-form names
+// NormalizeEncryptionAlgorithm maps case-insensitive JOSE and full AEAD names to their canonical form
 func NormalizeEncryptionAlgorithm(alg string) (canonical string, ok bool) {
 	switch strings.ToLower(alg) {
 	case "a256gcm", "aes-256-gcm", "aes256gcm":
@@ -34,7 +31,7 @@ func NormalizeEncryptionAlgorithm(alg string) (canonical string, ok bool) {
 	}
 }
 
-// EncryptionNonceSize returns the size, in bytes, of the nonce used by a supported encryption algorithm
+// EncryptionNonceSize returns the nonce byte length for a supported encryption algorithm
 func EncryptionNonceSize(alg string) (int, bool) {
 	canonical, ok := NormalizeEncryptionAlgorithm(alg)
 	if !ok {
@@ -48,8 +45,7 @@ func EncryptionNonceSize(alg string) (int, bool) {
 	return 12, true
 }
 
-// ValidateEncryptionNonceAndTag checks that a nonce and an authentication tag have the sizes the encryption algorithm requires
-// Clients use it for the result of an encrypt operation, and for the input of a decrypt operation
+// ValidateEncryptionNonceAndTag checks the nonce and 16-byte tag lengths for alg
 func ValidateEncryptionNonceAndTag(alg string, nonce []byte, tag []byte) error {
 	nonceSize, ok := EncryptionNonceSize(alg)
 	if !ok {

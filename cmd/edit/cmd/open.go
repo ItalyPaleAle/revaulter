@@ -76,11 +76,9 @@ type openOptions struct {
 	Note string
 	// Create a new file, with a new content encryption key, when the path does not exist
 	Create bool
-	// The command saves new contents to the file, which stay encrypted with the file's own key
-	// A Server or KeyLabel that differs from the file's header is then an error rather than a warning, so a user who expects the new contents to use another key finds out
+	// Fail instead of warning when Server or KeyLabel differs from an existing file's header
 	Saving bool
-	// Replace the content encryption key of an existing file with a new one, wrapped with KeyLabel, or with the file's own label when KeyLabel is empty
-	// The existing key isn't unwrapped, so this is only for commands that replace the whole contents
+	// Generate a new content key for an existing file without unwrapping the old one
 	RotateKey bool
 }
 
@@ -91,7 +89,6 @@ func openFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts op
 	data, err := os.ReadFile(opts.Path) // #nosec G304 -- the path is supplied by the user, which is the point of the command
 	switch {
 	case err == nil && opts.RotateKey:
-		// The file exists, but its contents are replaced and encrypted with a new key, so the old key isn't needed
 		return rotateFileKey(ctx, log, wrapper, opts, data)
 	case err == nil:
 		// The file exists: unwrap its key, then decrypt it
@@ -153,9 +150,7 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 	return file, plaintext, nil
 }
 
-// checkHeaderConflicts compares the server and key label the user asked for with the ones recorded in the file's header
-// When the command saves new contents, a difference is an error: the contents would stay encrypted with the file's existing key, which is not what a user asking for another label or server expects
-// Otherwise, the file's own values are used and the difference is only logged
+// checkHeaderConflicts errors on Server or KeyLabel mismatches when saving, and logs a warning when reading
 func checkHeaderConflicts(log *slog.Logger, opts openOptions, info revaulterKeyInfo) error {
 	serverConflict := info.Server != "" && info.Server != opts.Server
 	labelConflict := opts.KeyLabel != "" && opts.KeyLabel != info.KeyLabel
@@ -190,15 +185,13 @@ func checkHeaderConflicts(log *slog.Logger, opts openOptions, info revaulterKeyI
 	return nil
 }
 
-// rotateFileKey replaces the content encryption key of an existing file with a new one, created exactly like the key of a new file
-// The header is still parsed, so the command refuses to overwrite a file that revaulter-edit didn't write
+// rotateFileKey generates a new content key for an existing file after verifying its JWE header
 func rotateFileKey(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts openOptions, data []byte) (*encryptedFile, []byte, error) {
 	header, err := parseHeader(data)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to parse %s: %w", opts.Path, err)
 	}
 
-	// Without a new label, the new key is wrapped with the file's current one
 	if opts.KeyLabel == "" {
 		opts.KeyLabel = header.Revaulter.KeyLabel
 	}

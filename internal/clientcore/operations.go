@@ -34,8 +34,7 @@ type Request struct {
 	Tag            string
 	AdditionalData string
 
-	// OnSubmitted, when set, is invoked right after the request has been accepted by the server, and before waiting for the user's approval
-	// It receives the request's state and its verification code, which the caller should show to the user
+	// OnSubmitted, if set, is called once the server accepts the request and before polling for approval
 	OnSubmitted func(state string, code protocolv2.VerificationCode)
 }
 
@@ -46,7 +45,7 @@ type PendingRequest struct {
 	// ResultToken authenticates the calls that retrieve the request's result, with the ResultToken authentication scheme
 	// It's empty when the server doesn't issue result tokens, in which case the request credential is used instead
 	ResultToken string
-	// VerificationCode is the code the web client shows on the request, so the user can check that it's the one they made
+	// VerificationCode is the verification code sent inside the encrypted request payload
 	VerificationCode protocolv2.VerificationCode
 }
 
@@ -73,11 +72,9 @@ type operationRequestBody struct {
 	EncryptedPayload      string `json:"encryptedPayload"`
 }
 
-// maxStateLength is the maximum length of the state the server assigns to a request
 const maxStateLength = 128
 
-// validState reports whether a state returned by the server can be used in the path of a URL
-// The server assigns UUIDs, and a state with other characters could send the client's credential to another endpoint
+// validState checks that state is safe to use as a URL path segment without redirecting credentials to another endpoint
 func validState(state string) bool {
 	if state == "" || len(state) > maxStateLength {
 		return false
@@ -87,7 +84,7 @@ func validState(state string) bool {
 		ch := state[i]
 		switch {
 		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_':
-			// All good
+			// Allowed character
 		default:
 			return false
 		}
@@ -96,12 +93,11 @@ func validState(state string) bool {
 	return true
 }
 
-// normalizeRequest validates the operation, the key label, and the algorithm of a request, and returns the request with them in their canonical form
-// The browser builds the AAD of both envelopes from the values the server stores, which are in canonical form, so AAD built from another spelling fails to decrypt
+// normalizeRequest validates and canonicalizes req so client AAD matches the canonical values stored by the server
 func normalizeRequest(req Request) (Request, error) {
 	switch req.Operation {
 	case protocolv2.OperationEncrypt, protocolv2.OperationDecrypt:
-		// The server stores encryption algorithms as they're sent, after checking them
+		// Encryption algorithms are stored verbatim by the server rather than normalized
 		if !protocolv2.IsSupportedEncryptionAlgorithm(req.Algorithm) {
 			return req, fmt.Errorf("unsupported encryption algorithm %q", req.Algorithm)
 		}
@@ -126,7 +122,7 @@ func normalizeRequest(req Request) (Request, error) {
 
 // Execute submits an operation to the server, waits for the user to approve it in the browser, and returns the decrypted response payload
 func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
-	// The transport AAD below is built from the canonical values too
+	// Normalize before CreateRequest so BuildTransportAAD uses the same canonical values
 	req, err := normalizeRequest(req)
 	if err != nil {
 		return nil, err
@@ -170,13 +166,11 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		return nil, err
 	}
 
-	// Fetch the user's request public key alongside the hybrid anchor bundle so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
 	pubkeys, err := c.fetchAndVerifyUserPubkeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user public keys: %w", err)
 	}
 
-	// The verification code travels inside the encrypted payload, so the server can't read it, nor put it on a request it made up
 	code, err := protocolv2.NewVerificationCode()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate verification code: %w", err)
@@ -195,7 +189,6 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	// Build AAD from plaintext metadata
 	aad := BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
 
-	// Encrypt the inner payload to the user's X-Wing request key
 	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.Xwing, innerPayload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt request payload: %w", err)
@@ -259,7 +252,6 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 	state := pending.State
 
 	// Apply a local deadline so the client can't poll indefinitely if the server hangs, drops the state, or keeps returning pending beyond the negotiated timeout
-	// Use the caller-supplied timeout plus a small grace window so the server's expiry fires first and produces a clean "failed" response - fall back to a sensible default when unset
 	localTimeout := defaultResultTimeout
 	if timeout > 0 {
 		localTimeout = timeout + resultTimeoutGrace

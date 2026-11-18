@@ -50,5 +50,5 @@ If you wrote your own client:
 
 - Request and response envelopes use X-Wing, with `requestEncAlg` and `transportAlg` set to `xwing+a256gcm`, and `GET /v2/request/pubkey` returns a version 3 bundle. See the [REST API reference](/advanced/rest-api-reference/).
 - Publishing a signing key requires a `possessionSignature` made with the key.
-- Changing sensitive settings (including adding or removing passkeys and trusted issuers, changing firewall rules...) require a [passkey confirmation](/advanced/rest-api-reference/#passkey-confirmation).
+- Changing sensitive settings (such as adding or removing passkeys and trusted issuers, or updating firewall rules) requires a [passkey confirmation](/advanced/rest-api-reference/#passkey-confirmation).
 - In the Go library, `EncryptRequest.Algorithm` is optional and defaults to `XC20P`, and decrypting requires the nonce and the tag.

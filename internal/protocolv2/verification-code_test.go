@@ -26,10 +26,9 @@ func TestNewVerificationCode(t *testing.T) {
 		}
 	}
 
-	// With about 31 bits per code, a repeat among 200 codes is unlikely, and many repeats mean the codes aren't random
+	// Collisions across 200 random 31-bit codes are negligible
 	assert.Greater(t, len(seen), 195)
 
-	// Every character of the alphabet shows up, and nothing else does
 	assert.Len(t, counts, len(verificationCodeAlphabet))
 	for c := range counts {
 		assert.Contains(t, verificationCodeAlphabet, string(c))
@@ -57,12 +56,10 @@ func TestVerificationCodeDisplay(t *testing.T) {
 		assert.Contains(t, verificationCodeEmojis, e)
 	}
 
-	// An invalid code displays as nothing
 	assert.Empty(t, VerificationCode("").Text())
 	assert.Empty(t, VerificationCode("").Emoji())
 	assert.Empty(t, VerificationCode("K7F3Q!").Emoji())
 
-	// The letter O is read as 0
 	assert.Equal(t, "K7F 3Q0", VerificationCode("K7F3QO").Text())
 	assert.Equal(t, VerificationCode("K7F3Q0").Emoji(), VerificationCode("k7f3qo").Emoji())
 }

@@ -120,8 +120,8 @@ type Options struct {
 	// Notes are limited to MaxNoteLength characters
 	Note string
 
-	// Optional callback invoked after each request is submitted, while it waits for the user's approval
-	// Applications should show the request's verification code to the user, so they can check that it matches the one on the request in the web interface
+	// Optional callback invoked after each request is submitted, while waiting for user approval
+	// Applications should display req.VerificationCode so the user can confirm it matches the code shown in the web UI
 	OnRequestSubmitted func(req SubmittedRequest)
 }
 
@@ -133,21 +133,20 @@ type SubmittedRequest struct {
 	Operation string
 	// Logical label of the key the request is for
 	KeyLabel string
-	// Code shown on the request in the web interface
+	// Code shown on the request in the web UI
 	VerificationCode VerificationCode
 }
 
-// VerificationCode is a random code the client puts inside the end-to-end encrypted request
-// The web interface shows it on the request, as emojis or as text, so the user can check that the request they approve is the one the application made
-// The server can't read it, so it can't show it on a request it made up
+// VerificationCode is a random code included in the end-to-end encrypted request payload
+// The web UI displays it on the request as emojis or text so the user can confirm that the request matches what the application sent
 type VerificationCode string
 
-// Emoji returns the code as 3 emojis, separated by spaces, which is how the web interface shows it by default
+// Emoji returns the code as 3 space-separated emojis (the default format in the web UI)
 func (c VerificationCode) Emoji() string {
 	return protocolv2.VerificationCode(c).Emoji()
 }
 
-// Text returns the code as text, in two groups of 3 characters
+// Text returns the code as text in two 3-character groups
 func (c VerificationCode) Text() string {
 	return protocolv2.VerificationCode(c).Text()
 }

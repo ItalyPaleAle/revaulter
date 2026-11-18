@@ -103,7 +103,6 @@ describe('shared canonical vectors', () => {
             it(tc.name, async () => {
                 const secretKey = base64UrlToBytes(tc.secretKey)
 
-                // The vector's JWK is the public half of its secret key, and its thumbprint is the payload's keyId
                 if (tc.payload.algorithm === 'ES256') {
                     const pub = p256.getPublicKey(secretKey, false)
                     expect(bytesToBase64Url(pub.subarray(1, 33))).toBe(tc.jwk.x)
@@ -163,7 +162,6 @@ describe('shared canonical vectors', () => {
         }
     })
 
-    // The browser derives the request key and decrypts request envelopes, while Go clients encrypt them and decrypt response envelopes, so these check that both sides use the same derivation, HKDF labels, and AAD
     describe('requestEncKey', () => {
         for (const tc of vectors.requestEncKey) {
             it(tc.name, async () => {

@@ -13,8 +13,7 @@ import (
 	"github.com/italypaleale/revaulter/testdata"
 )
 
-// TestDecryptJSONAcceptsV290Output checks that `decrypt --json` accepts the output of `encrypt` from revaulter-cli v2.9.0, and sends the browser the same values
-// client/web/src/lib/v2-compat.test.ts checks that the browser decrypts them
+// Browser decryption of these vectors is tested in client/web/src/lib/v2-compat.test.ts
 func TestDecryptJSONAcceptsV290Output(t *testing.T) {
 	vectors, err := testdata.LoadV290CompatVectors()
 	require.NoError(t, err)
@@ -33,7 +32,7 @@ func TestDecryptJSONAcceptsV290Output(t *testing.T) {
 			err := os.WriteFile(path, []byte(tc.CLIOutput), 0o600)
 			require.NoError(t, err)
 
-			// The JSON file replaces the flags it carries
+			// Clear individual flags so Validate populates them from --json
 			f := newDecryptFlagsWithRequired(t)
 			f.Algorithm = ""
 			f.KeyLabel = ""
@@ -47,7 +46,6 @@ func TestDecryptJSONAcceptsV290Output(t *testing.T) {
 			require.Equal(t, tc.Algorithm, f.Algorithm)
 			require.Equal(t, tc.KeyLabel, f.KeyLabel)
 
-			// The payload carries the ciphertext, nonce, tag, and additional data that v2.9.0 produced
 			cliOutput := struct {
 				Value          string `json:"value"`
 				Nonce          string `json:"nonce"`

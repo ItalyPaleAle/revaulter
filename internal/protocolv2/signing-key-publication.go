@@ -17,10 +17,10 @@ import (
 // A verifier that accepts a signature without the prefix would let an attacker replay a signature from one context into another
 const SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
 
-// SigningKeyPossessionPrefix is the domain-separation tag for the proof of possession that the published signing key makes over the same publication payload
+// SigningKeyPossessionPrefix is the domain-separation prefix for signing-key proofs of possession
 const SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
 
-// SigningKeySignatureSize is the size of a signature made by any supported signing algorithm: raw r||s for ES256, and the standard encoding for Ed25519 and Ed25519ph
+// SigningKeySignatureSize is the byte length of ES256 (raw r||s), Ed25519, and Ed25519ph signatures
 const SigningKeySignatureSize = 64
 
 // SigningKeyPublicationVersion is the only `v` value the verifier accepts today
@@ -88,8 +88,7 @@ func CanonicalSigningKeyPublicationMessage(payload *SigningKeyPublicationPayload
 	return out
 }
 
-// CanonicalSigningKeyPossessionMessage returns the domain-separated message that the published signing key itself signs to prove that the publisher holds its private key
-// It covers the same canonical body as the anchor signatures, under a different prefix, so neither signature can stand in for the other
+// CanonicalSigningKeyPossessionMessage returns the domain-separated message signed by the published key for proof of possession
 func CanonicalSigningKeyPossessionMessage(payload *SigningKeyPublicationPayload) []byte {
 	body := payload.CanonicalBody()
 	out := make([]byte, len(SigningKeyPossessionPrefix)+len(body))
@@ -98,9 +97,8 @@ func CanonicalSigningKeyPossessionMessage(payload *SigningKeyPublicationPayload)
 	return out
 }
 
-// VerifySigningKeyPossession checks that sig is a signature over CanonicalSigningKeyPossessionMessage(payload) made by the signing key in jwk, using the key's algorithm
-// ES256 signs the SHA-256 digest of the message (raw r||s), Ed25519 signs the message itself, and Ed25519ph signs its SHA-512 digest
-// Callers must also check that the payload's algorithm and keyId match the key
+// VerifySigningKeyPossession verifies the published key's proof-of-possession signature over payload
+// Callers must separately check that payload.Algorithm and payload.KeyID match jwk
 func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKeyPublicationPayload, sig []byte) error {
 	if len(sig) != SigningKeySignatureSize {
 		return fmt.Errorf("signature must be %d bytes, got %d", SigningKeySignatureSize, len(sig))

@@ -24,8 +24,7 @@ export default defineConfig(({ mode }) => {
         additionalPlugins.push(analyzer())
     }
 
-    // In "e2e" mode, write a marker into dist, so scripts/build-binaries.sh can refuse to release a server that embeds this build
-    // The marker must stay in sync with E2E_WEB_CLIENT_MARKER in that script
+    // Emit a marker file so scripts/build-binaries.sh rejects e2e builds (must match E2E_WEB_CLIENT_MARKER)
     if (isE2E) {
         additionalPlugins.push({
             name: 'e2e-build-marker',
@@ -53,11 +52,9 @@ export default defineConfig(({ mode }) => {
             svelte(),
             tailwindcss(),
             VitePWA({
-                // Keep the web app manifest, which makes the app installable, but don't cache the app in a service worker
-                // The generated sw.js unregisters itself and deletes its caches, which removes the service worker that older versions installed
+                // Keep the installable web manifest, and generate a self-unregistering sw.js to clear legacy service workers
                 selfDestroying: true,
-                // Don't register a service worker, so new visitors never get one
-                // Browsers check sw.js for updates on their own, so older registrations still pick up the one that unregisters itself
+                // Skip registration for new visitors; browsers with an older sw.js still poll it for updates
                 injectRegister: false,
                 manifest: {
                     name: 'Revaulter',

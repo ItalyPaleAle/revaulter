@@ -26,8 +26,8 @@ Every operation blocks until the user approves the request in their browser (or 
 
 # Verification codes
 
-Every request carries a random verification code inside its end-to-end encrypted payload, which the web interface shows on the request.
-Set [Options.OnRequestSubmitted] to show the code to the user too, so they can check that the request they approve is the one your application made: the server can't read the code, so it can't show it on a request it made up.
+Every request carries a random verification code inside its end-to-end encrypted payload, which the web interface displays on the request.
+Set [Options.OnRequestSubmitted] to display the code to the user so they can confirm that the request they approve matches the one your application sent.
 
 # Anchor pinning
 

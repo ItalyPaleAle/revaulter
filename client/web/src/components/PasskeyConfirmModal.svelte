@@ -3,11 +3,10 @@ import { onMount } from 'svelte'
 
 import Icon from '$components/Icon.svelte'
 
-// Shown on top of every other view, including the settings modal, while the user signs in or confirms an action with a passkey
-// It has no controls: the user confirms or cancels in the browser's passkey prompt
+// Modal overlay shown while the browser's passkey prompt is active
+// Has no controls because the user confirms or cancels in the browser prompt
 
 interface Props {
-    // Tells the user what the passkey is for
     message: string
 }
 

@@ -38,9 +38,7 @@ type TrustStoreEntry struct {
 	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey,omitempty"`
 	AnchorMldsa87PublicKey string `json:"anchorMldsa87PublicKey,omitempty"`
 	Fingerprint            string `json:"fingerprint"`
-	// Hash of the request public key signed by the anchor, recorded the first time the anchor is verified
-	// The key is derived from the user's primary key and never changes, so a different key signed by the same anchor means the anchor's private key was misused
-	// Releases before v3 recorded the hash of the keys they used in requestKeysHash, which is ignored
+	// SHA-256 hash of the user's immutable request public key (replaces pre-v3 requestKeysHash)
 	RequestKeyHash string    `json:"requestKeyHash,omitempty"`
 	FirstSeen      time.Time `json:"firstSeen"`
 }
@@ -286,8 +284,8 @@ func (ts *TrustStore) CheckOrPinAnchor(
 	return true, nil
 }
 
-// checkOrRecordRequestKey checks the user's request public key against the one recorded with the pinned anchor, and records it if the pin doesn't have it yet
-// It must be called after CheckOrPinAnchor accepted the anchor, once the bundle signature over the key has been verified
+// checkOrRecordRequestKey pins keyHash on first use or verifies it matches the existing pin
+// Callers must verify the anchor pin and bundle signature first
 // Returns changed=true when the trust store was modified, in which case the caller must save it
 func (ts *TrustStore) checkOrRecordRequestKey(server, userID, keyHash string) (changed bool, err error) {
 	key := TrustStoreKey(server, userID)
@@ -312,8 +310,7 @@ func (ts *TrustStore) checkOrRecordRequestKey(server, userID, keyHash string) (c
 	return false, nil
 }
 
-// requestKeyHash returns the hash of the user's request public key that is recorded in the trust store
-// It covers the exact string the anchor signs in the pubkey bundle
+// requestKeyHash hashes the exact base64url request key string signed in the pubkey bundle
 func requestKeyHash(xwingPubkey string) string {
 	h := sha256.New()
 	h.Write([]byte("revaulter/truststore/request-key\nv=1\n"))

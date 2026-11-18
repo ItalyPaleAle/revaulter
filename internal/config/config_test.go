@@ -151,7 +151,6 @@ func TestValidateConfig(t *testing.T) {
 	})
 
 	t.Run("warns when secretKey is shorter than 32 characters", func(t *testing.T) {
-		// A secret key can't be changed, so a shorter one from an existing instance is accepted
 		t.Cleanup(SetTestConfig(map[string]any{
 			"secretKey": strings.Repeat("k", 20),
 		}))
@@ -161,7 +160,6 @@ func TestValidateConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, logs.String(), "'secretKey' is shorter than 32 characters")
 
-		// A long enough one doesn't warn
 		logs.Reset()
 		config.SecretKey = strings.Repeat("k", 32)
 		err = config.Validate(slog.New(slog.NewTextHandler(&logs, nil)))

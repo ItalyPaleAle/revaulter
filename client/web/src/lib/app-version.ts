@@ -79,7 +79,7 @@ async function activateLatestServiceWorker(registration: ServiceWorkerRegistrati
     }
 }
 
-// Browsers that still have the service worker installed by older versions get the one that unregisters itself and deletes its caches before reloading
+// If an older service worker is still registered, activate the self-unregistering sw.js before reloading
 export async function reloadWithLatestClient(): Promise<void> {
     try {
         if ('serviceWorker' in navigator) {

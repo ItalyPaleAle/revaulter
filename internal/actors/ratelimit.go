@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	// rateLimitTimeout bounds how long a rate limit check can take before the call is allowed through, or refused for limiters that fail closed
+	// rateLimitTimeout bounds how long a rate limit check can take
 	rateLimitTimeout = 2 * time.Second
 
-	// failClosedRetryAfter is how long callers of a limiter that fails closed are told to wait when the limit can't be checked
+	// failClosedRetryAfter is the retry delay returned when a fail-closed check errors
 	failClosedRetryAfter = 2 * time.Second
 )
 
@@ -28,19 +28,15 @@ type RateLimiter struct {
 	failClosed bool
 }
 
-// rateLimiterOptions holds the options of a RateLimiter
 type rateLimiterOptions struct {
 	rate       int
 	per        time.Duration
 	failClosed bool
 }
 
-// RateLimiterOption configures a RateLimiter
 type RateLimiterOption func(o *rateLimiterOptions)
 
-// WithRate makes the limiter admit rate calls per period for each key
-// The bucket holds rate tokens, so a fresh key can make rate calls at once, and then one more each time a token refills
-// It's required
+// WithRate sets the per-key rate and burst to rate calls per period
 func WithRate(rate int, per time.Duration) RateLimiterOption {
 	return func(o *rateLimiterOptions) {
 		o.rate = rate
@@ -48,15 +44,14 @@ func WithRate(rate int, per time.Duration) RateLimiterOption {
 	}
 }
 
-// WithFailClosed makes the limiter refuse calls when the limit can't be checked, instead of allowing them
-// It's for limits that protect against attacks, such as guessing, rather than only against overload
+// WithFailClosed refuses calls when the rate limit check fails instead of failing open
 func WithFailClosed() RateLimiterOption {
 	return func(o *rateLimiterOptions) {
 		o.failClosed = true
 	}
 }
 
-// NewRateLimiter registers a rate limiter with the given options, of which WithRate is required
+// NewRateLimiter registers a rate limiter (WithRate is required)
 // It must be called before Run
 func (h *Host) NewRateLimiter(name string, opts ...RateLimiterOption) (*RateLimiter, error) {
 	var o rateLimiterOptions
@@ -92,7 +87,7 @@ func (h *Host) NewRateLimiter(name string, opts ...RateLimiterOption) (*RateLimi
 }
 
 // Allow reports whether a call for the key is admitted, and if not, how long the caller should wait before retrying
-// When the limit can't be checked, the call is allowed, unless the limiter was created with WithFailClosed
+// Check errors fail open unless the limiter was configured with WithFailClosed
 func (r *RateLimiter) Allow(ctx context.Context, key string) (allowed bool, retryAfter time.Duration) {
 	err := r.host.checkRunning()
 	if err != nil {
@@ -119,8 +114,7 @@ func (r *RateLimiter) Allow(ctx context.Context, key string) (allowed bool, retr
 	return allowed, retryAfter
 }
 
-// checkFailed handles a limit that couldn't be checked, by allowing the call or refusing it as configured
-// The failure is logged as an error, since it either lets callers past the limit or refuses everyone
+// checkFailed logs a rate limit check error and returns the fail-open or fail-closed result
 func (r *RateLimiter) checkFailed(ctx context.Context, key string, err error) (allowed bool, retryAfter time.Duration) {
 	msg := "Rate limit check failed, allowing the call"
 	if r.failClosed {

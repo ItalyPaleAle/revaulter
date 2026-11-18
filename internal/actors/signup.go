@@ -38,7 +38,7 @@ var (
 	ErrSignupNotFound = errors.New("signup not found or expired")
 	// ErrSignupAlreadyFinalized is returned when finalizing a signup whose user or passkey already exists
 	ErrSignupAlreadyFinalized = errors.New("signup is already finalized")
-	// ErrSignupClosed is returned when finalizing a signup that may only create the first user, after another user was created
+	// ErrSignupClosed is returned when first-user-only signup fails because a user already exists
 	ErrSignupClosed = errors.New("account creation is disabled")
 )
 
@@ -109,7 +109,7 @@ type signupFinalizeReq struct {
 	Finalize db.FinalizeSignupInput
 	// Audit event to write with the new user, if any
 	Audit *db.AuditEventInput
-	// If true, the user is created only if there are no other users
+	// Reject finalize if another user already exists
 	FirstUserOnly bool
 }
 
@@ -356,8 +356,8 @@ func (a *signupActor) finalize(ctx context.Context, in signupFinalizeReq) (signu
 	_, err = db.ExecuteInTransaction(ctx, a.host.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
 		as := tx.AuthStore()
 
-		// When only the first user can be created, check that there are no other users in the same transaction that creates this one, so concurrent signups can't both succeed
-		// This user isn't counted, so finalizing again after a finalize that committed reports that the signup is already finalized
+		// Serialize user creation inside the transaction so concurrent first-user signups cannot both succeed
+		// Exclude st.UserID so retrying a committed finalize still returns ErrSignupAlreadyFinalized
 		if in.FirstUserOnly {
 			rErr := as.LockUserCreation(ctx)
 			if rErr != nil {
@@ -495,8 +495,8 @@ func (c SignupClient) Login(ctx context.Context, credentialID string, signCount 
 
 // Finalize creates the user and its passkey in the main database, with all the material generated at signup, and writes the audit event, which is optional
 // The user ID in the input is ignored and replaced with the signup's
-// If firstUserOnly is true, the user is created only if there are no other users, which is checked atomically with creating it
-// It returns ErrSignupNotFound if the signup doesn't exist or has expired, ErrSignupAlreadyFinalized if the user or the passkey already exists, and ErrSignupClosed if firstUserOnly is true and another user exists
+// If firstUserOnly is true, creation fails atomically with ErrSignupClosed when another user exists
+// Also returns ErrSignupNotFound if missing or expired, or ErrSignupAlreadyFinalized if already created
 func (c SignupClient) Finalize(ctx context.Context, in db.FinalizeSignupInput, audit *db.AuditEventInput, firstUserOnly bool) (*Signup, error) {
 	return c.call(ctx, signupMethodFinalize, signupFinalizeReq{
 		Finalize:      in,

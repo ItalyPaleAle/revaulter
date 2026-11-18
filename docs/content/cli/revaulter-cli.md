@@ -489,9 +489,9 @@ After submitting a request, the CLI prints its verification code:
 Verification code: 🐙 🐷 🔥 (K7F 3QX)
 ```
 
-The web UI shows the same code on the request, as emojis by default: click them to see the code as text. Approve a request only if the codes match. The server can't see the code, so a request it made up shows a different one.
+The web UI shows the same code on the request, as emojis by default (click it to switch to text). Approve a request only if the codes match: because the code is encrypted end-to-end, a forged request will show a different code.
 
-To print only one of the two, set the `REVAULTER_VERIFICATION_CODE` environment variable to `emoji` or `text`. The `ssh-agent` command logs the code of each request.
+To print only one format, set `REVAULTER_VERIFICATION_CODE` to `emoji` or `text`. The `ssh-agent` command logs each request's code.
 
 ## How it works
 

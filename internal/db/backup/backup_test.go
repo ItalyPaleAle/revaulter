@@ -45,8 +45,6 @@ const (
 // canonicalFixture builds the canonical fixture used by the round-trip tests
 //
 // The values are chosen to exercise every supported columnKind: text, bool, uuid, json (jsonb on Postgres), int64, and nullable columns
-//
-// The fixture is at the latest schema level, with the columns of that level
 func canonicalFixture() fixtureBackup {
 	const ts = int64(1700000000)
 
@@ -74,12 +72,11 @@ func canonicalFixture() fixtureBackup {
 	}
 }
 
-// tableFixture builds a fixtureTable with the columns of the latest schema level, validating that each row has one value per column
 func tableFixture(name string, rows [][]any) fixtureTable {
 	return tableFixtureAtLevel(latestSchemaLevel, name, rows)
 }
 
-// tableFixtureAtLevel builds a fixtureTable with the columns of the schema level, validating that each row has one value per column
+// tableFixtureAtLevel builds a fixtureTable for level and checks each row's column count
 func tableFixtureAtLevel(level int, name string, rows [][]any) fixtureTable {
 	var spec tableSpec
 	for _, s := range tablesAtLevel(level) {
@@ -585,8 +582,7 @@ func newPostgresTestDB(t *testing.T) *db.DB {
 	return conn
 }
 
-// fixtureRow returns a row with the columns of the table at the schema level, in order, taking the values from the map
-// Every column of the table at that level must have a value
+// fixtureRow builds an ordered row slice for table at level from values, requiring every column
 func fixtureRow(t *testing.T, level int, table string, values map[string]any) []any {
 	t.Helper()
 
@@ -614,8 +610,7 @@ func TestRestoreBackupFromBeforeAMigrationThatDropsColumns_Postgres(t *testing.T
 	runRestoreBeforeDroppedColumns(t, newPostgresTestDB(t))
 }
 
-// runRestoreBeforeDroppedColumns restores a backup made at level 6, which has the request key columns that migration 7 drops
-// The restore must use the schema of level 6, and the migrations applied afterwards must transform the data
+// runRestoreBeforeDroppedColumns tests restoring a level-6 backup whose columns are dropped by migration 7
 func runRestoreBeforeDroppedColumns(t *testing.T, conn *db.DB) {
 	t.Helper()
 
@@ -704,7 +699,7 @@ func TestTableHistoryMatchesTheMigrations_Postgres(t *testing.T) {
 	runTableHistoryMatchesMigrations(t, newPostgresTestDB)
 }
 
-// runTableHistoryMatchesMigrations checks that tablesAtLevel returns the tables and columns a database has after each migration, so tables_gen.go is up to date
+// runTableHistoryMatchesMigrations checks tables_gen.go against the migrated schema at each level
 func runTableHistoryMatchesMigrations(t *testing.T, newDB func(t *testing.T) *db.DB) {
 	t.Helper()
 

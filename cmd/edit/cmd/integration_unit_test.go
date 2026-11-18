@@ -99,7 +99,6 @@ func TestFileWithChaCha20Poly1305WrappedKey(t *testing.T) {
 	require.Equal(t, []byte("hello"), got)
 }
 
-// TestFileKeyLabelComesFromTheFile checks that an existing file is read with the label recorded in its header, not with the one passed on the command line
 func TestFileKeyLabelComesFromTheFile(t *testing.T) {
 	srv, wrapper := newTestKeyWrapper(t)
 	path := filepath.Join(t.TempDir(), "notes.txt")
@@ -116,7 +115,7 @@ func TestFileKeyLabelComesFromTheFile(t *testing.T) {
 	err = file.Save([]byte("contents"))
 	require.NoError(t, err)
 
-	// Like "cat", which doesn't save, so the other label is only a warning
+	// Saving is false (as in "cat"), so a mismatched key label only logs a warning
 	reopened, got, err := openFile(ctx, testLogger(), wrapper, openOptions{
 		Path:      path,
 		Server:    srv.URL,
@@ -128,7 +127,6 @@ func TestFileKeyLabelComesFromTheFile(t *testing.T) {
 	require.Equal(t, "first-label", reopened.keyInfo.KeyLabel)
 }
 
-// TestWriteRotatesTheKey covers "write --rotate-key": the file gets a new key, wrapped with the new label, and the old key is never unwrapped
 func TestWriteRotatesTheKey(t *testing.T) {
 	srv, wrapper := newTestKeyWrapper(t)
 	path := filepath.Join(t.TempDir(), "notes.txt")
@@ -149,7 +147,6 @@ func TestWriteRotatesTheKey(t *testing.T) {
 	headerBefore, err := parseHeader(mustReadFile(t, path))
 	require.NoError(t, err)
 
-	// Rotating under a new label is allowed, unlike a plain write with that label
 	rotateOpts := openOptions{
 		Path:      path,
 		Server:    srv.URL,
@@ -171,7 +168,6 @@ func TestWriteRotatesTheKey(t *testing.T) {
 	require.Equal(t, revaulter.AlgorithmC20P, headerAfter.Revaulter.Algorithm)
 	require.NotEqual(t, headerBefore.Revaulter.WrappedKey, headerAfter.Revaulter.WrappedKey)
 
-	// The file opens with the new label, and a plain write with it now works
 	rotateOpts.RotateKey = false
 	_, got, err := openFile(ctx, testLogger(), wrapper, rotateOpts)
 	require.NoError(t, err)

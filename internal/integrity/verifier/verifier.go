@@ -23,9 +23,7 @@ type Options struct {
 	// Server is the Revaulter base URL (trailing slash optional, trimmed by Check)
 	Server string
 
-	// HTTPClient is the client used for all requests to Server
-	// Callers typically build one via NewHTTPClient
-	// nil defaults to http.DefaultClient
+	// HTTPClient is used for requests to Server (typically from NewHTTPClient, defaulting to http.DefaultClient)
 	HTTPClient *http.Client
 
 	// NoRekorFallback disables the live Rekor lookup
@@ -40,8 +38,7 @@ type Options struct {
 	// Leave empty to fall back to buildinfo.SigningRefPattern
 	SigningRefPattern string
 
-	// Logger is optional
-	// Nil silences per-file debug output
+	// Logger receives debug and info logs when non-nil
 	Logger *slog.Logger
 }
 
@@ -61,7 +58,7 @@ type SignatureIdentity struct {
 	Issuer  string
 }
 
-// Mismatch describes a file whose served content or headers diverge from what the signed manifest and the server's code define
+// Mismatch describes a served file whose content or security headers do not match expectations
 type Mismatch struct {
 	// Path of the file relative to the server's root, or "/" for the root page
 	Path string
@@ -69,11 +66,9 @@ type Mismatch struct {
 	Reason string
 	// Header is the name of the response header, when Reason is "header"
 	Header string
-	// Expected value
-	// When Reason is "header", it's already formatted for display: a quoted value, or a description of the accepted values
+	// Pre-formatted for display when Reason is "header"
 	Expected string
-	// Actual value
-	Actual string
+	Actual   string
 }
 
 // String returns a human-readable mismatch description
@@ -108,11 +103,8 @@ type integrityResponse struct {
 	Bundle   json.RawMessage `json:"bundle"`
 }
 
-// Check runs the full end-to-end verification flow against opts.Server
-// It returns an error only for operational/cryptographic failures
-// A signed manifest whose files merely diverge from what the server is currently serving is reported via Result.Mismatches with a nil error
-// Files are compared with the manifest, and so is the root page, which browsers load instead of /index.html
-// The security headers of each response are compared with the ones the server sends (see the webclient package)
+// Check verifies opts.Server's signed integrity manifest, served files (including "/"), and response security headers
+// Operational or signature failures return an error, while file or header mismatches are returned in Result.Mismatches
 func Check(ctx context.Context, opts Options) (*Result, error) {
 	server := strings.TrimSuffix(opts.Server, "/")
 	if server == "" {
@@ -261,9 +253,7 @@ func fetchIntegrity(ctx context.Context, client *http.Client, server string) (*i
 	return &res, nil
 }
 
-// verifyManifestFiles downloads each file listed in the manifest, hashes it, and compares it and its headers against the manifest entry
-// It also checks the root page against the index.html entry, since that's what browsers load
-// It returns the mismatch list (empty on success) plus any operational error
+// verifyManifestFiles checks every manifest file and "/" against the manifest and expected security headers
 func verifyManifestFiles(ctx context.Context, client *http.Client, log *slog.Logger, server string, manifest integrity.Manifest) ([]Mismatch, error) {
 	var (
 		mismatches []Mismatch
@@ -286,7 +276,7 @@ func verifyManifestFiles(ctx context.Context, client *http.Client, log *slog.Log
 		mismatches = append(mismatches, found...)
 	}
 
-	// Browsers load the app from "/", not "/index.html", so a server or proxy that cloaks by path could serve different content at each one
+	// Also verify "/" against index.html so a server or proxy cannot cloak the root page
 	if index == nil {
 		return nil, errors.New("manifest has no entry for index.html")
 	}
@@ -299,8 +289,7 @@ func verifyManifestFiles(ctx context.Context, client *http.Client, log *slog.Log
 	return mismatches, nil
 }
 
-// verifyServedFile fetches urlPath from the server and compares its content and headers with the manifest entry
-// urlPath is the entry's path, or "/" for the root page
+// verifyServedFile fetches urlPath (the manifest path or "/") and checks its size, SHA-256, and headers against f
 func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger, server string, urlPath string, f integrity.FileEntry) ([]Mismatch, error) {
 	fullURL := server + "/" + strings.TrimPrefix(urlPath, "/")
 	gotSha, gotSize, header, err := fetchRemoteFile(ctx, client, fullURL)
@@ -336,9 +325,7 @@ func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger
 	return mismatches, nil
 }
 
-// checkHeaders compares the security headers of the response for a file with the ones the server sends
-// displayPath is used in the mismatches, and entryPath (the file's path in the manifest) selects the rules
-// Headers that legitimately vary, such as Date or ETag, aren't checked
+// checkHeaders checks response security headers using rules for entryPath, reporting mismatches under displayPath
 func checkHeaders(displayPath string, entryPath string, header http.Header) []Mismatch {
 	var mismatches []Mismatch
 	add := func(name string, expected string) {
@@ -351,7 +338,6 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 		})
 	}
 
-	// Validate some security headers in responses
 	if !strings.EqualFold(headerValue(header, "X-Content-Type-Options"), webclient.ContentTypeOptions) {
 		add("X-Content-Type-Options", strconv.Quote(webclient.ContentTypeOptions))
 	}
@@ -364,7 +350,6 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 
 	mediaType, params, _ := mime.ParseMediaType(headerValue(header, "Content-Type"))
 	if webclient.IsHTMLPage(entryPath) {
-		// A page without its policy, or one that can be framed, loses the protections against injected content and clickjacking
 		if headerValue(header, "Content-Security-Policy") != webclient.ContentSecurityPolicy {
 			add("Content-Security-Policy", strconv.Quote(webclient.ContentSecurityPolicy))
 		}
@@ -378,12 +363,11 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 			add("Content-Type", strconv.Quote("text/html; charset=utf-8"))
 		}
 	} else if mediaType == "" || mediaType == "text/html" || mediaType == "application/xhtml+xml" {
-		// Only HTML pages get a Content-Security-Policy, so another file served as a page would run without one
+		// Non-HTML assets lack CSP headers, so reject responses served with an HTML or missing Content-Type
 		add("Content-Type", "a type that isn't an HTML page")
 	}
 
-	// Files without a content hash in their name can change in place, so browsers must revalidate them before reusing a stored copy
-	// Otherwise a tampered copy served during a compromise would stay in browsers after the server is restored
+	// Unhashed files must require revalidation so a compromised response cannot persist in browser caches
 	if !webclient.IsHashedAsset(entryPath) && !requiresRevalidation(headerValue(header, "Cache-Control")) {
 		add("Cache-Control", "no-cache or no-store")
 	}
@@ -391,12 +375,11 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 	return mismatches
 }
 
-// headerValue returns all values of a response header joined by ", "
 func headerValue(header http.Header, name string) string {
 	return strings.Join(header.Values(name), ", ")
 }
 
-// requiresRevalidation reports whether a Cache-Control value keeps browsers from reusing a stored response without asking the server
+// requiresRevalidation reports whether cacheControl contains a standalone no-cache or no-store directive
 func requiresRevalidation(cacheControl string) bool {
 	for directive := range strings.SplitSeq(cacheControl, ",") {
 		directive = strings.ToLower(strings.TrimSpace(directive))
@@ -408,8 +391,6 @@ func requiresRevalidation(cacheControl string) bool {
 	return false
 }
 
-// fetchRemoteFile downloads fullURL and returns the SHA-256 and size of the body, and the response headers
-// Bodies larger than maxDocumentSize are rejected
 func fetchRemoteFile(ctx context.Context, client *http.Client, fullURL string) (sha string, size int64, header http.Header, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {

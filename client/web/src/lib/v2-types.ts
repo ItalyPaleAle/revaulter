@@ -34,7 +34,6 @@ export type V2RequestEncEnvelope = {
 
 export type V2Operation = 'encrypt' | 'decrypt' | 'sign'
 
-/** How the requester authenticated */
 export type V2RequestorAuth = 'requestKey' | 'oidc'
 
 export type V2PendingRequestItem = {
@@ -101,8 +100,7 @@ export type V2PublishedSigningKey = {
     updatedAt: string
 }
 
-// Optional fields the client sends to authorize publishing a signing key
-// All four fields are required together
+// Anchor and key-possession signatures authorizing signing-key publication
 export type V2SigningKeyPublicationProof = {
     publicationPayload: string
     publicationSignatureEs384: string
@@ -162,9 +160,8 @@ export type V2AuthSessionInfo = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
-    // Epoch of the passkey the session signed in with, older than wrappedKeyEpoch if that passkey missed a password change
     credentialWrappedKeyEpoch: number
-    // Version of the user's pubkey bundle, or 0 for accounts created before v3 that haven't published their X-Wing request key yet
+    // User's pubkey bundle version (0 before v3 migration)
     pubkeyBundleVersion: number
 }
 
@@ -209,9 +206,7 @@ export type V2SessionResponse = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
-    // Epoch of the passkey the session signed in with, older than wrappedKeyEpoch if that passkey missed a password change
     credentialWrappedKeyEpoch: number
-    // Version of the user's pubkey bundle, or 0 for accounts created before v3 that haven't published their X-Wing request key yet
     pubkeyBundleVersion: number
 }
 

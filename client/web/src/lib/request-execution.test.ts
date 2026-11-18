@@ -1,0 +1,197 @@
+import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
+import { describe, expect, it } from 'vitest'
+
+import { decryptTransportEnvelope } from '$lib/crypto'
+import { buildTransportAAD } from '$lib/crypto-symmetric'
+import {
+    buildResponseEnvelope,
+    DETAIL_MISMATCH_MESSAGE,
+    decryptAndValidateRequestPayload,
+} from '$lib/request-execution'
+import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import type { V2PendingRequestItem, V2RequestDetail, V2RequestPayloadInner } from '$lib/v2-types'
+
+const USER_ID = 'user-1'
+const PRIMARY_KEY = new Uint8Array(32).fill(0x42)
+
+function makeListItem(overrides?: Partial<V2PendingRequestItem>): V2PendingRequestItem {
+    return {
+        state: '3f1c2a7e-5b6d-4e8f-9a0b-1c2d3e4f5a6b',
+        status: 'pending',
+        operation: 'encrypt',
+        userId: USER_ID,
+        keyLabel: 'my-key',
+        algorithm: 'A256GCM',
+        requestor: '127.0.0.1',
+        requestorAuth: 'requestKey',
+        date: 1_700_000_000,
+        expiry: 1_700_000_300,
+        ...overrides,
+    }
+}
+
+function makeRequestDetail(overrides?: Partial<V2RequestDetail>): V2RequestDetail {
+    return {
+        ...makeListItem(),
+        note: '',
+        oidcIssuer: '',
+        oidcSubject: '',
+        encryptedRequest: {
+            kemCiphertext: '',
+            nonce: '',
+            ciphertext: '',
+        },
+        ...overrides,
+    }
+}
+
+describe('decryptAndValidateRequestPayload', () => {
+    it('rejects a detail response that differs from the listed item', async () => {
+        const item = makeListItem()
+        const req = makeRequestDetail({ keyLabel: 'different-key' })
+
+        const res = await decryptAndValidateRequestPayload({
+            item,
+            req,
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+        expect(res).toEqual({
+            status: 'invalid',
+            message: DETAIL_MISMATCH_MESSAGE,
+        })
+    })
+
+    it('rejects a request whose envelope cannot be decrypted', async () => {
+        const item = makeListItem()
+        const req = makeRequestDetail()
+
+        const res = await decryptAndValidateRequestPayload({
+            item,
+            req,
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+        expect(res).toEqual({
+            status: 'invalid',
+            message: "This request can't be decrypted, so it can't be approved.",
+        })
+    })
+})
+
+describe('buildResponseEnvelope', () => {
+    const transportKeyPair = ml_kem768_x25519.keygen()
+    const clientTransportKey = bytesToBase64Url(transportKeyPair.publicKey)
+
+    it('encrypts and decrypts an AEAD value end-to-end', async () => {
+        const plaintext = new TextEncoder().encode('secret message')
+        const encryptReq = makeRequestDetail({ operation: 'encrypt', algorithm: 'A256GCM' })
+        const encryptInput: V2RequestPayloadInner = {
+            value: bytesToBase64Url(plaintext),
+            clientTransportKey,
+        }
+
+        const { envelope: encEnvelope, publicKey } = await buildResponseEnvelope({
+            req: encryptReq,
+            input: encryptInput,
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+        expect(publicKey).toBeUndefined()
+
+        const encPlainBytes = await decryptTransportEnvelope(
+            encryptReq.state,
+            transportKeyPair.secretKey,
+            encEnvelope,
+            buildTransportAAD(encryptReq.state, encryptReq.operation, encryptReq.algorithm)
+        )
+        const encResult = JSON.parse(new TextDecoder().decode(encPlainBytes)) as {
+            value: string
+            nonce: string
+            tag: string
+        }
+
+        const decryptReq = makeRequestDetail({ operation: 'decrypt', algorithm: 'A256GCM' })
+        const decryptInput: V2RequestPayloadInner = {
+            value: encResult.value,
+            nonce: encResult.nonce,
+            tag: encResult.tag,
+            clientTransportKey,
+        }
+        const { envelope: decEnvelope } = await buildResponseEnvelope({
+            req: decryptReq,
+            input: decryptInput,
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+
+        const decPlainBytes = await decryptTransportEnvelope(
+            decryptReq.state,
+            transportKeyPair.secretKey,
+            decEnvelope,
+            buildTransportAAD(decryptReq.state, decryptReq.operation, decryptReq.algorithm)
+        )
+        const decResult = JSON.parse(new TextDecoder().decode(decPlainBytes)) as { value: string }
+        expect(base64UrlToBytes(decResult.value)).toEqual(plaintext)
+    })
+
+    it('signs an Ed25519 message and returns the public key', async () => {
+        const signReq = makeRequestDetail({ operation: 'sign', algorithm: 'Ed25519' })
+        const signInput: V2RequestPayloadInner = {
+            value: bytesToBase64Url(new TextEncoder().encode('payload to sign')),
+            clientTransportKey,
+        }
+
+        const { envelope, publicKey } = await buildResponseEnvelope({
+            req: signReq,
+            input: signInput,
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+        expect(publicKey?.jwk.kty).toBe('OKP')
+        expect(publicKey?.pem).toContain('BEGIN PUBLIC KEY')
+
+        const plainBytes = await decryptTransportEnvelope(
+            signReq.state,
+            transportKeyPair.secretKey,
+            envelope,
+            buildTransportAAD(signReq.state, signReq.operation, signReq.algorithm)
+        )
+        const signed = JSON.parse(new TextDecoder().decode(plainBytes)) as {
+            signature: string
+            signingKeyId: string
+        }
+        expect(base64UrlToBytes(signed.signature).length).toBe(64)
+        expect(signed.signingKeyId.length).toBeGreaterThan(0)
+    })
+
+    it('rejects non-empty nonce on sign and encrypt requests', async () => {
+        const signReq = makeRequestDetail({ operation: 'sign', algorithm: 'Ed25519' })
+        await expect(
+            buildResponseEnvelope({
+                req: signReq,
+                input: {
+                    value: bytesToBase64Url(new Uint8Array(32)),
+                    nonce: bytesToBase64Url(new Uint8Array(12)),
+                    clientTransportKey,
+                },
+                userId: USER_ID,
+                primaryKey: PRIMARY_KEY,
+            })
+        ).rejects.toThrow('sign: nonce must be empty')
+
+        const encReq = makeRequestDetail({ operation: 'encrypt', algorithm: 'A256GCM' })
+        await expect(
+            buildResponseEnvelope({
+                req: encReq,
+                input: {
+                    value: bytesToBase64Url(new Uint8Array(16)),
+                    nonce: bytesToBase64Url(new Uint8Array(12)),
+                    clientTransportKey,
+                },
+                userId: USER_ID,
+                primaryKey: PRIMARY_KEY,
+            })
+        ).rejects.toThrow('encrypt: nonce must be empty')
+    })
+})

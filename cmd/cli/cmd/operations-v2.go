@@ -80,7 +80,7 @@ func (o *v2OperationCmd) Run(cmd *cobra.Command, args []string) error {
 		AdditionalData: payload.AdditionalData,
 		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
 			log.Info("Waiting for browser confirmation", slog.String("state", state))
-			// The code is printed even when logs are silenced, because the user needs it to check the request before approving it
+			// Print directly to stderr so the verification code is shown even when logs are silenced
 			fmt.Fprintln(os.Stderr, "Verification code: "+cliutil.FormatVerificationCode(code))
 		},
 	})

@@ -14,7 +14,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
-// testNonceB64 and testTagB64 are a 12-byte nonce and a 16-byte tag, base64url-encoded, which are the sizes A256GCM requires
+// Valid A256GCM nonce (12 bytes) and tag (16 bytes), base64url-encoded
 const (
 	testNonceB64 = "bm9uY2UtMTItYnl0"
 	testTagB64   = "dGFnLXNpeHRlZW4tYnl0ZQ"
@@ -429,7 +429,7 @@ func newEncryptResponse(t *testing.T, state, alg string) []byte {
 
 func TestEncryptFormatResultRewritesEnvelope(t *testing.T) {
 	f := newEncryptFlagsWithRequired(t)
-	// The response echoes the additional data of the request
+	// Match the "YWFk" additionalData in newEncryptResponse
 	err := f.AdditionalData.Set("YWFk")
 	require.NoError(t, err)
 	require.NoError(t, f.Validate())

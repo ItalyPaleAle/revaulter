@@ -19,7 +19,7 @@ func TestIsHashedAsset(t *testing.T) {
 		assert.True(t, IsHashedAsset(p), p)
 	}
 
-	// Files that keep their name across builds
+	// Non-hashed files and malformed names
 	for _, p := range []string{
 		"index.html",
 		"sw.js",

@@ -212,7 +212,7 @@ func TestParsePubkeyBundlePayloadRejectsMalformed(t *testing.T) {
 		{"wrong-key-order", "requestEncXwingPubkey=x\nuserId=u\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
 		{"missing-equals", "userId u\nrequestEncXwingPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
 		{"non-integer-version", "userId=u\nrequestEncXwingPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=nope"},
-		// The bodies of earlier versions share the domain-separation prefix, so the strict key check is what keeps the formats apart
+		// Legacy v1 and v2 bodies
 		{"v2-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=2"},
 		{"v1-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=1"},
 	}
@@ -288,14 +288,12 @@ func TestHybridBundleRoundTripAndTamper(t *testing.T) {
 	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, payload, sigEs, sigMl)
 	require.NoError(t, err)
 
-	// Swapping the request key inside the payload breaks both sigs
 	tamp := *payload
 	tamp.RequestEncXwingPubkey = "malicious"
 	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &tamp, sigEs, sigMl)
 	require.ErrorContains(t, err, "ES384")
 	require.ErrorContains(t, err, "ML-DSA-87")
 
-	// A claimed version other than the current one is rejected before any signature check
 	wrongV := *payload
 	wrongV.V = 2
 	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &wrongV, sigEs, sigMl)
@@ -357,7 +355,7 @@ func TestHybridVerifiersRejectLineBreaks(t *testing.T) {
 	require.NoError(t, err)
 	mlPubBytes := mlPriv.PublicKey().Bytes()
 
-	// The signatures cover the exact canonical message, so only the check of the fields can refuse it
+	// Sign the payload with the line break included so signature verification alone would pass
 	for _, lineBreak := range []string{"\n", "\r"} {
 		bundle := testBundlePayload()
 		bundle.RequestEncXwingPubkey = bundle.RequestEncXwingPubkey[:4] + lineBreak + bundle.RequestEncXwingPubkey[4:]

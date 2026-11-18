@@ -60,10 +60,7 @@ export function base64UrlToBytes(s?: string): Uint8Array {
     }
 }
 
-/**
- * Decodes a string that must be the canonical base64url encoding of the bytes, without padding, and throws otherwise
- * Signatures cover some of these strings exactly, so other encodings of the same bytes are refused: padding, the standard alphabet, whitespace, and non-zero trailing bits
- */
+/** Decodes unpadded canonical base64url, rejecting padding, whitespace, standard base64 chars, and non-zero trailing bits */
 export function canonicalBase64UrlToBytes(s: string): Uint8Array {
     if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
         throw new Error('Invalid encoding: expected canonical base64url without padding')

@@ -127,7 +127,6 @@ func TestMiddlewareRateLimit_FailsClosed(t *testing.T) {
 func TestMiddlewareRateLimit_CountsIPv6ClientsByPrefix(t *testing.T) {
 	router, handlerCalls := newRateLimitTestRouter(t, 1, nil)
 
-	// Two addresses in the same /64 share a budget, and another /64 has its own
 	first := performRateLimitRequest(t, router, "[2001:db8:1:2::1]:1001", "")
 	samePrefix := performRateLimitRequest(t, router, "[2001:db8:1:2:ffff::9]:1001", "")
 	otherPrefix := performRateLimitRequest(t, router, "[2001:db8:1:3::1]:1001", "")
@@ -182,7 +181,6 @@ func TestMiddlewareUserRateLimit_CountsBySignedInUser(t *testing.T) {
 		return w.Code
 	}
 
-	// Users behind the same address have separate budgets
 	require.Equal(t, http.StatusOK, do("user-alice"))
 	require.Equal(t, http.StatusOK, do("user-bob"))
 	require.Equal(t, http.StatusTooManyRequests, do("user-alice"))

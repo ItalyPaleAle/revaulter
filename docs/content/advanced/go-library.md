@@ -95,7 +95,7 @@ client, err := revaulter.New(revaulter.Options{
 
 ## Verification codes
 
-Every request carries a random verification code, which the web UI shows on the request. Show it to the user too, so they can check that the request they approve is the one your application made:
+Every request carries a random verification code, which the web UI displays on the request card. Show it to the user so they can confirm that the request they approve matches the one your application sent:
 
 ```go
 client, err := revaulter.New(revaulter.Options{
@@ -179,4 +179,4 @@ err = key.Verify(revaulter.VerifyRequest{Message: manifest, Signature: signature
 
 `key.PublicKey` is a standard `*ecdsa.PublicKey` or `ed25519.PublicKey`, so you can also pass it to other libraries.
 
-Unpublishing or deleting a key in the web interface makes an honest server stop serving it. A compromised server could keep serving it with its original proof, so a verifier that must stop trusting a key should remove it from its own configuration as well.
+Unpublishing or deleting a key in the web UI stops an honest server from serving it. Because publication proofs do not expire, a compromised server could keep serving a key with its original proof. Verifiers that must stop trusting a key should also remove it from their configuration.

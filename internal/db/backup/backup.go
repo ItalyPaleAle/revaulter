@@ -49,7 +49,7 @@ func runBackup(ctx context.Context, tx adapter.Querier, w io.Writer) error {
 		return fmt.Errorf("reading source schema level: %w", err)
 	}
 
-	// A database migrated by a newer binary may have tables and columns this binary doesn't know about, which the backup would leave out
+	// Refuse schemas newer than latestSchemaLevel to avoid omitting unknown tables or columns
 	if level > latestSchemaLevel {
 		return fmt.Errorf("the database is at schema level %d, but this binary only knows up to level %d: use a newer binary to back it up", level, latestSchemaLevel)
 	}

@@ -141,7 +141,7 @@ describe('hybrid attestation signatures', () => {
     })
 
     it('produces a stable canonical pubkey bundle body with ordered key=value lines', () => {
-        // This must byte-match the expected body in pkg/protocolv2/anchor_test.go TestPubkeyBundlePayloadCanonicalBody (modulo values)
+        // Must match internal/protocolv2/anchor_test.go TestPubkeyBundlePayloadCanonicalBody
         const payload: PubkeyBundlePayload = {
             userId: 'u-1',
             requestEncXwingPubkey: 'xwing',

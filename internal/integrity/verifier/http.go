@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// maxDocumentSize is the largest response body read from the server, for each document
-const maxDocumentSize = 5 << 20
+const maxDocumentSize = 5 << 20 // 5MB
 
 // Sentinel errors that callers can detect with errors.Is
 var (
@@ -97,7 +96,6 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	return nil
 }
 
-// readLimitedBody reads a response body, failing with ErrDocumentTooLarge if it's larger than maxDocumentSize
 func readLimitedBody(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxDocumentSize+1))
 	if err != nil {

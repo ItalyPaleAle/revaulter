@@ -139,7 +139,7 @@ type Config struct {
 	// Instance-wide secret to derive encryption keys.
 	// It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`.
 	//
-	// IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you s rotate it, plan on every user re-registering from scratch.
+	// IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you must rotate it, plan on every user re-registering from scratch.
 	//
 	// Note: this value is NOT used to encrypt anything server-side: all request payloads and responses are end-to-end encrypted in the browser, and the server only stores opaque envelopes.
 	// +required
@@ -317,11 +317,10 @@ func (c *Config) GetWebhookOpts(log *slog.Logger) webhook.NewWebhookOpts {
 	}
 }
 
-// Validate the configuration and performs some sanitization
-// recommendedSecretLength is the length, in characters, that secretKey should have and sessionSigningKey must have
-// It's a length rather than an amount of randomness, so the docs recommend generating both with `openssl rand -base64 32`
+// recommendedSecretLength is the character length recommended for secretKey and required for sessionSigningKey
 const recommendedSecretLength = 32
 
+// Validate the configuration and performs some sanitization
 func (c *Config) Validate(logger *slog.Logger) error {
 	// Check required variables
 	if c.DatabaseDSN == "" {
@@ -358,8 +357,7 @@ func (c *Config) Validate(logger *slog.Logger) error {
 		return err
 	}
 
-	// The secret key can't be changed without making every account unusable, so instances created with a shorter one keep working, with a warning
-	// The PRF salt, which the login flow returns to anyone, is derived from it, so a guessable secret key can be brute-forced offline
+	// Changing secretKey breaks existing accounts, so shorter keys from older installs only warn
 	if len(c.SecretKey) < 20 {
 		return errors.New("secret key is too short: must be at least 20 characters")
 	}

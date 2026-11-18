@@ -244,7 +244,7 @@ test('a passkey added from a passkey that missed a password change keeps the old
         await manager.setActive(thirdId)
         await addPasskeyThroughSettings(page, manager, 'Third Passkey')
 
-        // The third passkey is wrapped with the old password, so settings show it as not updated, like the second one
+        // Both the second and third passkeys show as stale
         await openSettingsTab(page, 'Passkeys')
         const staleNotice = 'Not updated by your last password change'
         await expect(
@@ -256,7 +256,6 @@ test('a passkey added from a passkey that missed a password change keeps the old
         await expect(page.getByText(staleNotice)).toHaveCount(2)
         await page.getByRole('button', { name: 'Close settings' }).click()
 
-        // And it unlocks with the old password
         await signOutThroughUI(page)
         await signInWithAuthenticator(page, manager, thirdId)
         await expect(page.getByRole('heading', { name: 'Unlock with your password' })).toBeVisible()

@@ -157,7 +157,7 @@ databaseDSN:
 ##   Instance-wide secret to derive encryption keys.
 ##   It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`.
 ##
-##   IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you s rotate it, plan on every user re-registering from scratch.
+##   IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you must rotate it, plan on every user re-registering from scratch.
 ##
 ##   Note: this value is NOT used to encrypt anything server-side: all request payloads and responses are end-to-end encrypted in the browser, and the server only stores opaque envelopes.
 ## Required

@@ -1,6 +1,6 @@
 import type { V2PendingRequestItem, V2RequestDetail } from '$lib/v2-types'
 
-// Fields of a request that the approval card and its details show, besides the user ID
+// Request fields shown in the approval card and details modal (userId is checked separately)
 const SHOWN_FIELDS = [
     'state',
     'operation',
@@ -16,9 +16,8 @@ const SHOWN_FIELDS = [
 ] as const
 
 /**
- * Returns the name of the first field that differs between the listed request the user sees and the request that is decrypted and executed, or null if they match.
- * The card is rendered from the list, while the request comes from another endpoint: a server that sent different values could get the user to approve an operation other than the one shown.
- * The user ID must also be the signed-in user's, since keys are derived from it.
+ * Returns the first field where the fetched request detail differs from the listed item (or `userId`), or null if they match
+ * Prevents a server from displaying one request in the list while returning another for execution
  */
 export function findRequestDetailMismatch(
     shown: V2PendingRequestItem,

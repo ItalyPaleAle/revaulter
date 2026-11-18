@@ -11,8 +11,7 @@ import (
 //go:embed v2.9.0-compat-vectors.json
 var v290CompatVectorsJSON []byte
 
-// V290OperationVector is the result of an encrypt operation made by v2.9.0, with the output revaulter-cli v2.9.0 printed for it
-// Binary values are base64url-encoded
+// V290OperationVector holds a v2.9.0 encrypt vector and its CLI JSON output (binary fields are base64url-encoded)
 type V290OperationVector struct {
 	Name           string `json:"name"`
 	UserID         string `json:"userId"`

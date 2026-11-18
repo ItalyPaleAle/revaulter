@@ -44,7 +44,6 @@ func TestNewPrivateTempDir(t *testing.T) {
 			require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 		}
 
-		// Another open file can't take the lock while the session holds it
 		require.NotNil(t, dir.lock)
 		f, err := os.OpenFile(filepath.Join(dir.path, tempDirLockName), os.O_RDWR, 0)
 		require.NoError(t, err)
@@ -65,7 +64,6 @@ func TestRemoveStaleTempDirs(t *testing.T) {
 	base := t.TempDir()
 	old := time.Now().Add(-2 * staleTempDirMinAge)
 
-	// newTempDir creates a directory like the ones sessions create, with an unlocked lock file of the given age if lockAge isn't zero
 	newTempDir := func(name string, lockAge time.Time) string {
 		path := filepath.Join(base, name)
 		require.NoError(t, os.Mkdir(path, 0o700))
@@ -85,7 +83,6 @@ func TestRemoveStaleTempDirs(t *testing.T) {
 	noLockFile := newTempDir(tempDirPrefix+"no-lock-file", time.Time{})
 	otherPrefix := newTempDir("other-stale", old)
 
-	// A session that is still running holds the lock
 	running, err := newPrivateTempDir(testLogger(), []string{base})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -109,7 +106,6 @@ func TestRemoveStaleTempDirsSkipsSymlinks(t *testing.T) {
 
 	base := t.TempDir()
 
-	// The target looks like a directory left behind, but it's only reachable through the link
 	target := filepath.Join(t.TempDir(), "target")
 	require.NoError(t, os.Mkdir(target, 0o700))
 	lockPath := filepath.Join(target, tempDirLockName)
@@ -140,7 +136,6 @@ func TestWipeFile(t *testing.T) {
 func TestWipeFiles(t *testing.T) {
 	dir := t.TempDir()
 
-	// The file the editor works on, a backup it saved next to it, and a file in a subdirectory
 	files := map[string]string{
 		"notes.txt":         "secret contents",
 		"notes.txt~":        "older secret contents",
@@ -152,7 +147,6 @@ func TestWipeFiles(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	}
 
-	// A file outside the directory, reachable through a symbolic link, must not be touched
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	require.NoError(t, os.WriteFile(outside, []byte("unrelated"), 0o600))
 	if runtime.GOOS != "windows" {

@@ -7,35 +7,18 @@ import PasskeyConfirmModal from '$components/PasskeyConfirmModal.svelte'
 import ReadyView from '$components/ReadyView.svelte'
 import UpdateAvailable from '$components/UpdateAvailable.svelte'
 import { appVersion, getServerVersion, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
-import { argon2idCost } from '$lib/argon2id-cost'
+import { parseWrappedPrimaryKeyEnvelope } from '$lib/crypto'
+import { type AnchorKeyPair, anchorFingerprint, PUBKEY_BUNDLE_VERSION } from '$lib/crypto-anchor'
 import {
-    computeSigningKeyThumbprint,
-    deriveSigningKeyPair,
-    deriveWrappingKey,
-    generatePrimaryKey,
-    parseWrappedPrimaryKeyEnvelope,
-    signingJwkToPem,
-    signingJwkToSshPublicKey,
-    signSigningKeyPossession,
-    unwrapPrimaryKey,
-    wrapPrimaryKey,
-} from '$lib/crypto'
-import {
-    type AnchorKeyPair,
-    anchorEs384JwkToString,
-    anchorFingerprint,
-    anchorMldsa87PubToString,
-    generateAnchorKeyPair,
-    PUBKEY_BUNDLE_VERSION,
-    SIGNING_KEY_PUBLICATION_VERSION,
-    serializeAnchorSecret,
-    signCredentialAttestationHybrid,
-    signSigningKeyPublicationHybrid,
-    signWrappedKeyUpdateHybrid,
-    unwrapAnchorKey,
-    wrapAnchorKey,
-} from '$lib/crypto-anchor'
-import { KEY_LABEL_RULES, normalizeKeyLabel } from '$lib/key-label'
+    createAddPasskeyBundle,
+    createSigningKeyPublicationProof,
+    createSignupKeyBundle,
+    deriveSigningKeyMaterial,
+    signWrappedKeysUpdate,
+    unwrapKeysWithPassword,
+    unwrapKeysWithPrf,
+    wrapKeysForPasswordChange,
+} from '$lib/key-ceremonies'
 import { ResponseNotOkError } from '$lib/request'
 import { findStoredKeyMismatches, type StoredKeysCheck, signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
@@ -69,7 +52,6 @@ import {
     v2UpdateWrappedKey,
 } from '$lib/v2-api'
 import type {
-    Argon2idCost,
     DerivedSigningKey,
     V2AuthSessionInfo,
     V2CredentialItem,
@@ -111,8 +93,7 @@ let allowedIpsText = $state('')
 let settingsBusy = $state(false)
 let settingsError = $state<string | null>(null)
 let settingsSuccess = $state<string | null>(null)
-// Set while the user confirms a sensitive action with a passkey
-// Message of the passkey dialog, which is shown while the browser asks for a passkey
+// Message shown in the passkey modal while a WebAuthn prompt is active
 let passkeyPrompt = $state<string | null>(null)
 const authErrorHelpHref = $derived(authError === signupMissingPrfError ? prfHelpHref : null)
 const settingsErrorHelpHref = $derived(settingsError === addPasskeyMissingPrfError ? prfHelpHref : null)
@@ -284,10 +265,9 @@ async function checkStoredKeys() {
         }
         localAnchorFingerprint = fingerprint
 
-        // Accounts created before v3 have no X-Wing request key yet, so clients can't encrypt requests to them until it's published
-        // The server only accepts a bundle signed by the anchor stored at signup, and only once
+        // Backfill the v3 X-Wing pubkey bundle for accounts created before v3
         if (session && session.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
-            // If the server stores another anchor, it would pair the published key with that anchor, so the mismatch is shown instead
+            // Verify the server's anchor matches ours before publishing a key under it
             if (serverFingerprint !== fingerprint) {
                 storedKeysCheck = { status: 'mismatch', problems: ['anchor fingerprint'] }
                 return
@@ -302,8 +282,7 @@ async function checkStoredKeys() {
                     pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
                 })
             } catch (err) {
-                // The server refuses the bundle when it stores another request key (409), or when the anchor it stores didn't sign it (400)
-                // Both mean that the keys the server stores don't match the passkey, and retrying won't change that
+                // 409 (bundle already exists) and 400 (bad anchor signature) both indicate a permanent key mismatch
                 if (err instanceof ResponseNotOkError && (err.statusCode === 409 || err.statusCode === 400)) {
                     if (run === storedKeysCheckRun) {
                         storedKeysCheck = {
@@ -373,7 +352,6 @@ function sessionLabel() {
     return session.displayName.trim() || session.userId
 }
 
-// Asks the user to sign in with a passkey, showing the passkey dialog while the browser asks for it
 async function signInWithPasskey() {
     passkeyPrompt = 'Use your passkey to sign in.'
     try {
@@ -429,24 +407,15 @@ async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-requ
         }
 
         // No password required — unwrap immediately with PRF only
-        const { wrappingKeyBytes } = await deriveWrappingKey({
+        const unwrapped = await unwrapKeysWithPrf({
             prfSecret: assertion.prfSecret,
             userId: finish.session.userId,
-        })
-        primaryKey = await unwrapPrimaryKey({
-            wrapped: finish.wrappedPrimaryKey,
-            wrappingKeyBytes,
-            userId: finish.session.userId,
+            wrappedPrimaryKey: finish.wrappedPrimaryKey,
+            wrappedAnchorKey: loginWrappedAnchorKey,
         })
 
-        // Also unwrap the hybrid anchor so subsequent credential-add flows can sign attestations
-        if (loginWrappedAnchorKey) {
-            sessionAnchor = await unwrapAnchorKey({
-                wrapped: loginWrappedAnchorKey,
-                wrappingKeyBytes,
-                userId: finish.session.userId,
-            })
-        }
+        primaryKey = unwrapped.primaryKey
+        sessionAnchor = unwrapped.anchor
         loginWrappedPrimaryKey = null
         loginWrappedAnchorKey = null
     } else {
@@ -467,48 +436,16 @@ async function unlockWithPassword(password: string) {
         throw new Error('Missing local key material')
     }
 
-    // Note: we are not trimming or otherwise normalizing the password as we must accept it as-is to ensure consistent key derivation
-    if (password === '') {
-        throw new Error('Password is required')
-    }
-
-    // Parse Argon2id params from the wrapped-key envelope
-    const envelope = parseWrappedPrimaryKeyEnvelope(wrappedPrimaryKey)
-    if (!envelope.argon2id) {
-        throw new Error('Wrapped key envelope is missing Argon2id parameters')
-    }
-
-    const argon2idSalt = base64UrlToBytes(envelope.argon2id.salt)
-    const envelopeArgon2idCost: Argon2idCost = {
-        m: envelope.argon2id.m,
-        t: envelope.argon2id.t,
-        p: envelope.argon2id.p,
-    }
-
-    // Derive the wrapping key using Argon2id-stretched password as HKDF salt
-    const { wrappingKeyBytes } = await deriveWrappingKey({
+    const unwrapped = await unwrapKeysWithPassword({
         prfSecret,
         userId: session.userId,
         password,
-        argon2idSalt,
-        argon2idCost: envelopeArgon2idCost,
+        wrappedPrimaryKey,
+        wrappedAnchorKey,
     })
 
-    // Unwrap — success proves the password is correct (replaces canary)
-    primaryKey = await unwrapPrimaryKey({
-        wrapped: wrappedPrimaryKey,
-        wrappingKeyBytes,
-        userId: session.userId,
-    })
-
-    // Unwrap the hybrid anchor secret too. Without it the session cannot add new credentials.
-    if (wrappedAnchorKey) {
-        sessionAnchor = await unwrapAnchorKey({
-            wrapped: wrappedAnchorKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-    }
+    primaryKey = unwrapped.primaryKey
+    sessionAnchor = unwrapped.anchor
 
     loginWrappedKeyStale = false
 
@@ -628,74 +565,19 @@ async function doSetPassword() {
     authError = null
 
     try {
-        // Generate a random primary key and a fresh hybrid anchor (the user's long-lived identity root)
-        const pk = await generatePrimaryKey()
-        const anchor = await generateAnchorKeyPair()
-
-        // Derive wrapping key (with optional Argon2id if password is set)
         const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+            primaryKey: pk,
+            anchor,
+            finalizePayload,
+        } = await createSignupKeyBundle({
             prfSecret,
             userId: session.userId,
             password: passwordInput || undefined,
-            argon2idCost: passwordInput ? argon2idCost : undefined,
-        })
-
-        // Wrap the primary key
-        const wrapped = await wrapPrimaryKey({
-            primaryKey: pk,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!passwordInput,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        })
-
-        // Wrap the anchor secret blob using the same wrapping key
-        const anchorSecret = await serializeAnchorSecret(anchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-
-        // Canonical wire strings for the anchor pubkeys — signed by the anchor and also stored on the user row.
-        const anchorEs384Str = anchorEs384JwkToString(anchor.es384.publicKeyJwk)
-        const anchorMldsa87Str = anchorMldsa87PubToString(anchor.mldsa87.publicKey)
-
-        // Derive the request encryption key from the primary key, and sign the pubkey bundle that covers it
-        // The CLI pins the anchor and verifies these signatures on every request
-        const bundle = await signRequestEncKeyBundle({
-            userId: session.userId,
-            primaryKey: pk,
-            anchor,
-        })
-
-        // Sign the first-credential attestation with the fresh anchor.
-        const attestSig = await signCredentialAttestationHybrid(anchor, {
-            userId: session.userId,
             credentialId: sessionCredentialId,
             credentialPublicKeyHash: pendingCredentialPublicKeyHash,
-            wrappedKeyEpoch: 1,
-            createdAt: Math.floor(Date.now() / 1000),
         })
 
-        const finalize = await v2FinalizeSignup({
-            requestEncXwingPubkey: bundle.requestEncXwingPubkey,
-            wrappedPrimaryKey: wrapped,
-            anchorEs384PublicKey: anchorEs384Str,
-            anchorMldsa87PublicKey: anchorMldsa87Str,
-            pubkeyBundleSignatureEs384: bundle.sigEs384,
-            pubkeyBundleSignatureMldsa87: bundle.sigMldsa87,
-            pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
-            wrappedAnchorKey: wrappedAnchor,
-            attestationPayload: attestSig.canonicalBody,
-            attestationSignatureEs384: attestSig.sigEs384,
-            attestationSignatureMldsa87: attestSig.sigMldsa87,
-        })
+        const finalize = await v2FinalizeSignup(finalizePayload)
         if (finalize.session) {
             session = toSessionResponse(finalize.session)
         }
@@ -888,30 +770,21 @@ async function doDeriveSigningKey(label: string, algorithm: string): Promise<Der
         throw new Error('Missing local key material')
     }
 
-    // Derive from the canonical label, which is the one the server stores and the CLI sends in sign requests
-    const keyLabel = normalizeKeyLabel(label)
-    if (!keyLabel) {
-        throw new Error(KEY_LABEL_RULES)
-    }
-
-    const { publicJwk } = await deriveSigningKeyPair({
+    const derived = await deriveSigningKeyMaterial({
         userId: session.userId,
-        keyLabel,
-        algorithm,
         primaryKey,
+        label,
+        algorithm,
     })
-    const [id, pem] = await Promise.all([computeSigningKeyThumbprint(publicJwk), signingJwkToPem(publicJwk)])
-    const sshPublicKey =
-        algorithm === 'Ed25519ph' ? '' : signingJwkToSshPublicKey(publicJwk, `${keyLabel}-${algorithm}`)
 
     // Attempt to register the derived key as unpublished
     // If a row already exists for this (algorithm, keyLabel) the server returns 409 and we treat that as a no-op since the caller just needs the derived material returned
     try {
         await v2CreateSigningKey({
-            algorithm,
-            keyLabel,
-            jwk: publicJwk,
-            pem,
+            algorithm: derived.algorithm,
+            keyLabel: derived.keyLabel,
+            jwk: derived.jwk,
+            pem: derived.pem,
             published: false,
         })
     } catch (err) {
@@ -923,14 +796,14 @@ async function doDeriveSigningKey(label: string, algorithm: string): Promise<Der
 
     // Versions before the label was canonicalized in the browser derived keys from the label as typed, while the server stored it in lowercase
     // A stored row with a different ID holds one of those keys, which sign requests never use
-    const stored = signingKeys.find((k) => k.algorithm === algorithm && k.keyLabel === keyLabel)
-    if (stored && stored.id !== id) {
+    const stored = signingKeys.find((k) => k.algorithm === derived.algorithm && k.keyLabel === derived.keyLabel)
+    if (stored && stored.id !== derived.id) {
         throw new Error(
-            `The stored ${algorithm} key "${keyLabel}" doesn't match the key derived from this label. It was probably created by an older version of Revaulter from a label with uppercase letters. Delete it, then derive the key again.`
+            `The stored ${derived.algorithm} key "${derived.keyLabel}" doesn't match the key derived from this label. It was probably created by an older version of Revaulter from a label with uppercase letters. Delete it, then derive the key again.`
         )
     }
 
-    return { keyLabel, algorithm, jwk: publicJwk, pem, sshPublicKey, id }
+    return derived
 }
 
 async function doPublishSigningKey(derived: DerivedSigningKey) {
@@ -949,40 +822,13 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
 
         let proof: V2SigningKeyPublicationProof | undefined
         if (needsFreshProof) {
-            const signed = await signSigningKeyPublicationHybrid(sessionAnchor, {
+            proof = await createSigningKeyPublicationProof({
+                anchor: sessionAnchor,
                 userId: session.userId,
-                algorithm: derived.algorithm,
-                keyLabel: derived.keyLabel,
-                keyId: derived.id,
-                wrappedKeyEpoch: session.wrappedKeyEpoch,
-                createdAt: Math.floor(Date.now() / 1000),
-                v: SIGNING_KEY_PUBLICATION_VERSION,
-            })
-
-            // The signing key also signs the payload, which proves to the server that this user holds its private key
-            const { secretKey } = await deriveSigningKeyPair({
-                userId: session.userId,
-                keyLabel: derived.keyLabel,
-                algorithm: derived.algorithm,
                 primaryKey,
+                derived,
+                wrappedKeyEpoch: session.wrappedKeyEpoch,
             })
-            let possessionSignature: string
-            try {
-                possessionSignature = await signSigningKeyPossession({
-                    algorithm: derived.algorithm,
-                    secretKey,
-                    canonicalBody: signed.canonicalBody,
-                })
-            } finally {
-                secretKey.fill(0)
-            }
-
-            proof = {
-                publicationPayload: signed.canonicalBody,
-                publicationSignatureEs384: signed.sigEs384,
-                publicationSignatureMldsa87: signed.sigMldsa87,
-                possessionSignature,
-            }
         }
 
         if (known) {
@@ -1090,56 +936,22 @@ async function doAddPasskey(name: string) {
             throw new Error('Authenticator did not return PRF output for the new credential')
         }
 
-        // Derive the wrapping key for the new credential, re-using the current session password (if any) so all passkeys added while signed in share the same password gate
-        const password = sessionPassword ?? undefined
-        const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+        const bundle = await createAddPasskeyBundle({
             prfSecret: prfAssertion.prfSecret,
             userId: session.userId,
-            password,
-            argon2idCost: password ? argon2idCost : undefined,
-        })
-
-        const wrapped = await wrapPrimaryKey({
             primaryKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!password,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        })
-
-        // Wrap a copy of the anchor secret with the new credential's wrapping key so the user can sign in with it later.
-        const anchorSecret = await serializeAnchorSecret(sessionAnchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-
-        // Sign an attestation binding this credential to the user's existing anchor.
-        // The new passkey is wrapped with the password of the passkey this session signed in with, so it takes that passkey's epoch
-        // If that passkey missed a password change, the new one then shows as not updated by it too
-        const attestSig = await signCredentialAttestationHybrid(sessionAnchor, {
-            userId: session.userId,
+            anchor: sessionAnchor,
+            password: sessionPassword ?? undefined,
             credentialId: cred.id,
             credentialPublicKeyHash: cred.publicKeyHash,
             wrappedKeyEpoch: session.credentialWrappedKeyEpoch,
-            createdAt: Math.floor(Date.now() / 1000),
         })
 
         await v2AddCredentialFinish({
             challengeId: begin.challengeId,
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
             credentialName: name,
-            wrappedPrimaryKey: wrapped,
-            wrappedAnchorKey: wrappedAnchor,
-            attestationPayload: attestSig.canonicalBody,
-            attestationSignatureEs384: attestSig.sigEs384,
-            attestationSignatureMldsa87: attestSig.sigMldsa87,
+            ...bundle,
         })
         await doLoadCredentials()
         settingsSuccess = 'Passkey added.'
@@ -1199,47 +1011,28 @@ async function doChangePassword(password: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+        const { wrappedPrimaryKey, wrappedAnchorKey } = await wrapKeysForPasswordChange({
             prfSecret,
             userId: session.userId,
-            password: password || undefined,
-            argon2idCost: password ? argon2idCost : undefined,
-        })
-
-        const wrapped = await wrapPrimaryKey({
             primaryKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!password,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        })
-
-        // The wrapped primary key lives on the specific credential that signed us in, not on the user record
-        const anchorSecret = await serializeAnchorSecret(sessionAnchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
-            userId: session.userId,
+            anchor: sessionAnchor,
+            password: password || undefined,
         })
 
         // Confirm with the passkey the user signed in with, then sign the new wrappers with the anchor, binding them to the confirmation
         const { reauth, challenge } = await confirmWithPasskey('update-wrapped-key')
-        const sig = await signWrappedKeyUpdateHybrid(sessionAnchor, {
+        const sig = await signWrappedKeysUpdate({
+            anchor: sessionAnchor,
             userId: session.userId,
             credentialId: sessionCredentialId,
-            wrappedPrimaryKey: wrapped,
-            wrappedAnchorKey: wrappedAnchor,
+            wrappedPrimaryKey,
+            wrappedAnchorKey,
             challenge,
         })
         await v2UpdateWrappedKey({
             credentialId: sessionCredentialId,
-            wrappedPrimaryKey: wrapped,
-            wrappedAnchorKey: wrappedAnchor,
+            wrappedPrimaryKey,
+            wrappedAnchorKey,
             advanceEpoch: true,
             signatureEs384: sig.sigEs384,
             signatureMldsa87: sig.sigMldsa87,

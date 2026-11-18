@@ -6,10 +6,7 @@ import { bytesToHex, hexToBytes } from '@noble/curves/utils.js'
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { describe, expect, it } from 'vitest'
 
-/**
- * X-Wing (MLKEM768-X25519) known-answer tests from draft-ietf-hpke-pq, shared with internal/xwing/xwing_test.go
- * The browser uses noble's implementation and Go clients use internal/xwing, so both must pass the same vectors
- */
+/** X-Wing (MLKEM768-X25519) known-answer tests from draft-ietf-hpke-pq, shared with internal/xwing/xwing_test.go */
 const vectorsPath = join(dirname(fileURLToPath(import.meta.url)), '../../../../testdata/xwing-vectors.json')
 const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8')) as {
     vectors: {
@@ -22,7 +19,6 @@ const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8')) as {
     }[]
 }
 
-// Encodings of X25519 points of low order, shared with internal/xwing/xwing_test.go
 const lowOrderPoints = (
     JSON.parse(
         readFileSync(
@@ -39,7 +35,6 @@ describe('X-Wing vectors', () => {
 
     for (const tc of vectors.vectors) {
         it(tc.name, () => {
-            // The private key is the seed
             const { secretKey, publicKey } = ml_kem768_x25519.keygen(hexToBytes(tc.seed))
             expect(bytesToHex(secretKey)).toBe(tc.seed)
             expect(bytesToHex(publicKey)).toBe(tc.publicKey)
@@ -74,7 +69,7 @@ describe('X-Wing vectors', () => {
     }
 
     it('returns a different secret for an altered ML-KEM ciphertext, like Go', () => {
-        // ML-KEM returns a secret that doesn't match for an altered ciphertext, so the AEAD that follows fails
+        // ML-KEM uses implicit rejection rather than throwing on tampered ciphertexts
         const tc = vectors.vectors[0]
         for (const offset of [0, 500, 1087]) {
             const ciphertext = hexToBytes(tc.ciphertext)

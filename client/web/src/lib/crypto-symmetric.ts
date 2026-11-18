@@ -22,7 +22,7 @@ export async function performAesGcmOperation(params: {
     ])
 
     // Use the supplied nonce when present, otherwise generate one for encryption callers
-    // WebCrypto accepts an IV of any length, so the size is checked here
+    // WebCrypto AES-GCM does not enforce a 12-byte IV
     const nonce = params.nonce ?? crypto.getRandomValues(new Uint8Array(AEAD_NONCE_LENGTH['aes-256-gcm']))
     assertNonceLength('aes-256-gcm', nonce)
 
@@ -36,7 +36,7 @@ export async function performAesGcmOperation(params: {
         return new Uint8Array(res)
     }
 
-    // WebCrypto expects ciphertext and tag in a single buffer, and takes its last 16 bytes as the tag whatever the tag's length, so the tag is checked before combining
+    // WebCrypto expects ciphertext || tag in one buffer and slices the last 16 bytes as the tag
     const combined = combineCiphertextAndTag(params.value, params.tag)
 
     try {
@@ -54,10 +54,7 @@ export async function performAesGcmOperation(params: {
     }
 }
 
-/**
- * Splits a combined AEAD output (ciphertext || tag) into ciphertext and tag segments
- * Works for AES-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305, since all of them append a 16-byte tag
- */
+/** Splits ciphertext || tag into separate data and tag slices */
 export function splitAeadCiphertextAndTag(ciphertextWithTag: Uint8Array, tagLen = AEAD_TAG_LENGTH) {
     if (ciphertextWithTag.length < tagLen) {
         throw new Error('Ciphertext is too short')
@@ -84,11 +81,7 @@ export async function performChaCha20Poly1305Operation(params: {
     return performChaChaOperation('chacha20-poly1305', params)
 }
 
-/**
- * Performs the requested XChaCha20-Poly1305 operation with the supplied raw key bytes
- * It uses a random 24-byte nonce, which is large enough that a key can encrypt any number of messages without a nonce collision becoming likely
- * Mirrors `performAesGcmOperation`'s parameter shape so callers can branch on algorithm and reuse the same input/output framing
- */
+/** Encrypts or decrypts with XChaCha20-Poly1305 using a 24-byte nonce */
 export async function performXChaCha20Poly1305Operation(params: {
     mode: 'encrypt' | 'decrypt'
     keyBytes: Uint8Array
@@ -111,7 +104,6 @@ async function performChaChaOperation(
         tag?: Uint8Array
     }
 ): Promise<Uint8Array> {
-    // Generate a nonce for encryption callers that don't supply one
     const nonce = params.nonce ?? crypto.getRandomValues(new Uint8Array(AEAD_NONCE_LENGTH[primitive]))
     assertNonceLength(primitive, nonce)
 
@@ -125,7 +117,6 @@ async function performChaChaOperation(
         return cipher.encrypt(params.value)
     }
 
-    // The cipher expects ciphertext||tag concatenated, so rebuild that shape when the caller supplied them separately
     const combined = combineCiphertextAndTag(params.value, params.tag)
 
     try {
@@ -138,8 +129,8 @@ async function performChaChaOperation(
 }
 
 /**
- * Performs an encrypt or decrypt operation with the AEAD selected by the normalized algorithm
- * For encrypt, the result is the ciphertext with the tag appended, and a random nonce is generated when none is supplied
+ * Encrypts or decrypts with the given AEAD primitive
+ * Encrypt returns ciphertext || tag and generates a random nonce when omitted
  */
 export async function performAeadOperation(
     primitive: AeadPrimitive,
@@ -164,13 +155,11 @@ export async function performAeadOperation(
     }
 }
 
-/** Canonical names of the AEAD primitives supported by encrypt and decrypt operations */
+/** Supported AEAD primitives */
 export type AeadPrimitive = 'aes-256-gcm' | 'chacha20-poly1305' | 'xchacha20-poly1305'
 
-/** Length, in bytes, of the authentication tag of every supported AEAD primitive */
 export const AEAD_TAG_LENGTH = 16
 
-/** Length, in bytes, of the nonce each AEAD primitive requires */
 export const AEAD_NONCE_LENGTH: Record<AeadPrimitive, number> = {
     'aes-256-gcm': 12,
     'chacha20-poly1305': 12,
@@ -184,10 +173,7 @@ function assertNonceLength(primitive: AeadPrimitive, nonce: Uint8Array) {
     }
 }
 
-/**
- * Appends a separately-supplied tag to the ciphertext, checking its length
- * Without a tag, the value must already end with one
- */
+/** Returns ciphertext || tag, validating the 16-byte tag length */
 function combineCiphertextAndTag(value: Uint8Array, tag: Uint8Array | undefined): Uint8Array {
     if (!tag || tag.length === 0) {
         if (value.length < AEAD_TAG_LENGTH) {
@@ -207,9 +193,8 @@ function combineCiphertextAndTag(value: Uint8Array, tag: Uint8Array | undefined)
 }
 
 /**
- * Normalizes an algorithm string to the canonical long-form name used for AEAD dispatch
- * Returns `aes-256-gcm`, `chacha20-poly1305`, or `xchacha20-poly1305`, or `null` if the algorithm is not supported for encrypt/decrypt
- * The set of accepted spellings matches the server-side `IsSupportedEncryptionAlgorithm`
+ * Normalizes an algorithm string to its canonical AEAD primitive, or null if unsupported
+ * Accepted spellings match `IsSupportedEncryptionAlgorithm` on the server
  */
 export function normalizeAeadAlgorithm(algo: string): AeadPrimitive | null {
     switch (algo.toLowerCase()) {

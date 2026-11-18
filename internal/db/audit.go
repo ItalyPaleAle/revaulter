@@ -200,9 +200,7 @@ type AuditEventInput struct {
 // Empty fields are treated as "no filter"
 // UserID and System are mutually exclusive: a system event has no actor user, so combining them is rejected with ErrAuditFilterConflict
 type AuditFilter struct {
-	// UserID filters to events where the user is the actor or the target
-	// Failed logins with one of a user's passkeys have no actor, only the user as target
-	// Empty means no user filter
+	// UserID filters to events where actor_user_id or target_user_id matches
 	UserID string
 	// System filters to events written by a background/system path (auth_method = "system")
 	System bool

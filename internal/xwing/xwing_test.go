@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// xwingVectors mirrors testdata/xwing-vectors.json, which the web client's tests read too
 type xwingVectors struct {
 	Vectors []struct {
 		Name                    string `json:"name"`
@@ -50,13 +49,11 @@ func TestVectors(t *testing.T) {
 			ct := mustHex(t, tc.Ciphertext)
 			ss := mustHex(t, tc.SharedSecret)
 
-			// Key generation from the seed
 			priv, err := NewPrivateKey(seed)
 			require.NoError(t, err)
 			assert.Equal(t, pkBytes, priv.PublicKey().Bytes())
 			assert.Equal(t, seed, priv.Bytes())
 
-			// Decapsulation
 			got, err := priv.Decapsulate(ct)
 			require.NoError(t, err)
 			assert.Equal(t, ss, got)
@@ -68,7 +65,7 @@ func TestVectors(t *testing.T) {
 			ek, err := x25519NewPrivateKey(random[32:])
 			require.NoError(t, err)
 			gotSS, gotCT, err := pub.encapsulate(ek, func() ([]byte, []byte) {
-				// Derandomized encapsulation is refused in FIPS 140-only mode, but it's only used for known answers here
+				// Allow known-answer derandomized encapsulation under GODEBUG=fips140=only
 				var mSS, mCT []byte
 				var mErr error
 				fips140.WithoutEnforcement(func() {
@@ -125,7 +122,7 @@ func TestInvalidInputs(t *testing.T) {
 	})
 
 	t.Run("ML-KEM key not reduced", func(t *testing.T) {
-		// An encapsulation key coefficient of 0xFFF is not reduced modulo q, which FIPS 203 requires to be rejected
+		// Coefficient 0xFFF is unreduced mod q and rejected per FIPS 203
 		b := pub.Bytes()
 		b[0] = 0xFF
 		b[1] |= 0x0F
@@ -167,7 +164,6 @@ func TestInvalidInputs(t *testing.T) {
 	})
 
 	t.Run("low-order X25519 point in a key not parsed by NewPublicKey", func(t *testing.T) {
-		// Encapsulate checks the result of X25519 too, in case a key is built without NewPublicKey
 		xPub, err := x25519NewPublicKey(make([]byte, x25519Size))
 		require.NoError(t, err)
 		lowOrder := &PublicKey{mlkem: pub.mlkem, x: xPub}
@@ -208,7 +204,6 @@ func TestZeroValueKeys(t *testing.T) {
 	})
 }
 
-// lowOrderX25519Points returns the encodings of X25519 points of low order, from testdata/x25519-low-order-points.json, which the web client's tests read too
 func lowOrderX25519Points(t *testing.T) [][]byte {
 	t.Helper()
 

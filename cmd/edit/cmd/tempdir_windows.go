@@ -10,8 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// lockFile takes an exclusive lock on the file without waiting, and returns errLocked if another process holds it
-// The lock is released when the file is closed, or when the process exits
+// lockFile acquires a non-blocking exclusive lock on f, or returns errLocked
 func lockFile(f *os.File) error {
 	// Lock the first byte, which works even though the file is empty
 	err := windows.LockFileEx(
@@ -27,8 +26,7 @@ func lockFile(f *os.File) error {
 	return err
 }
 
-// ownedByCurrentUser reports whether the file belongs to the user running this process
-// On Windows, the temporary directory is already private to each user
+// Windows gives each user a private temp directory, so no extra ownership check is needed
 func ownedByCurrentUser(fs.FileInfo) bool {
 	return true
 }

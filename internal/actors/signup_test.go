@@ -150,7 +150,6 @@ func TestSignupActor(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, user)
 
-		// Without the limit, the same signup can still be finalized
 		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, false)
 		require.NoError(t, err)
 
@@ -247,7 +246,6 @@ func TestSignupActorLoginCounter(t *testing.T) {
 	}
 }
 
-// registerTestSignup creates a signup with a registered passkey
 func TestSignupActorFirstUserOnlyRecognizesFinalizedSignup(t *testing.T) {
 	h := newTestHost(t, newTestDB(t), ":memory:")
 
@@ -256,12 +254,13 @@ func TestSignupActorFirstUserOnlyRecognizesFinalizedSignup(t *testing.T) {
 	_, err := first.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
 	require.NoError(t, err)
 
-	// A signup for the same user, as left behind by a finalize that committed but failed to delete the signup, reports that it's already finalized rather than that account creation is disabled
+	// Retrying finalize for the same user ID returns ErrSignupAlreadyFinalized, not ErrSignupClosed
 	again := registerTestSignup(t, h, "signup-first-only-again", userID)
 	_, err = again.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
 	require.ErrorIs(t, err, ErrSignupAlreadyFinalized)
 }
 
+// registerTestSignup creates a signup with a registered passkey
 func registerTestSignup(t *testing.T, h *Host, signupID string, userID string) SignupClient {
 	t.Helper()
 

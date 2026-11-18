@@ -204,7 +204,6 @@ test('new seeded request appears without reload after stream is connected', { ta
 })
 
 // A bulk action applies only to the requests listed when it is clicked: a request that arrives later must wait for its own decision
-// Seeded requests carry a payload encrypted to the user's keys, so a bulk confirm reaches the server for each item it touches
 for (const action of ['Confirm all', 'Decline all']) {
     test(`requests arriving after "${action}" stay pending`, { tag: '@requeststream' }, async ({ page, request }) => {
         const auth = await registerAndReachReady(page, 'Bulk Action User')
@@ -216,8 +215,7 @@ for (const action of ['Confirm all', 'Decline all']) {
             payload: { value: Buffer.from('bulk').toString('base64url'), verificationCode: 'K7F3QX' },
         }
 
-        // Record every browser call that confirms or cancels the late request
-        // Every card loads its request's details when it's shown, so those calls don't count
+        // Record POST calls acting on the late request (cards GET request details on mount)
         const lateState = randomUUID()
         const lateCalls = []
         page.on('request', (req) => {
@@ -280,14 +278,12 @@ test('a request shows its verification code, which switches between emojis and t
         const first = page.locator('.operation-card').filter({ hasText: 'code-key-1' })
         await expect(first.getByRole('button', { name: 'Confirm' })).toBeEnabled()
 
-        // Clicking the operation icon opens the details modal with the algorithm and auth method
         await first.getByRole('button', { name: 'View Encrypt request details for code-key-1' }).click()
         const dialog = page.getByRole('dialog')
         await expect(dialog.getByText('A256GCM')).toBeVisible()
         await expect(dialog.getByText('Request key')).toBeVisible()
         await dialog.getByRole('button', { name: 'Close request details' }).click()
 
-        // Emojis are shown by default, and clicking the code switches to text
         const firstCode = first.getByRole('button', { name: /^Verification code/ })
         await expect(firstCode).toHaveAccessibleName('Verification code 🐙 🐷 🔥, show as text')
         await firstCode.click()
@@ -330,7 +326,7 @@ test('requests without a valid verification code say why', { tag: '@requeststrea
             keyLabel: 'bad-code-key',
             payload: { value, verificationCode: 'K7F3Q!' },
         })
-        // Without a payload, the request carries one that can't be decrypted
+        // Omitting payload seeds an undecryptable dummy ciphertext
         await seedPendingRequest(request, { ...seedData, keyLabel: 'dummy-key' })
 
         // Older clients don't send a code, so the request can still be confirmed
@@ -420,7 +416,6 @@ test('an account created before v3 publishes its request key the first time the 
     const requestKey = auth.session.requestKey
 
     try {
-        // The key the browser published at signup
         const signup = await fetchRequestPubkey(request, requestKey)
         expect(signup.status).toBe(200)
         const signupBundle = JSON.parse(signup.text)
@@ -432,7 +427,6 @@ test('an account created before v3 publishes its request key the first time the 
         expect(cleared.status).toBe(409)
         expect(cleared.text).toContain('must sign in to Revaulter once')
 
-        // Signing in publishes the key again
         await page.getByRole('button', { name: 'Sign out' }).click()
         await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
         const [published] = await Promise.all([
@@ -444,14 +438,13 @@ test('an account created before v3 publishes its request key the first time the 
         expect(published.ok()).toBe(true)
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
 
-        // It's derived from the primary key, so it's the same key, and the server only stores it once
+        // Re-derived from the same primary key, so the public key matches signup
         const upgraded = await fetchRequestPubkey(request, requestKey)
         expect(upgraded.status).toBe(200)
         const upgradedBundle = JSON.parse(upgraded.text)
         expect(upgradedBundle.requestEncXwingPubkey).toBe(signupBundle.requestEncXwingPubkey)
         expect(upgradedBundle.pubkeyBundleVersion).toBe(3)
 
-        // The CLI can send requests to it again
         await waitForListStream(page)
         const encryptRun = startCLIRequest({
             operation: 'encrypt',
@@ -502,7 +495,6 @@ test('cli sign round-trips and the signature verifies against the browser-derive
 
         await expect(page.getByText('cli sign e2e')).toBeVisible()
 
-        // The card shows the same verification code as the CLI
         const cliCode = await signRun.verificationCode
         const code = page.getByRole('button', { name: /^Verification code/ })
         await expect(code).toHaveAccessibleName(`Verification code ${cliCode.emoji}, show as text`)
@@ -544,7 +536,6 @@ test('cli sign round-trips and the signature verifies against the browser-derive
     }
 })
 
-// Cover the JOSE-style and long-form name pair for AES-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305
 // Encrypt and decrypt must use the SAME spelling because the algorithm string is bound into the AAD verbatim
 for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305', 'XC20P', 'xchacha20-poly1305']) {
     test(`cli encrypt then decrypt round-trips hello world (algorithm=${algorithm})`, {
@@ -575,7 +566,6 @@ for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305', 
             expect(typeof encryptResult.json.nonce).toBe('string')
             expect(typeof encryptResult.json.tag).toBe('string')
 
-            // XChaCha20-Poly1305 uses a 24-byte nonce, the others a 12-byte one, and all a 16-byte tag
             const expectedNonceLength = algorithm.toLowerCase().startsWith('x') ? 24 : 12
             expect(Buffer.from(encryptResult.json.nonce, 'base64url').length).toBe(expectedNonceLength)
             expect(Buffer.from(encryptResult.json.tag, 'base64url').length).toBe(16)

@@ -80,7 +80,7 @@ func TestMiddlewareSecurityHeaders(t *testing.T) {
 func TestMiddlewareRecovery(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	// Captures what's logged with slog, and what gin prints itself, until the end of the test
+	// capture redirects slog and Gin error output for the duration of t
 	capture := func(t *testing.T) (logs *strings.Builder, ginOutput *bytes.Buffer) {
 		t.Helper()
 		logs = &strings.Builder{}

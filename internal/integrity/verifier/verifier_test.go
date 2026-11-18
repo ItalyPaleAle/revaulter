@@ -254,7 +254,6 @@ func TestRequiresRevalidation(t *testing.T) {
 	assert.False(t, requiresRevalidation(`no-cache="Set-Cookie"`))
 }
 
-// fixtureFile is a file of the stub web client served by newFixtureServer
 type fixtureFile struct {
 	path        string
 	body        string
@@ -267,7 +266,6 @@ var fixtureFiles = []fixtureFile{
 	{path: "sw.js", body: "self.registration.unregister()", contentType: "text/javascript; charset=utf-8"},
 }
 
-// fixtureManifest returns the manifest of fixtureFiles
 func fixtureManifest() integrity.Manifest {
 	m := integrity.Manifest{
 		Version:   "v1.0.0",
@@ -285,8 +283,7 @@ func fixtureManifest() integrity.Manifest {
 	return m
 }
 
-// newFixtureServer serves fixtureFiles, and index.html at the root, with the headers the Revaulter server sends
-// If tamper is set, it's called with the request path and can change the headers and the body of each response
+// newFixtureServer serves fixtureFiles with standard webclient headers, calling tamper when non-nil
 func newFixtureServer(t *testing.T, tamper func(urlPath string, header http.Header, body *string)) *httptest.Server {
 	t.Helper()
 
@@ -348,7 +345,6 @@ func TestVerifyManifestFiles_UnmodifiedServer(t *testing.T) {
 }
 
 func TestVerifyManifestFiles_ChecksRootPage(t *testing.T) {
-	// A proxy that cloaks by path serves the genuine file at /index.html and something else at /, which is what browsers load
 	srv := newFixtureServer(t, func(urlPath string, _ http.Header, body *string) {
 		if urlPath == "/" {
 			*body = strings.Replace(*body, "Revaulter", "Revau1ter", 1)
@@ -385,11 +381,9 @@ func TestVerifyManifestFiles_RejectsOversizedBody(t *testing.T) {
 
 func TestVerifyManifestFiles_ChecksHeaders(t *testing.T) {
 	tests := []struct {
-		name string
-		// Path whose response is changed
-		urlPath string
-		change  func(h http.Header)
-		// Expected mismatch, or empty if the change is acceptable
+		name       string
+		urlPath    string
+		change     func(h http.Header)
 		wantPath   string
 		wantHeader string
 	}{

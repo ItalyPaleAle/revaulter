@@ -40,8 +40,7 @@ func TestCanonicalAadVectorsMatchGoImplementation(t *testing.T) {
 	})
 }
 
-// TestCanonicalEnvelopeVectors checks the request key derivation and the envelopes in the shared vectors, which the web client's tests check too
-// The browser derives the request key and decrypts request envelopes, so this mirrors its code to check that both use the same derivation, HKDF labels, and AAD
+// TestCanonicalEnvelopeVectors verifies request-key derivation and request/response envelope vectors shared with the web client
 func TestCanonicalEnvelopeVectors(t *testing.T) {
 	v, err := testdata.LoadCanonicalVectors()
 	require.NoError(t, err)

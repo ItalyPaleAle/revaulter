@@ -20,8 +20,8 @@ import (
 // The skew check runs at write time only, so once a row is stored as proven, later publish/unpublish toggles do not re-evaluate this window
 const signingKeyPublicationCreatedAtSkew = 2 * time.Minute
 
-// v2SigningKeyPublicationProof holds the proof that a client sends to publish a signing key
-// The anchor signatures bind the key to the user, and the possession signature, made by the signing key itself over the same payload, shows that the user holds its private key
+// v2SigningKeyPublicationProof holds the signatures required to publish a signing key
+// Anchor signatures bind the key to the user, and PossessionSignature proves control of the signing private key
 type v2SigningKeyPublicationProof struct {
 	PublicationPayload          string `json:"publicationPayload,omitempty"`
 	PublicationSignatureEs384   string `json:"publicationSignatureEs384,omitempty"`
@@ -30,7 +30,7 @@ type v2SigningKeyPublicationProof struct {
 }
 
 // HasProof reports whether the request carries all three anchor-signed publication proof fields
-// The possession signature isn't part of the check, so a request that omits it is rejected by verifySigningKeyPublicationProof instead of being treated as having no proof
+// PossessionSignature is checked in verifySigningKeyPublicationProof so omitting it fails validation rather than skipping proof checks
 func (p *v2SigningKeyPublicationProof) HasProof() bool {
 	return p.PublicationPayload != "" && p.PublicationSignatureEs384 != "" && p.PublicationSignatureMldsa87 != ""
 }
@@ -198,7 +198,6 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 			}
 		}
 
-		// The public endpoint serves keys by ID, so only one user can publish each key
 		if req.Published {
 			rErr := ensureSigningKeyNotPublishedByAnotherUser(ctx, tx.SigningKeyStore(), userID, key.ID)
 			if rErr != nil {
@@ -310,7 +309,6 @@ func (s *Server) RouteV2APISigningKeyUpdate(c *gin.Context) {
 			return nil, NewResponseError(http.StatusBadRequest, "publication proof is required to publish this key")
 		}
 
-		// The public endpoint serves keys by ID, so only one user can publish each key
 		if req.Published {
 			rErr = ensureSigningKeyNotPublishedByAnotherUser(ctx, sks, userID, id)
 			if rErr != nil {
@@ -559,8 +557,8 @@ func (s *Server) RouteV2SigningKeyPublic(c *gin.Context) {
 	})
 }
 
-// ensureSigningKeyNotPublishedByAnotherUser returns a 409 error if a user other than userID already published the key with the given ID
-// Since publishing requires a proof of possession, this only happens for rows published before that check existed
+// ensureSigningKeyNotPublishedByAnotherUser returns HTTP 409 if another user already published keyID
+// Proof of possession prevents this for new keys, so this only triggers for legacy rows published without PoP
 func ensureSigningKeyNotPublishedByAnotherUser(ctx context.Context, sks *db.SigningKeyStore, userID, keyID string) error {
 	taken, err := sks.IsPublishedByAnotherUser(ctx, userID, keyID)
 	if err != nil {
@@ -644,7 +642,7 @@ func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.Au
 		return fmt.Errorf("signature verification failed: %w", err)
 	}
 
-	// Verify that the signing key itself signed the payload, so a user can't publish another user's public key as their own
+	// Verify proof of possession with the signing key
 	sigPossession, err := protocolv2.DecodeBase64Signature(proof.PossessionSignature, protocolv2.SigningKeySignatureSize)
 	if err != nil {
 		return fmt.Errorf("invalid possessionSignature: %w", err)

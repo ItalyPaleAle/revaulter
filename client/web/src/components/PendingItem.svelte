@@ -6,39 +6,15 @@ import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import LoadingSpinner from '$components/LoadingSpinner.svelte'
 
-import {
-    computeSigningKeyThumbprint,
-    decryptOperationValue,
-    decryptRequestPayload,
-    deriveOperationKeyBytes,
-    deriveSigningKeyPair,
-    encryptTransportEnvelope,
-    signDigestEd25519ph,
-    signDigestEs256,
-    signingJwkToPem,
-    signMessageEd25519,
-} from '$lib/crypto'
-import {
-    AEAD_NONCE_LENGTH,
-    AEAD_TAG_LENGTH,
-    buildRequestEncAAD,
-    buildTransportAAD,
-    isSupportedAeadAlgorithm,
-    normalizeAeadAlgorithm,
-    performAeadOperation,
-    splitAeadCiphertextAndTag,
-} from '$lib/crypto-symmetric'
 import { findRequestDetailMismatch } from '$lib/request-details'
-import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import {
+    buildResponseEnvelope,
+    DETAIL_MISMATCH_MESSAGE,
+    decryptAndValidateRequestPayload,
+    type PayloadState,
+} from '$lib/request-execution'
 import { v2Cancel, v2Confirm, v2GetRequest } from '$lib/v2-api'
-import type {
-    V2PendingRequestItem,
-    V2RequestDetail,
-    V2RequestPayloadInner,
-    V2ResponseEnvelope,
-    V2SigningJwk,
-} from '$lib/v2-types'
-import { parseVerificationCode, type VerificationCode } from '$lib/verification-code'
+import type { V2PendingRequestItem, V2RequestDetail } from '$lib/v2-types'
 import { verificationCodeFormat } from '$lib/verification-code-format.svelte'
 
 interface Props {
@@ -48,22 +24,18 @@ interface Props {
     item: V2PendingRequestItem
     now: number
     primaryKey: Uint8Array
-    // ID of the signed-in user, whose keys the request is approved with
     userId: string
     onRemoved?: (state: string) => void
 }
 
 let { bulkAction = null, confirmBlocked = false, item, now, primaryKey, userId, onRemoved }: Props = $props()
 
-const DETAIL_MISMATCH_MESSAGE =
-    "The server sent details for this request that don't match the ones shown, so it can't be approved."
-
 let working = $state(false)
 let localStatus = $state<string>('pending')
 let error = $state<string | null>(null)
 let detail = $state<V2RequestDetail | null>(null)
 let payloadState = $state<PayloadState>({ status: 'loading' })
-// The list stream can update the item after its request was loaded, so the request is checked against the item again whenever either changes
+// Re-verify fetched details whenever the streamed list item updates
 let payload = $derived.by((): PayloadState => {
     if (payloadState.status === 'ready' && findRequestDetailMismatch(item, payloadState.req, userId) !== null) {
         return { status: 'invalid', message: DETAIL_MISMATCH_MESSAGE }
@@ -87,16 +59,6 @@ $effect(() => {
     localStatus = item.status
 })
 
-/**
- * State of the request's encrypted payload, which is decrypted as soon as the request is shown, to display its verification code.
- * A request whose payload can't be decrypted, or that carries an invalid code, can't be confirmed.
- */
-type PayloadState =
-    | { status: 'loading' }
-    | { status: 'ready'; req: V2RequestDetail; input: V2RequestPayloadInner; code: VerificationCode | null }
-    | { status: 'invalid'; message: string }
-    | { status: 'error'; message: string }
-
 async function ensureDetail() {
     if (detail) {
         return detail
@@ -105,12 +67,11 @@ async function ensureDetail() {
     return detail
 }
 
-/** Loads the request and decrypts its payload, once */
 function loadPayload(): Promise<PayloadState> {
     if (!payloadLoad) {
         payloadLoad = decryptPayload().then((res) => {
             payloadState = res
-            // Loading the request can fail because of the network, so it's tried again on the next confirmation
+            // Don't cache transient fetch errors so confirm can retry
             if (res.status === 'error') {
                 payloadLoad = null
             }
@@ -128,37 +89,7 @@ async function decryptPayload(): Promise<PayloadState> {
         return { status: 'error', message: err instanceof Error ? err.message : String(err) }
     }
 
-    // The card shows the listed request, while the one decrypted and executed below comes from another endpoint
-    // The AAD binds the payload to the operation, key label, and algorithm of the request, so those must match what the user sees
-    if (findRequestDetailMismatch(item, req, userId) !== null) {
-        return { status: 'invalid', message: DETAIL_MISMATCH_MESSAGE }
-    }
-
-    let input: V2RequestPayloadInner
-    try {
-        input = await decryptRequestPayload({
-            userId,
-            primaryKey,
-            kemCiphertext: req.encryptedRequest.kemCiphertext,
-            nonce: req.encryptedRequest.nonce,
-            ciphertext: req.encryptedRequest.ciphertext,
-            aad: buildRequestEncAAD(req.algorithm, req.keyLabel, req.operation),
-        })
-    } catch {
-        return { status: 'invalid', message: "This request can't be decrypted, so it can't be approved." }
-    }
-
-    // Requests from older clients have no code
-    if (input.verificationCode === undefined || input.verificationCode === '') {
-        return { status: 'ready', req, input, code: null }
-    }
-
-    const code = typeof input.verificationCode === 'string' ? parseVerificationCode(input.verificationCode) : null
-    if (!code) {
-        return { status: 'invalid', message: "This request has an invalid verification code, so it can't be approved." }
-    }
-
-    return { status: 'ready', req, input, code }
+    return decryptAndValidateRequestPayload({ item, req, userId, primaryKey })
 }
 
 onMount(() => {
@@ -208,7 +139,12 @@ async function doConfirm() {
         if (findRequestDetailMismatch(item, loaded.req, userId) !== null) {
             throw new Error(DETAIL_MISMATCH_MESSAGE)
         }
-        const { envelope, publicKey } = await buildResponseEnvelope(loaded.req, loaded.input)
+        const { envelope, publicKey } = await buildResponseEnvelope({
+            req: loaded.req,
+            input: loaded.input,
+            userId,
+            primaryKey,
+        })
         const res = await v2Confirm(item.state, envelope, publicKey)
         if (!res?.confirmed) {
             throw new Error('Confirm failed')
@@ -245,182 +181,6 @@ $effect(() => {
 
     void doCancel()
 })
-
-async function buildResponseEnvelope(
-    req: V2RequestDetail,
-    input: V2RequestPayloadInner
-): Promise<{ envelope: V2ResponseEnvelope; publicKey?: { jwk: V2SigningJwk; pem: string } }> {
-    // Validate the algorithm against what the operation supports
-    switch (req.operation) {
-        case 'sign':
-            if (!['ES256', 'Ed25519', 'Ed25519ph'].includes(req.algorithm)) {
-                throw new Error(`Unsupported signing algorithm: ${req.algorithm}`)
-            }
-            break
-
-        case 'encrypt':
-        case 'decrypt':
-            if (!isSupportedAeadAlgorithm(req.algorithm)) {
-                throw new Error(`Unsupported algorithm: ${req.algorithm}`)
-            }
-            break
-
-        default:
-            throw new Error(`Unsupported operation: ${req.operation}`)
-    }
-
-    // The payload was decrypted with hybrid ECDH + ML-KEM when the request was shown
-    const value = base64UrlToBytes(input.value)
-    const aad = input.additionalData ? base64UrlToBytes(input.additionalData) : new Uint8Array()
-
-    let resultPlain: Uint8Array
-    let publicKey: { jwk: V2SigningJwk; pem: string } | undefined
-    switch (req.operation) {
-        case 'sign': {
-            // Sign operations carry only the algorithm-specific signing bytes in `value`
-            // `nonce`, `tag`, and `additionalData` must be empty — enforced here because the server cannot inspect the decrypted inner payload
-            if (input.nonce) {
-                throw new Error('sign: nonce must be empty')
-            }
-            if (input.tag) {
-                throw new Error('sign: tag must be empty')
-            }
-            if (input.additionalData) {
-                throw new Error('sign: additionalData must be empty')
-            }
-
-            const { secretKey, publicJwk } = await deriveSigningKeyPair({
-                userId,
-                keyLabel: req.keyLabel,
-                algorithm: req.algorithm,
-                primaryKey,
-            })
-
-            let signature: Uint8Array
-            switch (req.algorithm) {
-                case 'ES256':
-                    // For ES256, the value is pre-hashed always
-                    if (value.length !== 32) {
-                        throw new Error('sign: ES256 digest must be exactly 32 bytes')
-                    }
-                    signature = await signDigestEs256(secretKey, value)
-                    break
-
-                case 'Ed25519':
-                    // For Ed25519 the value is not pre-hashed
-                    signature = await signMessageEd25519(secretKey, value)
-                    break
-
-                case 'Ed25519ph':
-                    // Variant of Ed25519 where the value is prehashed
-                    // Note that this is a different algorithm than Ed25519, and signatures are incompatible
-                    if (value.length !== 64) {
-                        throw new Error('sign: Ed25519ph digest must be exactly 64 bytes')
-                    }
-                    signature = await signDigestEd25519ph(secretKey, value)
-                    break
-
-                default:
-                    throw new Error(`Unsupported signing algorithm: ${req.algorithm}`)
-            }
-
-            const [pem, signingKeyId] = await Promise.all([
-                signingJwkToPem(publicJwk),
-                computeSigningKeyThumbprint(publicJwk),
-            ])
-            publicKey = { jwk: publicJwk, pem }
-            resultPlain = new TextEncoder().encode(
-                JSON.stringify({
-                    state: req.state,
-                    operation: req.operation,
-                    algorithm: req.algorithm,
-                    keyLabel: req.keyLabel,
-                    signingKeyId,
-                    signature: bytesToBase64Url(signature),
-                })
-            )
-            break
-        }
-
-        case 'encrypt': {
-            // Encrypt always generates a fresh random nonce; a CLI-supplied nonce would risk reuse under the same key, breaking AEAD security
-            if (input.nonce) {
-                throw new Error('encrypt: nonce must be empty')
-            }
-            if (input.tag) {
-                throw new Error('encrypt: tag must be empty')
-            }
-
-            const operationKey = await deriveOperationKeyBytes({
-                userId,
-                keyLabel: req.keyLabel,
-                algorithm: req.algorithm,
-                primaryKey,
-            })
-
-            // Dispatch on the normalized algorithm; the validation switch above already gated unsupported values
-            const primitive = normalizeAeadAlgorithm(req.algorithm)
-            if (!primitive) {
-                throw new Error(`Unsupported algorithm: ${req.algorithm}`)
-            }
-
-            const nonce = crypto.getRandomValues(new Uint8Array(AEAD_NONCE_LENGTH[primitive]))
-            const combined = await performAeadOperation(primitive, {
-                mode: 'encrypt',
-                keyBytes: operationKey,
-                value,
-                nonce,
-                aad,
-            })
-
-            const split = splitAeadCiphertextAndTag(combined, AEAD_TAG_LENGTH)
-
-            resultPlain = new TextEncoder().encode(
-                JSON.stringify({
-                    state: req.state,
-                    operation: req.operation,
-                    algorithm: req.algorithm,
-                    value: bytesToBase64Url(split.data),
-                    nonce: bytesToBase64Url(nonce),
-                    tag: bytesToBase64Url(split.tag),
-                    additionalData: input.additionalData || undefined,
-                })
-            )
-            break
-        }
-
-        case 'decrypt': {
-            const plain = await decryptOperationValue({
-                userId,
-                keyLabel: req.keyLabel,
-                algorithm: req.algorithm,
-                primaryKey,
-                value,
-                nonce: input.nonce,
-                tag: input.tag,
-                aad,
-            })
-
-            resultPlain = new TextEncoder().encode(
-                JSON.stringify({
-                    state: req.state,
-                    operation: req.operation,
-                    algorithm: req.algorithm,
-                    value: bytesToBase64Url(plain),
-                })
-            )
-            break
-        }
-
-        default:
-            throw new Error(`Unsupported operation: ${req.operation}`)
-    }
-
-    const transportAAD = buildTransportAAD(req.state, req.operation, req.algorithm)
-    const envelope = await encryptTransportEnvelope(req.state, input.clientTransportKey, resultPlain, transportAAD)
-
-    return { envelope, publicKey }
-}
 
 /** Visual metadata per operation — icon, label, and accent color classes */
 const OP_META = {
@@ -515,7 +275,6 @@ $effect(() => {
     class={`operation-card px-4 py-4 transition-colors sm:px-5 ${confirmed ? 'operation-card-complete bg-emerald-50/60 dark:bg-emerald-950/20' : canceled ? 'operation-card-canceled bg-rose-50/60 dark:bg-rose-950/20' : ''} ${terminal ? 'opacity-70' : ''}`}
 >
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-        <!-- Left: Clickable operation icon + 2-line summary -->
         <div class="flex min-w-0 flex-1 items-start gap-3.5 sm:items-center">
             <Button
                 bind:ref={detailsButton}
@@ -532,14 +291,12 @@ $effect(() => {
             </Button>
 
             <div class="min-w-0 flex-1">
-                <!-- Label + key row -->
                 <div class="flex flex-wrap items-baseline gap-2">
                     <span class={`text-[11px] font-semibold uppercase tracking-wider ${meta.colorClass}`}>{meta.label}</span>
                     <span class="text-neutral-300 dark:text-neutral-700">·</span>
                     <span class="mono break-all text-[14px] font-medium text-neutral-950 dark:text-neutral-50">{item.keyLabel}</span>
                 </div>
 
-                <!-- Note + requestor + age row -->
                 <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-neutral-500 dark:text-neutral-400">
                     {#if item.note}
                         <span class="font-medium text-neutral-800 dark:text-neutral-200">{item.note}</span>
@@ -559,7 +316,6 @@ $effect(() => {
             </div>
         </div>
 
-        <!-- Right on desktop / Row below on mobile: Verification code + Actions -->
         <div class="flex items-center justify-between gap-3 pl-12.5 sm:shrink-0 sm:justify-end sm:pl-0">
             <div data-testid="verification-code">
                 {#if payload.status === 'loading'}
@@ -661,7 +417,6 @@ $effect(() => {
         </div>
     {/if}
 
-    <!-- Padded inset TTL progress bar -->
     <div class="mt-3.5 pl-12.5">
         <div
             class="h-1 w-full overflow-hidden rounded-full bg-neutral-100 dark:bg-neutral-800"
@@ -690,7 +445,6 @@ $effect(() => {
             aria-labelledby={`request-detail-title-${item.state}`}
             tabindex="-1"
         >
-            <!-- Modal Header -->
             <div class="flex items-center justify-between gap-3 border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
                 <div class="flex min-w-0 items-center gap-3">
                     <div
@@ -718,7 +472,6 @@ $effect(() => {
                 </Button>
             </div>
 
-            <!-- Modal Body -->
             <dl class="divide-y divide-neutral-100 px-5 py-2 text-sm dark:divide-neutral-800/80">
                 <div class="flex items-baseline justify-between gap-4 py-2.5">
                     <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Key label</dt>

@@ -48,7 +48,7 @@ type SigningKey struct {
 // The key is only returned after its anchor-signed publication proof has been verified against the anchor pinned in the trust store, so a compromised server cannot substitute a key of its choosing
 // When the trust store is disabled there is no trusted anchor to verify against and the key is returned unverified
 func (c *Client) SigningPublicKey(ctx context.Context, keyLabel string, algorithm string) (*SigningKey, error) {
-	// The server returns the canonical label and algorithm, which the checks below and the publication proof compare against
+	// Normalize to the canonical forms returned by the server and bound in the publication proof
 	canonicalAlgorithm, ok := protocolv2.NormalizeSigningAlgorithm(algorithm)
 	if !ok {
 		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)

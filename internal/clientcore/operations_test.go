@@ -39,8 +39,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, requestKey string) *Clien
 	return client
 }
 
-// newTestRequestKey generates a static X-Wing request key to simulate the browser user's key, and returns it with the pubkey response a server sends for it
-// The response has no anchor bundle, so it's only accepted by clients that don't use the trust store
+// newTestRequestKey returns a test X-Wing key and an unsigned pubkey response (for NoTrustStore clients)
 func newTestRequestKey(t *testing.T) (*xwing.PrivateKey, map[string]any) {
 	t.Helper()
 
@@ -53,7 +52,6 @@ func newTestRequestKey(t *testing.T) (*xwing.PrivateKey, map[string]any) {
 	}
 }
 
-// decryptTestRequest decrypts the payload of a request body with the user's request key, like the browser does
 func decryptTestRequest(priv *xwing.PrivateKey, req operationRequestBody, aad []byte) (*protocolv2.RequestPayloadInner, error) {
 	kemCT, err := base64.RawURLEncoding.DecodeString(req.KemCiphertext)
 	if err != nil {
@@ -93,7 +91,6 @@ func decryptTestRequest(priv *xwing.PrivateKey, req operationRequestBody, aad []
 	return &inner, nil
 }
 
-// encryptTestResponse encrypts a response payload to the client's transport key, like the browser does
 func encryptTestResponse(clientTransportKey string, state string, plaintext, aad []byte) (*protocolv2.ResponseEnvelope, error) {
 	pub, err := ParseRequestEncXwingPubkey(clientTransportKey)
 	if err != nil {
@@ -136,7 +133,7 @@ func testAESGCM(key []byte) cipher.AEAD {
 	return gcm
 }
 
-// testResponseEnvelope returns a response envelope whose fields have the right sizes, but that can't be decrypted
+// testResponseEnvelope returns a size-valid dummy envelope that fails decryption
 func testResponseEnvelope() *protocolv2.ResponseEnvelope {
 	return &protocolv2.ResponseEnvelope{
 		TransportAlg:  protocolv2.TransportAlg,
@@ -190,7 +187,6 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 				return
 			}
 
-			// Decrypt the E2EE payload with the user's X-Wing request key
 			inner, err := decryptTestRequest(requestKey, req, BuildRequestEncAAD("A256GCM", "disk-key", "encrypt"))
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -254,7 +250,6 @@ func TestClientExecuteRoundTrip(t *testing.T) {
 	require.Equal(t, state, res.State)
 	require.Equal(t, state, submittedState)
 
-	// The code shown to the user is the one inside the encrypted payload
 	_, err = protocolv2.ParseVerificationCode(string(submittedCode))
 	require.NoError(t, err)
 	require.Equal(t, submittedCode, capturedVerificationCode)
@@ -565,7 +560,6 @@ func TestClientSignAndVerify(t *testing.T) {
 	digest := sha256.Sum256(message)
 	digestB64 := base64.RawURLEncoding.EncodeToString(digest[:])
 
-	// Simulate the browser user's static X-Wing request key
 	requestKey, pubkeyResp := newTestRequestKey(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -862,13 +856,11 @@ func TestClientRefusesInvalidState(t *testing.T) {
 	_, err = client.GetResult(t.Context(), &PendingRequest{State: "../pubkey"}, kp, nil, 0)
 	require.ErrorContains(t, err, "invalid request state")
 
-	// Neither call used the state the server sent in a path
 	require.Equal(t, []string{"/v2/request/pubkey", "/v2/request/encrypt"}, paths)
 }
 
 func TestClientRefusesOversizedResponses(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A valid JSON response, larger than any the server sends
 		_, _ = w.Write([]byte(`{"state":"s1","error":"`))
 		_, _ = w.Write([]byte(strings.Repeat("a", maxResponseBodySize)))
 		_, _ = w.Write([]byte(`"}`))

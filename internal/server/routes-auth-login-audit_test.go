@@ -10,7 +10,6 @@ import (
 	"github.com/italypaleale/revaulter/internal/db"
 )
 
-// TestServerV2FailedLoginsAreShownToTheUser checks that a failed login with one of a user's passkeys is in that user's audit log
 func TestServerV2FailedLoginsAreShownToTheUser(t *testing.T) {
 	setTestConfig(t, "v2-failed-login-audit.db", testWebAuthnConfig())
 	srv := newTestServer(t, nil, nil, nil)
@@ -42,7 +41,7 @@ func TestServerV2FailedLoginsAreShownToTheUser(t *testing.T) {
 	storedSignCount := alice.passkey.signCount
 	require.Empty(t, failures(t))
 
-	// The signature doesn't verify, because the passkey didn't verify the user
+	// Fail WebAuthn assertion checks by skipping user verification (passkeyVerified=false)
 	alice.passkey.skipUserVerification = true
 	res = login(t, alice.passkey)
 	alice.passkey.skipUserVerification = false
@@ -55,7 +54,7 @@ func TestServerV2FailedLoginsAreShownToTheUser(t *testing.T) {
 	require.Equal(t, alice.credentialID, *list[0].CredentialID)
 	require.JSONEq(t, `{"passkeyVerified":false}`, string(list[0].Metadata))
 
-	// The signature verifies, but the sign count was already used, as with a cloned passkey
+	// Pass WebAuthn verification but fail the sign-counter check (passkeyVerified=true)
 	alice.passkey.signCount = storedSignCount - 1
 	res = login(t, alice.passkey)
 	require.NotEqual(t, http.StatusOK, res.StatusCode, res.Body)
@@ -64,7 +63,7 @@ func TestServerV2FailedLoginsAreShownToTheUser(t *testing.T) {
 	require.Len(t, list, 2)
 	require.JSONEq(t, `{"passkeyVerified":true}`, string(list[0].Metadata))
 
-	// A passkey that isn't one of Alice's isn't attributed to her, even with her user handle
+	// An unknown credential ID is not attributed to Alice even with her user handle
 	other := newTestPasskey(t, webauthncose.AlgES256)
 	res = login(t, other)
 	require.Equal(t, http.StatusUnauthorized, res.StatusCode, res.Body)

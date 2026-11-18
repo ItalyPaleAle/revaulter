@@ -49,7 +49,6 @@ describe('signRequestEncKeyBundle', () => {
         const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: USER_ID, primaryKey })
         expect(signed.requestEncXwingPubkey).toBe(publicKeyB64)
 
-        // The signatures cover the v3 canonical body, which the server and the CLI rebuild
         const body = pubkeyBundlePayloadCanonicalBody({
             userId: USER_ID,
             requestEncXwingPubkey: publicKeyB64,

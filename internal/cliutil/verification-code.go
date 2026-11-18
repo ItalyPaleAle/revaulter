@@ -9,7 +9,7 @@ import (
 // When it's unset, or set to anything else, both are shown
 const VerificationCodeFormatEnv = "REVAULTER_VERIFICATION_CODE"
 
-// VerificationCode is a request's verification code, which can be displayed as emojis or as text
+// VerificationCode formats a verification code as emoji or text
 type VerificationCode interface {
 	Emoji() string
 	Text() string

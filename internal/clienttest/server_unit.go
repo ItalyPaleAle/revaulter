@@ -574,7 +574,6 @@ func (e *unsupportedOperationError) Error() string {
 	return "unsupported operation"
 }
 
-// operationAEAD returns the AEAD the browser uses for an encrypt or decrypt operation with the given algorithm
 func operationAEAD(algorithm string, key []byte) (cipher.AEAD, error) {
 	canonical, ok := protocolv2.NormalizeEncryptionAlgorithm(algorithm)
 	if !ok {

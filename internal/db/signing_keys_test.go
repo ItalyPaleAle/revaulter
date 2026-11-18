@@ -935,7 +935,7 @@ func TestSigningKeyStoreSameKeyForDifferentUsers(t *testing.T) {
 			newSigningKeyTestUser(t, as, "victim")
 			newSigningKeyTestUser(t, as, "squatter")
 
-			// The squatter stores the victim's public key first, which used to block the victim from storing it at all
+			// Another user stores the same public key unpublished first
 			_, err := sks.Create(ctx, InsertSigningKeyInput{
 				ID: "id-shared", UserID: "squatter", Algorithm: "ES256", KeyLabel: "stolen",
 				JWK: `{"who":"squatter"}`, PEM: "pem", Published: false,

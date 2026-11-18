@@ -20,9 +20,7 @@ import (
 // It is short enough that a save feels immediate, and long enough that watching a file costs nothing
 const pollInterval = 400 * time.Millisecond
 
-// editorStopTimeout is how long the editor has to exit after this process receives SIGHUP or SIGTERM, before it's killed
-// Editors exit right away on those signals, so this only matters for one that ignores them
-// It's a variable so tests can shorten it
+// editorStopTimeout is the grace period before killing the editor after SIGHUP or SIGTERM
 var editorStopTimeout = 5 * time.Second
 
 // editSession runs an editor on the decrypted contents of a file, re-encrypting them every time the editor saves
@@ -71,7 +69,6 @@ func editorFileName(path string) string {
 		}
 	}
 
-	// The lock file of the temporary directory already uses tempDirLockName
 	name = strings.TrimSpace(name)
 	if name == "" || name == "." || name == string(filepath.Separator) || name == tempDirLockName {
 		name = "revaulter-edit.txt"
@@ -83,7 +80,7 @@ func editorFileName(path string) string {
 // run writes the plaintext to a temporary file, launches the editor on it, and saves the encrypted file every time the editor writes new contents
 // The temporary file is deleted when the session ends
 func (s *editSession) run(ctx context.Context, plaintext []byte) error {
-	// Catch the signals that would otherwise end this process before it deletes the decrypted contents
+	// Trap termination signals so the temp directory is wiped before exit
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
@@ -164,10 +161,8 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 	defer ticker.Stop()
 
 	var (
-		editorErr error
-		// SIGHUP or SIGTERM, if this process received one
-		stopSignal os.Signal
-		// Fires if the editor is still running some time after stopSignal
+		editorErr   error
+		stopSignal  os.Signal
 		stopTimeout <-chan time.Time
 	)
 	for running := true; running; {
@@ -177,10 +172,11 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 		case sig := <-sigCh:
 			switch {
 			case sig == os.Interrupt:
-				// Nothing to do: while the editor is in the foreground, Ctrl-C belongs to it, and it decides what to do with it
+				// Ignore SIGINT while the editor is in the foreground so the editor handles Ctrl-C itself
 			case stopSignal == nil:
-				// This process is asked to exit, so the editor must exit too, before the temporary directory is deleted
-				// A closing terminal also sends SIGHUP to the editor, but SIGTERM only reaches this process, so it's passed on
+				// Wait for the editor to exit before wiping the temp directory
+				// Forward SIGTERM to the editor
+				// A closing terminal already sends SIGHUP to it
 				stopSignal = sig
 				stopTimeout = time.After(editorStopTimeout)
 				if sig == syscall.SIGTERM {
@@ -260,23 +256,17 @@ func needsWaitFlag(args []string) bool {
 	return true
 }
 
-// vimEditors are the editors that take vim's command-line options
-// "vi" isn't one of them: on some systems it's nvi or BusyBox vi, which reject those options
+// vimEditors lists editors that accept vim flags ("vi" is excluded because nvi and BusyBox vi reject them)
 var vimEditors = []string{"vim", "nvim", "gvim", "mvim"}
 
-// vimArgs returns the options that keep vim and Neovim from saving copies of the contents outside the temporary directory, or nil for other editors
-//   - "-i NONE" turns off the viminfo or ShaDa file, where registers and command history are saved, and those can contain text from the file
-//   - "-n" turns off the swap file, which is saved in a shared directory when 'directory' is set, as it is by default in Neovim
-//   - 'backup' and 'undofile' save copies of the contents in 'backupdir' and 'undodir', which are usually shared directories too
-//
-// The editor command can override "-i NONE" with its own "-i"
-// 'backup' and 'undofile' are turned off with "-c", which runs after the user's configuration and plugins have loaded
+// vimArgs returns flags that prevent vim/Neovim from writing state outside the temp directory
+// -i NONE disables viminfo/ShaDa, -n disables swap files, and -c disables backup and undo files after user config loads
 func vimArgs(args []string) []string {
 	if len(args) == 0 || !slices.Contains(vimEditors, executableName(args[0])) {
 		return nil
 	}
 
-	// Everything after "--" is a file name
+	// Do not append flags after "--", or vim would treat them as file names
 	if slices.Contains(args[1:], "--") {
 		return nil
 	}
@@ -294,7 +284,6 @@ func vimArgs(args []string) []string {
 	return extra
 }
 
-// executableName returns the name of the program, without its directory or a ".exe" suffix, so editors can be matched however they're invoked
 func executableName(path string) string {
 	name := strings.ToLower(filepath.Base(path))
 	return strings.TrimSuffix(name, ".exe")

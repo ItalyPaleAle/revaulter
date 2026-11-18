@@ -56,7 +56,6 @@ func TestValidateEncryptionNonceAndTag(t *testing.T) {
 	err = ValidateEncryptionNonceAndTag("XC20P", make([]byte, 24), tag)
 	require.NoError(t, err)
 
-	// A 12-byte nonce is not valid for XChaCha20-Poly1305, nor a 24-byte one for the others
 	err = ValidateEncryptionNonceAndTag("XC20P", make([]byte, 12), tag)
 	require.ErrorContains(t, err, "nonce for XC20P must be 24 bytes, got 12")
 	err = ValidateEncryptionNonceAndTag("A256GCM", make([]byte, 24), tag)
@@ -64,7 +63,6 @@ func TestValidateEncryptionNonceAndTag(t *testing.T) {
 	err = ValidateEncryptionNonceAndTag("C20P", nil, tag)
 	require.ErrorContains(t, err, "must be 12 bytes, got 0")
 
-	// Truncated and oversized tags are rejected
 	err = ValidateEncryptionNonceAndTag("A256GCM", make([]byte, 12), make([]byte, 12))
 	require.ErrorContains(t, err, "authentication tag for A256GCM must be 16 bytes, got 12")
 	err = ValidateEncryptionNonceAndTag("XC20P", make([]byte, 24), make([]byte, 17))

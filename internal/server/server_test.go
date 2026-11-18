@@ -747,7 +747,7 @@ func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Equal(t, state, list[0]["state"])
 
-	// Reject response envelopes from Alice with fields of the wrong sizes
+	// Reject invalid response envelopes
 	for name, modify := range map[string]func(env map[string]any){
 		"transport algorithm of an earlier release": func(env map[string]any) { env["transportAlg"] = "ecdh-p256+mlkem768+a256gcm" },
 		"ML-KEM ciphertext only": func(env map[string]any) {
@@ -1213,7 +1213,7 @@ func signSigningKeyPublication(t *testing.T, anchor *testAnchorKeyPair, payload 
 	return canonicalBody, sigEsB64, sigMlB64
 }
 
-// signPubkeyBundle signs a pubkey-bundle payload under the supplied anchor and returns base64url ES384 + ML-DSA-87 signatures, mirroring what the browser produces
+// signPubkeyBundle signs payload with both anchor keys and returns base64url signatures
 func signPubkeyBundle(t *testing.T, anchor *testAnchorKeyPair, payload *protocolv2.PubkeyBundlePayload) (sigEsB64, sigMlB64 string) {
 	t.Helper()
 
@@ -1304,8 +1304,7 @@ func clientForListener(ln net.Listener) *http.Client {
 	}
 }
 
-// newV2CreateRequestBody returns the body of a request to create an operation, with envelope fields of the right sizes
-// The server can't decrypt the envelope, so its contents don't matter
+// newV2CreateRequestBody builds a dummy create-request payload with valid envelope sizes
 func newV2CreateRequestBody(keyLabel string, algorithm string) map[string]any {
 	return map[string]any{
 		"keyLabel":              keyLabel,
@@ -1317,7 +1316,6 @@ func newV2CreateRequestBody(keyLabel string, algorithm string) map[string]any {
 	}
 }
 
-// newV2ResponseEnvelope returns a response envelope with fields of the right sizes
 func newV2ResponseEnvelope() map[string]any {
 	return map[string]any{
 		"transportAlg":  protocolv2.TransportAlg,
@@ -1627,7 +1625,7 @@ func TestServerV2CredentialLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, res2.StatusCode)
 }
 
-// signStoredPubkeyBundle signs the pubkey bundle of the user's stored request key with the anchor, and stores the signatures like finalize-signup does
+// signStoredPubkeyBundle signs user's request key with anchor and writes the signatures to v2_users
 func signStoredPubkeyBundle(t *testing.T, srv *Server, user *db.User, anchor *testAnchorKeyPair) {
 	t.Helper()
 
@@ -1639,7 +1637,6 @@ func signStoredPubkeyBundle(t *testing.T, srv *Server, user *db.User, anchor *te
 	require.NoError(t, err)
 }
 
-// testPubkeyBundlePayload returns the pubkey bundle payload for the request key and the anchor
 func testPubkeyBundlePayload(t *testing.T, userID string, requestEncXwingPubkey string, anchor *testAnchorKeyPair) *protocolv2.PubkeyBundlePayload {
 	t.Helper()
 
@@ -1658,7 +1655,7 @@ func testPubkeyBundlePayload(t *testing.T, userID string, requestEncXwingPubkey 
 	}
 }
 
-// clearRequestEncKey removes the user's request key and bundle like the migration to v3 does, so the user looks like one created by an earlier release
+// clearRequestEncKey clears the user's request key and bundle to simulate a pre-v3 account
 func clearRequestEncKey(t *testing.T, srv *Server, userID string) {
 	t.Helper()
 
@@ -1727,7 +1724,6 @@ func TestServerV2RequestPubkeyBundleVerifiesAfterEpochAdvance(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestVerifySignupPubkeyBundle exercises the bundle check used by /v2/auth/finalize-signup: only v3 bundles are accepted, and only with signatures over the submitted keys
 func TestVerifySignupPubkeyBundle(t *testing.T) {
 	setTestConfig(t, "v2-verify-signup-bundle.db")
 
@@ -1834,7 +1830,6 @@ func TestServerV2AuthPubkeyBundle(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, status)
 }
 
-// Accounts created before v3 have no X-Wing request key until the browser publishes one, the first time the user signs in after upgrading
 func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 	setTestConfig(t, "v2-auth-set-pubkey-bundle.db")
 
@@ -1937,7 +1932,6 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status, name)
 		}
 
-		// Nothing was stored
 		stored, err := srv.db.AuthStore().GetUserByID(t.Context(), user.ID)
 		require.NoError(t, err)
 		require.Empty(t, stored.RequestEncXwingPubkey)
@@ -1949,7 +1943,6 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 	})
 
 	t.Run("requests can't be created before the key is published", func(t *testing.T) {
-		// Clients have no key to encrypt requests to, so the user would get a request that can't be decrypted
 		status, out := do(t, http.MethodPost, "/v2/request/encrypt", map[string]any{
 			"keyLabel":  "label",
 			"algorithm": protocolv2.EncryptionAlgA256GCM,

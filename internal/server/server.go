@@ -47,7 +47,7 @@ var (
 	// Rate limit for the unauthenticated login and registration endpoints, per client IP
 	// 30 req/m
 	authRateLimitRPM = 30
-	// Rate limit for the calls of a signed-in user, per user
+	// Rate limit for authenticated endpoints, per user
 	// 120 req/m
 	userRateLimitRPM = 120
 	// Rate limit for unauthenticated public signing key fetch
@@ -172,8 +172,7 @@ func (s *Server) init(log *slog.Logger, traceExporter sdkTrace.SpanExporter) (er
 		log.Warn("The configured WebAuthn origins include both https:// and http:// origins, so session cookies are marked Secure only for requests that arrive over HTTPS or with an 'X-Forwarded-Proto: https' header - remove the http:// origins in production")
 	}
 
-	// Throttle wrapped primary key delivery per user
-	// It fails closed, since its purpose is to stop someone with a passkey from collecting wrapped keys to guess the password offline
+	// Throttle wrapped primary key delivery per user (fail-closed)
 	s.wrappedKeyLimiter, err = s.actors.NewRateLimiter(
 		"revaulter-wrapped-key",
 		actors.WithRate(wrappedKeyRateLimit, wrappedKeyRateLimitPeriod),
@@ -280,9 +279,8 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	sessionMw := s.MiddlewareSession(false)
 	sessionReadyMw := s.MiddlewareSession(true)
 
-	// Rate limiters for request creation, login and registration, and public key endpoints, by client IP, and for the calls of signed-in users, by user
-	// They run on the Francis host, so all replicas share each client's budget
-	// The login and registration limiter fails closed, since it slows down guessing, and those endpoints need the Francis host anyway
+	// Register Francis-backed rate limiters shared across replicas
+	// Auth fails closed since login and registration already depend on Francis
 	requestRateLimiter, err := s.newRateLimitMiddleware(
 		"revaulter-request",
 		actors.WithRate(requestRateLimit, time.Minute),
@@ -349,7 +347,6 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2APIGroup.DELETE("/signing-keys/:id", s.RouteV2APISigningKeyDelete)
 	v2APIGroup.GET("/audit-events", s.RouteV2APIAuditEvents)
 
-	// Login and registration are limited by client IP, and the other auth routes, which need a session, by user
 	v2AuthGroup := v2RouteGroup.Group("/auth")
 	v2AuthGroup.Use(csrfMw)
 	v2AuthGroup.POST("/register/begin", authRateLimiter, s.RouteV2AuthRegisterBegin)

@@ -147,7 +147,7 @@ Write the subject line in the imperative mood, without a trailing period, follow
 - `refactor:` for refactorings
 - `docs:` for docs-only changes
 
-The prefix is followed by a lowercase summary
+The prefix is followed by a lowercase summary.
 
 When a commit does more than one thing, list the changes in the body as a numbered list, one line each, without trailing periods.
 Describe what changes for users, and leave out refactors and test-only changes.

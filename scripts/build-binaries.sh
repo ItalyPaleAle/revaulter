@@ -46,13 +46,12 @@ usage() {
 # Builds of the web client with "--mode e2e" write this marker into dist, as e2e-build.txt (see client/web/vite.config.ts)
 E2E_WEB_CLIENT_MARKER="REVAULTER_E2E_WEB_CLIENT_BUILD"
 
-# Fails the build if the binary contains code meant only for the e2e tests
 check_no_e2e_code() {
   local bin="$1"
   local buildinfo tags
   local status=0
 
-  # The test routes are compiled in only with the "e2e" build tag, and Go records the build tags in the binary
+  # Reject binaries built with "-tags e2e"
   if ! buildinfo="$(go version -m "${bin}")"; then
     echo "Error: failed to read the build information of ${bin}" >&2
     exit 1
@@ -63,7 +62,7 @@ check_no_e2e_code() {
     exit 1
   fi
 
-  # grep exits with 1 when the marker isn't found, and with 2 when it can't read the file
+  # Reject binaries that embed an e2e web client build
   grep -a -q -F -- "${E2E_WEB_CLIENT_MARKER}" "${bin}" || status=$?
   if [[ ${status} -eq 0 ]]; then
     echo "Error: ${bin} embeds a web client built for the e2e tests" >&2
@@ -88,7 +87,8 @@ if [[ -z "${BUILD_ID:-}" ]]; then
   exit 1
 fi
 
-# Extension of the executables, and format of the archive: only Windows differs
+# Extension of the executables, and format of the archive
+# Only Windows differs
 ext=""
 archive="tar.gz"
 goarm=""

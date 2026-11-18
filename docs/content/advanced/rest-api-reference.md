@@ -119,9 +119,9 @@ operation=<operation>
 v=1
 ```
 
-`operation` is `encrypt`, `decrypt`, or `sign`. `keyLabel` must be lowercase, and signing algorithms must be spelled `ES256`, `Ed25519`, or `Ed25519ph`, because the browser builds the additional data from the values the server stores, which use these spellings. Encryption algorithms are stored as sent.
+`operation` is `encrypt`, `decrypt`, or `sign`. `keyLabel` must be lowercase, and signing algorithms must be `ES256`, `Ed25519`, or `Ed25519ph`, matching the canonical values the server stores and the browser uses to build the additional data. Encryption algorithms are stored as sent.
 
-If the user doesn't have an X-Wing request key yet, because the account was created before v3 and the user hasn't signed in since upgrading, the server responds with `409 Conflict`.
+Returns `409 Conflict` if the user has not published an X-Wing request key yet (for example, an account created before v3 that has not signed in since upgrading).
 
 **Response:** `202 Accepted`
 
@@ -152,21 +152,21 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
 }
 ```
 
-`clientTransportKey` is required on every operation: it's an X-Wing public key (1216 bytes, base64url without padding) that the caller generates for every request, and that the browser encrypts the response to. The web UI refuses requests whose key isn't valid.
+`clientTransportKey` is required on every operation: it is an ephemeral X-Wing public key (1216 bytes, unpadded base64url) generated per request, which the browser uses to encrypt the response. The web UI rejects requests with an invalid key.
 
-`verificationCode` is a random code of 6 characters from `0-9` and `A-Z`, generated for every request. Codes are case-insensitive and the number zero and letter O are considered equivalent). The web UI shows it on the request, as 3 emojis or as text, and clients should show it to the user too, so they can check that the request they approve is theirs. Requests without it can still be approved, but the web UI warns about them. Requests with an invalid code can't be approved.
+`verificationCode` is a random 6-character code (`0-9` and `A-Z`, case-insensitive, with `0` and `O` treated as equivalent) generated for each request. The web UI displays it as 3 emojis or as text so the user can confirm that the request matches what their client sent. Requests without a code can still be approved with a warning, while requests with an invalid code cannot be approved.
 
 **Encrypt-specific behavior:**
 
 - `algorithm` must be one of the AEAD primitives accepted by the server: `XC20P`, `A256GCM`, or `C20P` (or an alias)
-- `value` carries the plaintext bytes to encrypt (base64url); `additionalData` is optional
+- `value` carries the plaintext bytes to encrypt (base64url) - `additionalData` is optional
 - `nonce` and `tag` must be empty
 - The approved response envelope carries the ciphertext, nonce, and tag. See `GET /v2/request/result/:state` below
 
 **Decrypt-specific behavior:**
 
 - `algorithm` must be one of the AEAD primitives accepted by the server: `XC20P`, `A256GCM`, or `C20P` (or an alias). It must match what was used at encryption time
-- `value`, `nonce`, and `tag` carry the ciphertext, nonce, and authentication tag respectively (base64url); `additionalData` must match what was used at encryption time
+- `value`, `nonce`, and `tag` carry the ciphertext, nonce, and authentication tag respectively (base64url) - `additionalData` must match what was used at encryption time
 - The approved response envelope carries the recovered plaintext
 
 **Sign-specific behavior:**
@@ -428,7 +428,7 @@ Exactly one of `confirm` or `cancel` must be `true`. When confirming, `responseE
 
 ## Auth endpoints (`/v2/auth`)
 
-Authentication and user management endpoints. Registration and login endpoints are public; all others require an authenticated session.
+Authentication and user management endpoints. Registration and login endpoints are public, all others require an authenticated session.
 
 ### Registration
 
@@ -595,9 +595,9 @@ Get the current session information. Requires an authenticated session.
 }
 ```
 
-`wrappedKeyEpoch` advances on every password change. `credentialWrappedKeyEpoch` is the epoch of the passkey the session signed in with, which is older if that passkey missed the last password change. Passkeys added in the session must be signed with it: see [`POST /v2/auth/credentials/add/finish`](#post-v2authcredentialsaddfinish).
+`wrappedKeyEpoch` advances on every password change. `credentialWrappedKeyEpoch` is the epoch of the passkey used for this session, which is older if that passkey missed the last password change. Passkeys added in the session must be signed with `credentialWrappedKeyEpoch`: see [`POST /v2/auth/credentials/add/finish`](#post-v2authcredentialsaddfinish).
 
-`pubkeyBundleVersion` is `0` when the account was created before v3 and doesn't have an X-Wing request key yet. The web UI then publishes it with [`POST /v2/auth/pubkey-bundle`](#post-v2authpubkey-bundle).
+`pubkeyBundleVersion` is `0` for accounts created before v3 that haven't published an X-Wing request key yet. The web UI publishes it with [`POST /v2/auth/pubkey-bundle`](#post-v2authpubkey-bundle).
 
 `anchorFingerprint` is computed by the server from the anchor public keys it stores. Clients shouldn't show it to users as the fingerprint to compare: the web UI computes its own from the anchor it unwraps with the passkey.
 
@@ -760,7 +760,7 @@ Upload the user's wrapped keys, public encryption key, and anchor public keys af
 
 #### `POST /v2/auth/allowed-ips`
 
-Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses. The list can have at most 32 entries, after removing duplicates; a longer one gets `400 Bad Request`. Requires a [passkey confirmation](#passkey-confirmation).
+Set the list of IP addresses and ranges allowed to submit requests for this user. Requests from other addresses are rejected. An empty list allows all addresses. The list can have at most 32 entries, after removing duplicates (a longer one fails with `400 Bad Request`). Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
@@ -1022,7 +1022,7 @@ Complete adding a new credential.
 
 The attestation, signed by the user's anchor key, proves that the user approved the new passkey.
 
-The new passkey's keys are wrapped with the password of the passkey the session signed in with, so the attestation's `wrappedKeyEpoch` must be that passkey's epoch, the `credentialWrappedKeyEpoch` of the session. The new passkey is stored with it, so a passkey added from one that missed a password change is reported as stale too. Sessions that don't record which passkey they signed in with get `403 Forbidden`, and must sign in again.
+The new passkey's keys are wrapped with the current session passkey's password, so the attestation's `wrappedKeyEpoch` must match the session's `credentialWrappedKeyEpoch`. If the session passkey missed a password change, the new passkey inherits that older epoch and is also marked stale. Sessions without a recorded passkey receive `403 Forbidden` and must sign in again.
 
 **Response:** `200 OK`
 

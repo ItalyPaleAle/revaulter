@@ -255,7 +255,7 @@ export async function openAllowedIPs(page) {
     await openSettingsTab(page, 'Firewall')
 }
 
-// Removes the user's request key and pubkey bundle like the migration to v3 does, so the user looks like one created by an earlier release
+// Clears the user's stored pubkey bundle to simulate a pre-v3 account
 export async function clearRequestKey(request, userId) {
     return e2eFetch(request, '/__e2e__/clear-request-key', { data: { userId } })
 }
@@ -432,7 +432,6 @@ export function startCLIRequest(args) {
 
     let stdout = ''
     let stderr = ''
-    // Resolves with the verification code the CLI prints after submitting the request, as emojis and as text
     let resolveVerificationCode
     const verificationCode = new Promise((resolve) => {
         resolveVerificationCode = resolve

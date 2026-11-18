@@ -132,7 +132,7 @@ func (s *Server) MiddlewareRequestResult(c *gin.Context) {
 		return
 	}
 
-	// Look up the user first
+	// Verify the user is active before waking their actor
 	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -143,7 +143,6 @@ func (s *Server) MiddlewareRequestResult(c *gin.Context) {
 		return
 	}
 
-	// Check the token against the one issued for the request
 	rec, err := s.actors.User(user.ID).Get(c.Request.Context(), c.Param("state"))
 	if err != nil {
 		AbortWithErrorJSON(c, err)

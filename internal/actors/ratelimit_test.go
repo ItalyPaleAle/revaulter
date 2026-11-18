@@ -173,7 +173,6 @@ func TestRateLimiterFailsClosed(t *testing.T) {
 		assert.False(t, allowed)
 		assert.Equal(t, failClosedRetryAfter, retryAfter)
 
-		// Valid keys are still counted normally
 		allowed, _ = rl.Allow(t.Context(), "198.51.100.71")
 		assert.True(t, allowed)
 	})

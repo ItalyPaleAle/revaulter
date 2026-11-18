@@ -21,7 +21,6 @@ type schemaLevels struct {
 	droppedAt int
 }
 
-// existsAt reports whether the table or column exists at the schema level
 func (l schemaLevels) existsAt(level int) bool {
 	return level >= l.addedAt && (l.droppedAt == 0 || level < l.droppedAt)
 }
@@ -38,8 +37,7 @@ type tableSpec struct {
 	levels  schemaLevels
 }
 
-// tablesAtLevel returns the tables and columns of the schema at the level, in FK-safe restore order
-// Restoring a backup made at an older level must use that level's schema: the backup has the columns the database had then, including ones later migrations dropped, and the migrations after that level transform the restored data
+// tablesAtLevel returns the tables and columns present at level, in FK-safe restore order
 func tablesAtLevel(level int) []tableSpec {
 	tables := make([]tableSpec, 0, len(tableHistory))
 	for _, t := range tableHistory {

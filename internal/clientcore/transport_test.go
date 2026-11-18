@@ -12,11 +12,9 @@ import (
 )
 
 func TestDecryptV2ResponseEnvelope(t *testing.T) {
-	// Generate the client's X-Wing transport key pair
 	kp, err := NewTransportKeyPair()
 	require.NoError(t, err)
 
-	// Simulate the browser, which encrypts its response to the transport key
 	aad := BuildTransportAAD("state-1", "encrypt", "A256GCM")
 	plain := []byte(`{"ok":true}`)
 	env, err := encryptTestResponse(kp.Public, "state-1", plain, aad)
@@ -32,7 +30,6 @@ func TestDecryptV2ResponseEnvelope(t *testing.T) {
 	_, err = DecryptResponseEnvelope("state-1", kp, env, BuildTransportAAD("state-1", "decrypt", "A256GCM"))
 	require.Error(t, err)
 
-	// Another transport key can't decrypt it
 	other, err := NewTransportKeyPair()
 	require.NoError(t, err)
 	_, err = DecryptResponseEnvelope("state-1", other, env, aad)
@@ -50,7 +47,6 @@ func TestNewTransportKeyPair(t *testing.T) {
 	require.Len(t, pub, xwing.PublicKeySize)
 	require.Equal(t, kp.Private.PublicKey().Bytes(), pub)
 
-	// Every operation gets a new key
 	kp2, err := NewTransportKeyPair()
 	require.NoError(t, err)
 	require.NotEqual(t, kp.Public, kp2.Public)
@@ -68,7 +64,6 @@ func TestEncryptRequestPayload(t *testing.T) {
 	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(requestKey.PublicKey(), inner, aad)
 	require.NoError(t, err)
 
-	// The envelope has the sizes the server requires
 	_, _, _, err = protocolv2.ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext)
 	require.NoError(t, err)
 
@@ -93,7 +88,6 @@ func TestDeriveV2TransportKeyDeterministic(t *testing.T) {
 	require.Equal(t, k1, k2)
 	require.Len(t, k1, 32)
 
-	// The request key uses another label
 	k3, err := DeriveRequestEncKey(sum[:])
 	require.NoError(t, err)
 	require.NotEqual(t, k1, k3)

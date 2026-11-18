@@ -118,7 +118,7 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 		return
 	}
 
-	// A zero modification time keeps ServeContent from sending Last-Modified or answering If-Modified-Since (see setStaticCacheHeaders)
+	// Pass a zero modtime so ServeContent omits Last-Modified and never returns 304 for unhashed files
 	http.ServeContent(c.Writer, c.Request, stat.Name(), time.Time{}, fseek)
 }
 
@@ -132,10 +132,7 @@ func safeRedirectLocation(c *gin.Context, reqPath string) {
 	c.Status(http.StatusMovedPermanently)
 }
 
-// setStaticCacheHeaders sets the Cache-Control header for the file at reqPath
-// Only files with a content hash in their name can be cached for a long time: index.html pins scripts and styles by their hash, so a tampered copy in a browser's cache can't run
-// Every other file, including index.html, sw.js, and the web app manifest, must be revalidated on every use, so a tampered copy served during a compromise doesn't outlive it
-// The responses carry no Last-Modified or ETag header, so revalidating always downloads the file again: a validator stored with a tampered copy could otherwise make the server confirm that copy as current
+// setStaticCacheHeaders caches content-hashed assets long-term and forces revalidation for everything else
 func setStaticCacheHeaders(w http.ResponseWriter, reqPath string) {
 	if config.Get().Dev.DisableClientCache || !webclient.IsHashedAsset(reqPath) {
 		w.Header().Set("Cache-Control", webclient.RevalidateCacheControl)
@@ -146,7 +143,6 @@ func setStaticCacheHeaders(w http.ResponseWriter, reqPath string) {
 }
 
 func setPageSecurityHeaders(w http.ResponseWriter) {
-	// The policy is defined, with an explanation of each directive, in the webclient package, which `revaulter-cli check` uses to verify it
 	w.Header().Set("Content-Security-Policy", webclient.ContentSecurityPolicy)
 
 	// Legacy clickjacking protection for browsers that don't support CSP frame-ancestors

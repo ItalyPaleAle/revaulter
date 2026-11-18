@@ -584,7 +584,7 @@ func TestServerV2UpdateWrappedKeyRejectsInvalidWrappers(t *testing.T) {
 		})
 	}
 
-	// Valid password-protected envelopes are accepted by the validation, up to the maximum cost
+	// Accept valid password-protected envelopes up to the maximum Argon2id cost
 	err := validateWrappedPrimaryKeyEnvelope(passwordEnvelope(8, 1, 1))
 	require.NoError(t, err)
 	err = validateWrappedPrimaryKeyEnvelope(passwordEnvelope(256<<10, 8, 4))

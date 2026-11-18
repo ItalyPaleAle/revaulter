@@ -189,7 +189,6 @@ func TestOnRequestSubmitted(t *testing.T) {
 	assert.Equal(t, "encrypt", submitted[0].Operation)
 	assert.Equal(t, "my-key", submitted[0].KeyLabel)
 
-	// The callback gets the code that travels in the encrypted payload, which is what the web interface shows
 	code := submitted[0].VerificationCode
 	require.NotEmpty(t, code)
 	assert.Equal(t, string(srv.LastVerificationCode()), string(code))

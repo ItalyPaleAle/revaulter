@@ -61,7 +61,7 @@ func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 	}
 }
 
-// possession returns the proof of possession for a publication payload, signed by this key, as the browser makes it
+// possession signs canonicalBody with km.Priv to build a possessionSignature
 func (km testSigningKeyMaterial) possession(t *testing.T, canonicalBody string) string {
 	t.Helper()
 
@@ -1133,7 +1133,6 @@ func TestServerV2SigningKeyProofRejectsTampered(t *testing.T) {
 	require.Nil(t, rec)
 }
 
-// TestServerV2SigningKeyCannotClaimAnotherUsersKey checks that a user who stores another user's public key first neither blocks that user nor learns whether the key was already stored, and can't publish it
 func TestServerV2SigningKeyCannotClaimAnotherUsersKey(t *testing.T) {
 	setTestConfig(t, "v2-signing-keys-claim.db")
 
@@ -1174,7 +1173,6 @@ func TestServerV2SigningKeyCannotClaimAnotherUsersKey(t *testing.T) {
 		return res.StatusCode, out
 	}
 
-	// Alice's public key is meant to be shared, so Eve knows it
 	km := newSigningKeyMaterial(t)
 
 	// Eve stores it first, unpublished, which needs no proof
@@ -1223,7 +1221,7 @@ func TestServerV2SigningKeyCannotClaimAnotherUsersKey(t *testing.T) {
 	require.Equal(t, "main", out["keyLabel"])
 	require.Equal(t, aliceAnchor.Es384JWKBody, out["anchorEs384PublicKey"])
 
-	// A key that another user published before the proof of possession existed can't be published again, with a clear error
+	// A legacy key published by another user without PoP returns 409 on publish
 	legacy := newSigningKeyMaterial(t)
 	_, err := srv.db.SigningKeyStore().Create(t.Context(), db.InsertSigningKeyInput{
 		ID: legacy.ID, UserID: eveUser.ID, Algorithm: protocolv2.SigningAlgES256, KeyLabel: "legacy",
@@ -1248,7 +1246,7 @@ func TestServerV2SigningKeyCannotClaimAnotherUsersKey(t *testing.T) {
 	require.Equal(t, http.StatusConflict, status, "unexpected body: %s", body)
 	require.Contains(t, string(body), "already published by another user")
 
-	// Another user who stores the same key gets the same response as for any new key, so it doesn't reveal that Alice stored or published it
+	// Storing an unpublished copy still returns 201 without revealing Alice's row
 	malloryCookie, _ := seedV2SessionCookie(t, srv, "user-claim-mallory", "Mallory")
 	status, body = doPost(t, "/v2/api/signing-keys", malloryCookie, map[string]any{
 		"algorithm": protocolv2.SigningAlgES256,

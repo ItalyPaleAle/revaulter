@@ -50,8 +50,7 @@ type SigningKeyPublicationVector struct {
 	Message       string                                  `json:"message"`
 }
 
-// SigningKeyPossessionVector is a proof of possession made by a fixed signing key, so both implementations are checked to sign and verify the same bytes
-// The signatures are deterministic: RFC 6979 for ES256, and RFC 8032 for Ed25519 and Ed25519ph
+// SigningKeyPossessionVector holds deterministic proof-of-possession vectors (RFC 6979 ES256 and RFC 8032 Ed25519/Ed25519ph)
 type SigningKeyPossessionVector struct {
 	Name string `json:"name"`
 	// Base64url-encoded P-256 scalar or Ed25519 seed
@@ -60,8 +59,7 @@ type SigningKeyPossessionVector struct {
 	Payload       protocolv2.SigningKeyPublicationPayload `json:"payload"`
 	CanonicalBody string                                  `json:"canonicalBody"`
 	Message       string                                  `json:"message"`
-	// Base64url-encoded signature
-	Signature string `json:"signature"`
+	Signature     string                                  `json:"signature"`
 }
 
 // WrappedKeyUpdateVector also carries the wrappers, so both implementations are checked to hash them the same way
@@ -100,7 +98,7 @@ type RequestEncKeyVector struct {
 	PublicKey  string `json:"publicKey"`
 }
 
-// RequestEnvelopeVector is a request envelope encrypted to the request key derived from PrimaryKey, and the JSON payload it contains
+// RequestEnvelopeVector holds an encrypted request envelope and its expected JSON plaintext
 type RequestEnvelopeVector struct {
 	Name          string `json:"name"`
 	UserID        string `json:"userId"`
@@ -114,7 +112,7 @@ type RequestEnvelopeVector struct {
 	Plaintext     string `json:"plaintext"`
 }
 
-// ResponseEnvelopeVector is a response envelope encrypted to the transport key with the given X-Wing seed, and the payload it contains
+// ResponseEnvelopeVector holds an encrypted response envelope and its expected plaintext
 type ResponseEnvelopeVector struct {
 	Name          string                      `json:"name"`
 	TransportSeed string                      `json:"transportSeed"`
@@ -140,8 +138,7 @@ type KeyLabelVector struct {
 	Canonical *string `json:"canonical"`
 }
 
-// VerificationCodeVector is a verification code and how it's displayed
-// Text and Emoji are nil when the code must be rejected
+// VerificationCodeVector holds a verification code input and expected display strings (nil when invalid)
 type VerificationCodeVector struct {
 	Name  string  `json:"name"`
 	Input string  `json:"input"`
@@ -166,7 +163,7 @@ type CanonicalVectors struct {
 	JwkThumbprint         []JwkThumbprintVector         `json:"jwkThumbprint"`
 	KeyLabel              []KeyLabelVector              `json:"keyLabel"`
 	VerificationCode      []VerificationCodeVector      `json:"verificationCode"`
-	// Every emoji a verification code can be displayed with, in order, separated by spaces
+	// Space-separated table of verification code emojis, in index order
 	VerificationCodeEmojis string `json:"verificationCodeEmojis"`
 }
 

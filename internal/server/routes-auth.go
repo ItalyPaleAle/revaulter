@@ -269,8 +269,7 @@ func (s *Server) checkSignupAllowed(ctx context.Context) error {
 	return nil
 }
 
-// validateUserDisplayName checks a user's display name, which must already be trimmed
-// It's shown in notifications, so it's limited to one line of printable characters
+// validateUserDisplayName enforces length and single-line printable-character limits on a trimmed display name
 func validateUserDisplayName(name string) error {
 	if len(name) > db.MaxDisplayNameLength {
 		return NewResponseErrorf(http.StatusBadRequest, "Display name must be at most %d bytes", db.MaxDisplayNameLength)
@@ -305,7 +304,6 @@ func (s *Server) RouteV2AuthRegisterBegin(c *gin.Context) {
 		return
 	}
 
-	// The display name is shown in notifications, so it must fit on one line
 	req.DisplayName = strings.TrimSpace(req.DisplayName)
 	err = validateUserDisplayName(req.DisplayName)
 	if err != nil {
@@ -532,7 +530,6 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 		)
 
 		// The success row is written only when the login is recorded, so record the failure separately
-		// When the login was with one of a user's passkeys, the user is the target, so they see the failure in their audit log
 		failure := auditFields{
 			EventType:  db.AuditAuthLoginFinish,
 			Outcome:    db.AuditOutcomeFailure,
@@ -608,8 +605,8 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 
 // RouteV2AuthFinalizeSignup is the handler for POST /v2/auth/finalize-signup
 func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
-	// Stop if account creation is disabled
-	// When only the first account can be created (disableSignup unset), the signup actor checks that there are no other users when it stores this one, so concurrent signups can't both succeed, and finalizing again still reports that the signup is already finalized
+	// Reject when signup is explicitly disabled
+	// First-user-only mode (disableSignup == nil) is enforced atomically in finalizeSetup
 	disableSignup := config.Get().DisableSignup
 	if disableSignup != nil && *disableSignup {
 		AbortWithErrorJSON(c, signupDisabledResponseError)
@@ -894,7 +891,6 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 
 	info := sessionInfoFromUser(user, ttl)
 
-	// Report the epoch of the passkey the session signed in with, which changes when that passkey's password does
 	sessionCredentialID := c.GetString(contextKeyCredentialID)
 	if sessionCredentialID != "" {
 		var cred *db.AuthCredentialRecord
@@ -940,8 +936,7 @@ func (s *Server) RouteV2AuthPubkeyBundle(c *gin.Context) {
 }
 
 // RouteV2AuthSetPubkeyBundle is the handler for POST /v2/auth/pubkey-bundle
-// Accounts created before the v3 protocol don't have an X-Wing request key: the web client derives it from the primary key the first time the user signs in after upgrading, signs the pubkey bundle with the anchor, and stores it with this route
-// The bundle is verified with the anchor public keys stored at signup, and it can be set once only, so a session alone can't replace the keys clients encrypt requests to
+// Stores an anchor-signed v3 request key bundle once for upgraded pre-v3 accounts
 func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 	userID := c.GetString(contextKeyUserID)
 	if userID == "" {
@@ -983,12 +978,11 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 			return struct{}{}, noSessionResponseError
 		}
 
-		// A different key is never replaced
 		if user.RequestEncXwingPubkey != "" && user.RequestEncXwingPubkey != req.RequestEncXwingPubkey {
 			return struct{}{}, db.ErrPubkeyBundleAlreadySet
 		}
 
-		// The bundle must be signed by the anchor stored at signup, including when the request repeats the stored key
+		// Verify the anchor signature before treating a repeated key as idempotent
 		anchorEs384Pub, mldsa87PubBytes, rErr := parseAnchorPubkeys(user.AnchorEs384PublicKey, user.AnchorMldsa87PublicKey)
 		if rErr != nil {
 			return struct{}{}, fmt.Errorf("invalid stored anchor public key: %w", rErr)
@@ -1013,7 +1007,7 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 			return struct{}{}, NewResponseErrorf(http.StatusBadRequest, "pubkey bundle signature verification failed: %v", rErr)
 		}
 
-		// Repeating the request with the same key succeeds, so a browser that retries, or a second tab, doesn't get an error
+		// Treat retries with the same verified key as idempotent
 		if user.RequestEncXwingPubkey != "" {
 			return struct{}{}, nil
 		}
@@ -1057,8 +1051,8 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// validateRequestEncXwingPubkey checks that a request-encryption key is a valid X-Wing public key, in canonical base64url encoding without padding
-// Clients verify the anchor's signature over the exact string, so it's stored as received, and other encodings are rejected
+// validateRequestEncXwingPubkey checks that pubkey is an unpadded canonical base64url X-Wing public key
+// Canonical encoding is required because anchor signatures cover the raw string
 func validateRequestEncXwingPubkey(pubkey string) error {
 	if pubkey == "" {
 		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey is required")
@@ -1069,7 +1063,6 @@ func validateRequestEncXwingPubkey(pubkey string) error {
 		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey must be encoded as canonical base64url without padding")
 	}
 
-	// NewPublicKey also rejects low-order X25519 points, which clients couldn't encrypt requests to
 	_, err = xwing.NewPublicKey(b)
 	if err != nil {
 		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
@@ -1523,7 +1516,7 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	}
 	req.CredentialName = strings.TrimSpace(req.CredentialName)
 
-	// The new passkey is wrapped with the password of the passkey the session signed in with, so it takes that passkey's epoch
+	// Require a session backed by a specific passkey
 	sessionCredentialID := c.GetString(contextKeyCredentialID)
 	if sessionCredentialID == "" {
 		AbortWithErrorJSON(c, sessionMissingCredentialResponseError)
@@ -1646,9 +1639,8 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "User account is not active")
 	}
 
-	// The browser wraps the new passkey's keys with the password of the passkey the session signed in with, which may predate the last password change
-	// So the new passkey takes that passkey's epoch rather than the user's: if the source is stale, the new passkey shows as stale too
-	// The user lock above also stops a password change from updating the source passkey until the new one is stored
+	// Inherit the session passkey's epoch, since the browser wraps the new passkey's keys with that passkey's password
+	// The user lock above prevents a concurrent password change from updating the source passkey mid-transaction
 	sourceCredential, err := as.GetCredentialByCredentialID(c.Request.Context(), vals.sessionCredentialID, vals.userID)
 	if err != nil {
 		return addCredentialFinishRes{}, err
@@ -2000,12 +1992,12 @@ type loginFinishRes struct {
 //nolint:errname
 var invalidLoginResponseError = NewResponseError(http.StatusUnauthorized, "Invalid login")
 
-// loginAttempt describes the user and passkey a login was for, so a failed login can be shown to that user
+// loginAttempt tracks matched credential info so failed logins can be attributed in the user's audit log
 type loginAttempt struct {
-	// userID is set only when the assertion names one of the user's passkeys, so nobody can add failures to a user's audit log without knowing both the user handle and a credential ID
+	// Set only when the assertion ID matches one of the user's stored credentials
 	userID       string
 	credentialID string
-	// passkeyVerified is true when the passkey's signature verified, so a later check failed, such as a sign counter that went backwards, which can mean the passkey was cloned
+	// True once WebAuthn assertion verification succeeds (before sign-count checks)
 	passkeyVerified bool
 }
 
@@ -2075,7 +2067,6 @@ func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest, attem
 		discoveredDBUser = user
 		discoveredUser = userRecord
 
-		// The user handle and the credential ID come from the client, so a failure is attributed only when the credential is one of the user's
 		for _, cred := range userRecord.credentials {
 			if bytes.Equal(cred.ID, rawID) {
 				attempt.userID = user.ID
@@ -2375,7 +2366,6 @@ func verifySignupPubkeyBundle(vals finalizeSetupVals) (int64, error) {
 		return 0, NewResponseErrorf(http.StatusBadRequest, "invalid anchorEs384PublicKey: %v", err)
 	}
 
-	// Web clients from releases before v3 sign bundles that cover other keys
 	if vals.req.PubkeyBundleVersion != protocolv2.PubkeyBundleVersion {
 		return 0, NewResponseErrorf(http.StatusBadRequest, "unsupported pubkeyBundleVersion %d", vals.req.PubkeyBundleVersion)
 	}

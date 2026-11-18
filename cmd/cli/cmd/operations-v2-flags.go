@@ -208,7 +208,6 @@ type v2OperationFlagsEncrypt struct {
 func (f *v2OperationFlagsEncrypt) BindToCommand(cmd *cobra.Command) {
 	f.BindBase(cmd)
 
-	// --key-label is required for encrypt, while --algorithm has a default
 	_ = cmd.MarkFlagRequired("key-label")
 	f.Algorithm = protocolv2.DefaultEncryptionAlgorithm
 	cmd.Flag("algorithm").DefValue = protocolv2.DefaultEncryptionAlgorithm
@@ -389,14 +388,12 @@ func (f *v2OperationFlagsEncrypt) FormatResult(state string, plain []byte, forma
 		return nil, errors.New("encrypt response missing value/nonce/tag")
 	}
 
-	// A result with the wrong nonce or tag size could not be decrypted later
 	err = validateNonceAndTagB64(resp.Algorithm, resp.Nonce, resp.Tag)
 	if err != nil {
 		return nil, fmt.Errorf("invalid encrypt response: %w", err)
 	}
 
-	// The browser echoes the additional data it bound to the ciphertext, and omits it when there's none
-	// Any difference from what was requested, including a missing value, means the ciphertext isn't bound to the data the caller asked for
+	// Verify that the browser bound the requested additional data
 	err = checkEchoedAdditionalData(f.resolvedAADB64, resp.AdditionalData)
 	if err != nil {
 		return nil, err
@@ -577,8 +574,6 @@ func checkDecryptInputSizes(valueB64, aadB64, prefix string) error {
 	return ensureWithinInputLimit(aadLabel, decodedSizeFromBase64(aadB64))
 }
 
-// validateEncryptionAlgorithmFlag checks that the algorithm is one supported by the encrypt and decrypt operations
-// The server checks it too, but failing here avoids a round trip
 func validateEncryptionAlgorithmFlag(algorithm string) error {
 	if !protocolv2.IsSupportedEncryptionAlgorithm(algorithm) {
 		return fmt.Errorf("unsupported encryption algorithm %q: expected 'XC20P', 'A256GCM', or 'C20P'", algorithm)
@@ -587,8 +582,7 @@ func validateEncryptionAlgorithmFlag(algorithm string) error {
 	return nil
 }
 
-// checkEchoedAdditionalData returns an error if the additional data in an encrypt response isn't the requested one
-// Both values are base64-encoded, and empty when there's no additional data
+// checkEchoedAdditionalData checks that echoedB64 decodes to the same bytes as requestedB64
 func checkEchoedAdditionalData(requestedB64 string, echoedB64 string) error {
 	requested, err := utils.DecodeBase64String(requestedB64)
 	if err != nil {
@@ -607,7 +601,6 @@ func checkEchoedAdditionalData(requestedB64 string, echoedB64 string) error {
 	return nil
 }
 
-// validateNonceAndTagB64 decodes a base64-encoded nonce and authentication tag, and checks that they have the sizes the algorithm requires
 func validateNonceAndTagB64(algorithm string, nonceB64 string, tagB64 string) error {
 	nonce, err := utils.DecodeBase64String(nonceB64)
 	if err != nil {

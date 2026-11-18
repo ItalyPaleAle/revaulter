@@ -26,7 +26,7 @@ Events are written through one of two paths:
 | `outcome` | TEXT | no | `success` \| `failure` \| `denied` |
 | `auth_method` | TEXT | no | `session` \| `request_key` \| `request_oidc` (a JWT from a trusted OIDC issuer) \| `system` \| `none` (set on rows from handlers that run before any authentication is established, e.g. `auth.login_finish` failures) |
 | `actor_user_id` | TEXT | yes | The user who performed the action, NULL for unauthenticated failures and pure system events |
-| `target_user_id` | TEXT | yes | The user the action affects (often equal to `actor_user_id`). For a failed `auth.login_finish`, the user whose passkey was used, without an actor |
+| `target_user_id` | TEXT | yes | The user the action affects (often equal to `actor_user_id`). For a failed `auth.login_finish`, the user whose passkey was used (`actor_user_id` is NULL) |
 | `signing_key_id` | TEXT | yes | Set for `signing_key.*` events |
 | `credential_id` | TEXT | yes | Set for `auth.credential_*` events and `auth.login_finish` |
 | `request_state` | TEXT | yes | The v2 protocol request `state` for `request.*` events |
@@ -47,8 +47,8 @@ Event types are named `<area>.<verb>`, with both parts in `snake_case`. Revaulte
 | --- | --- |
 | `auth.register_finish` | Account creation completes |
 | `auth.finalize_signup` | Setup of the first passkey completes, and the user's anchor public keys, wrapped keys, and request encryption key are stored |
-| `auth.pubkey_bundle_set` | The browser stores the request encryption key of an account created before v3, the first time the user signs in after upgrading |
-| `auth.login_finish` | A login attempt finishes: `outcome=success` for accepted credentials, `outcome=failure` for rejected ones. A failure with one of a user's passkeys has that user as target, and metadata `{passkeyVerified}`: `true` when the passkey's signature was valid but a later check failed (e.g. because its sign counter went backwards, which can mean the passkey was cloned) |
+| `auth.pubkey_bundle_set` | The browser stores the X-Wing request encryption key for an account created before v3 on its first sign-in after upgrading |
+| `auth.login_finish` | A login attempt finishes: `outcome=success` for accepted credentials, `outcome=failure` for rejected ones. If the attempt used one of a user's passkeys, `target_user_id` is set to that user and metadata `{passkeyVerified}` is `true` when the signature was valid but a later check failed (for example, when its sign counter went backwards) |
 | `auth.logout` | User logs out. The server doesn't revoke the session token, so this records that the session cookie was cleared |
 | `auth.request_key_regenerate` | User regenerates the CLI request key |
 | `auth.request_auth_methods_change` | User enables or disables the static request key or OIDC tokens. Metadata: `{requestKeyEnabled, requestOidcEnabled}` |

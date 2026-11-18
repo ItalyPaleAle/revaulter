@@ -374,9 +374,8 @@ func (c *Client) newRequest(ctx context.Context, method, pathSuffix string, body
 	return c.newRequestWithAuthorization(ctx, method, authorization, pathSuffix, body)
 }
 
-// maxResponseBodySize is the maximum size of a response from the server
-// The largest response carries a response envelope, whose ciphertext is limited to protocolv2.MaxEnvelopeCiphertextSize before base64 encoding
-const maxResponseBodySize = 1 << 20 // 2MB
+// maxResponseBodySize caps server responses (must fit a base64-encoded MaxEnvelopeCiphertextSize envelope)
+const maxResponseBodySize = 1 << 20 // 1 MiB
 
 // doJSONRequest performs an HTTP request and decodes the JSON response into out
 func doJSONRequest(client *http.Client, req *http.Request, out any) error {
@@ -387,7 +386,6 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	}
 	defer res.Body.Close()
 
-	// A server that sends more than any valid response must not make the client allocate it
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBodySize+1))
 	if err != nil {
 		return fmt.Errorf("failed to read response: %w", err)

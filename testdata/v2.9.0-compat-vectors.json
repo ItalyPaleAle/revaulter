@@ -1,10 +1,7 @@
 {
     "$comment": [
-        "Data encrypted by the code of the v2.9.0 release (git tag v2.9.0), which later releases must still decrypt.",
-        "Never regenerate these with the current code: they would then only check that the code agrees with itself.",
-        "operations: results of encrypt operations, made with the v2.9.0 web client code like PendingItem.svelte does, with the output that revaulter-cli v2.9.0 printed for each (cliOutput). Binary values are base64url-encoded, and plaintext is the encrypted bytes.",
-        "editFile: a file written by revaulter-edit v2.9.0, whose content key (contentKey) the v2.9.0 web client code wrapped with keyLabel.",
-        "Checked by client/web/src/lib/v2-compat.test.ts, cmd/cli/cmd/v2_compat_test.go, and cmd/edit/cmd/v2_compat_test.go."
+        "Ciphertexts produced by Revaulter v2.9.0 (tag v2.9.0) for backward-compatibility tests; do not regenerate with newer code.",
+        "All binary fields, including plaintext, are base64url-encoded."
     ],
     "operations": [
         {

@@ -1,18 +1,10 @@
-/** Characters of a verification code: digits and uppercase letters, except O, which looks like 0 */
+// Base-35 alphabet: 0-9 and A-Z without O (avoiding confusion with 0)
 const ALPHABET = '0123456789ABCDEFGHIJKLMNPQRSTUVWXYZ'
 
-/** Number of characters in a verification code */
 const CODE_LENGTH = 6
-
-/** Number of emojis a verification code is displayed with */
 const EMOJI_COUNT = 3
 
-/**
- * Emojis a verification code is displayed with.
- * Each emoji stands for 6 bits of the code, so there are exactly 64.
- * Every emoji is a single code point, so spreading a string splits it into its emojis.
- * Go has the same list, in internal/protocolv2/verification-code.go.
- */
+// 64 single-code-point emojis (6 bits each, split cleanly by `[...]`), matching internal/protocolv2/verification-code.go
 const EMOJIS = [
     ...'🐶🐱🐰🦊🐻🐼🐨🦁🐮🐷🐸🐵🐧🐢🐙🦋',
     ...'🍎🍋🍌🍉🍇🍓🍒🍍🥕🌽🍄🍕🍔🍩🧀🥐',
@@ -20,19 +12,13 @@ const EMOJIS = [
     ...'🎈🎁🔑🔔🎸🥁📚🔨⚓🚗🚲🚀⛵🏠⏰💡',
 ]
 
-/** A verification code, ready to be displayed */
 export type VerificationCode = {
-    /** Code as text, in two groups of 3 characters */
+    /** Formatted as "XXX XXX" */
     text: string
-    /** Code as 3 emojis */
     emoji: string[]
 }
 
-/**
- * Parses the verification code of a request.
- * Codes are case-insensitive, and the letter O is read as 0, which is the character it gets confused with.
- * Returns null if the code isn't valid.
- */
+/** Parses a 6-character case-insensitive verification code (mapping O to 0), or returns null if invalid */
 export function parseVerificationCode(input: string): VerificationCode | null {
     if (input.length !== CODE_LENGTH) {
         return null

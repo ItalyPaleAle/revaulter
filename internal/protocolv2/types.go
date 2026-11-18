@@ -12,16 +12,13 @@ import (
 	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
-// TransportAlg identifies how request and response envelopes are encrypted: an X-Wing (MLKEM768-X25519) shared secret, expanded with HKDF-SHA256 into an AES-256-GCM key
-// It's both the requestEncAlg of request envelopes and the transportAlg of response envelopes
+// TransportAlg is the requestEncAlg and transportAlg identifier for X-Wing + HKDF-SHA256 + AES-256-GCM envelopes
 const TransportAlg = "xwing+a256gcm"
 
-// Sizes of the fields of request and response envelopes
+// AES-256-GCM nonce and tag byte lengths for request and response envelopes
 const (
-	// EnvelopeNonceSize is the size of the AES-256-GCM nonce
 	EnvelopeNonceSize = 12
-	// EnvelopeTagSize is the size of the AES-256-GCM tag at the end of the ciphertext
-	EnvelopeTagSize = 16
+	EnvelopeTagSize   = 16
 )
 
 // Operation identifiers used in RequestCreateBody
@@ -38,7 +35,6 @@ const MaxNoteLength = 80
 // Clients limit the value and the additional data of an operation to 100 KB each, and the encrypted payload carries both base64-encoded, together with the client's transport keys, so this allows for both at their maximum size
 const MaxEnvelopeCiphertextSize = 300 << 10
 
-// ErrEnvelopeCiphertextTooLarge is returned by ValidateEnvelopeFields when the ciphertext is larger than MaxEnvelopeCiphertextSize
 var ErrEnvelopeCiphertextTooLarge = fmt.Errorf("ciphertext cannot be larger than %d KB", MaxEnvelopeCiphertextSize>>10)
 
 // SigningAlgES256 is the JWA identifier for ECDSA using P-256 with SHA-256
@@ -73,7 +69,6 @@ func NormalizeSigningAlgorithm(alg string) (canonical string, ok bool) {
 }
 
 // IsSupportedEncryptionAlgorithm reports whether alg is an encryption algorithm accepted by the server for the "encrypt" / "decrypt" operations
-// The check is case-insensitive, and accepts the same spellings as NormalizeEncryptionAlgorithm
 func IsSupportedEncryptionAlgorithm(alg string) bool {
 	_, ok := NormalizeEncryptionAlgorithm(alg)
 	return ok
@@ -87,7 +82,6 @@ type RequestCreateBody struct {
 	Note    string `json:"note,omitempty"`
 
 	// E2EE envelope (opaque to server)
-	// The KEM ciphertext encapsulates the key to the user's X-Wing request key
 	RequestEncAlg         string `json:"requestEncAlg"`
 	KemCiphertext         string `json:"kemCiphertext"`
 	EncryptedPayloadNonce string `json:"encryptedPayloadNonce"`
@@ -191,7 +185,7 @@ type ResponseEnvelope struct {
 	ResultType    string `json:"resultType,omitempty"`
 }
 
-// Validate the response envelope, and normalize its base64 fields to base64url without padding
+// Validate checks the response envelope and normalizes its base64 fields to unpadded base64url
 func (env *ResponseEnvelope) Validate() error {
 	if env.TransportAlg != TransportAlg {
 		return errors.New("unsupported transportAlg")
@@ -209,12 +203,9 @@ func (env *ResponseEnvelope) Validate() error {
 	return nil
 }
 
-// ValidateEnvelopeFields checks the sizes of the KEM ciphertext, the nonce, and the ciphertext of a request or response envelope
-// It returns the three values encoded as base64url without padding
-// A ciphertext larger than MaxEnvelopeCiphertextSize returns ErrEnvelopeCiphertextTooLarge
+// ValidateEnvelopeFields checks envelope field sizes and normalizes them to unpadded base64url
 func ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext string) (kemCiphertextB64 string, nonceB64 string, ciphertextB64 string, err error) {
-	// Refuse an oversized ciphertext before decoding it, so it's never allocated
-	// The limit allows for padded base64, which is the longest accepted encoding
+	// Reject oversized inputs before base64 decoding, using StdEncoding.EncodedLen to allow optional padding
 	if len(ciphertext) > base64.StdEncoding.EncodedLen(MaxEnvelopeCiphertextSize) {
 		return "", "", "", ErrEnvelopeCiphertextTooLarge
 	}

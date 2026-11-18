@@ -141,14 +141,12 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 		return nil, err
 	}
 
-	// A result with the wrong nonce or tag size could not be decrypted later
 	err = protocolv2.ValidateEncryptionNonceAndTag(algorithm, nonce, tag)
 	if err != nil {
 		return nil, fmt.Errorf("invalid encrypt response: %w", err)
 	}
 
-	// The browser echoes the additional data it bound to the ciphertext, and omits it when there's none
-	// Any difference from what was requested, including a missing value, means the ciphertext isn't bound to the data the caller asked for
+	// Verify that the browser bound the requested additional data
 	var echoedAAD []byte
 	if resp.AdditionalData != "" {
 		echoedAAD, err = decodeResponseField("additionalData", resp.AdditionalData)

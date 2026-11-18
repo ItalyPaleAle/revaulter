@@ -64,7 +64,6 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 			return
 		}
 
-		// Clients encrypt requests to the user's X-Wing request key, so a user without one can't receive requests, nor be notified of them
 		if !user.HasRequestEncKey() {
 			AbortWithErrorJSON(c, errRequestEncKeyNotSetUp)
 			return
@@ -207,7 +206,6 @@ func (s *Server) RouteV2RequestPubkey(c *gin.Context) {
 	sendPubkeyBundle(c, user)
 }
 
-// errRequestEncKeyNotSetUp is the error for users who have no X-Wing request key yet
 var errRequestEncKeyNotSetUp = NewResponseError(http.StatusConflict, "The user's request encryption key isn't set up yet: the user must sign in to Revaulter once, then try again")
 
 // sendPubkeyBundle sends the user's request public keys and the anchor-signed bundle that binds them to the anchor
@@ -483,7 +481,6 @@ func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 	})
 }
 
-// requestorAuthFromCtx returns how the requester authenticated, and the issuer and subject of its OIDC token, if any
 func requestorAuthFromCtx(c *gin.Context) (method string, oidcIssuer string, oidcSubject string) {
 	switch getRequestAuthMethodFromCtx(c) {
 	case db.AuditAuthMethodRequestKey:
@@ -494,7 +491,7 @@ func requestorAuthFromCtx(c *gin.Context) (method string, oidcIssuer string, oid
 			return db.RequestorAuthOIDC, "", ""
 		}
 
-		// The claims come from the token and aren't length-limited, so they're truncated like in the audit log
+		// Truncate unbounded JWT claims to match audit log limits
 		return db.RequestorAuthOIDC, truncateAuditValue(claims.Issuer), truncateAuditValue(claims.Subject)
 	default:
 		return "", "", ""
