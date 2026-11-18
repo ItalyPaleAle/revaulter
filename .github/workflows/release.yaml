@@ -253,19 +253,23 @@ jobs:
             echo -e "\n###\nSkipping non-default platforms for this run\n"
           fi
 
-          echo -e "\n###\nLinks for Docker buildx\n"
+          echo -e "\n###\nCopying binaries for Docker buildx\n"
+          # Each pair is "<build target>:<directory named after Docker's TARGETARCH>"
+          docker_targets="linux-amd64:linux-amd64 linux-arm64:linux-arm64"
+          if [[ "${BUILD_ALL_PLATFORMS}" == 'true' ]]; then
+            docker_targets+=" linux-armv7:linux-arm"
+          fi
           (
             cd .bin && \
-            ln -v -s revaulter-${{ env.BUILD_ID }}-linux-amd64 linux-amd64 && \
-            ln -v -s revaulter-${{ env.BUILD_ID }}-linux-arm64 linux-arm64
+            for pair in ${docker_targets}; do
+              src="revaulter-${{ env.BUILD_ID }}-${pair%%:*}"
+              dst="${pair#*:}"
+              mkdir -p "${dst}"
+              for binary in revaulter revaulter-cli revaulter-edit; do
+                cp -v "${src}/${binary}" "${dst}/${binary}"
+              done
+            done
           )
-
-          if [[ "${BUILD_ALL_PLATFORMS}" == 'true' ]]; then
-            (
-              cd .bin && \
-              ln -v -s revaulter-${{ env.BUILD_ID }}-linux-armv7 linux-arm
-            )
-          fi
 
           echo -e "\n###\nCompilation done\n"
           echo ".bin:"
