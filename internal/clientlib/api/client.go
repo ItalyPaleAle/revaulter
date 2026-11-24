@@ -106,6 +106,8 @@ type callOptions struct {
 	longPoll time.Duration
 	// Omit the Authorization header
 	anonymous bool
+	// Explicit bearer token to use instead of reading c.SessionToken()
+	sessionToken string
 }
 
 func (c *Client) get(ctx context.Context, path string, out any, opts callOptions) error {
@@ -171,7 +173,10 @@ func (c *Client) newRequest(method string, path string, body any, opts callOptio
 	}
 
 	if !opts.anonymous {
-		token := c.SessionToken()
+		token := opts.sessionToken
+		if token == "" {
+			token = c.SessionToken()
+		}
 		if token != "" {
 			req.Header.Set("Authorization", protocolv2.AuthSchemeBearer+" "+token)
 		}

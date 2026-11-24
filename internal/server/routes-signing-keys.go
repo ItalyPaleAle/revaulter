@@ -71,24 +71,26 @@ func (req *v2SigningKeyCreateRequest) Validate() (validatedSigningKey, error) {
 }
 
 type v2SigningKeyItemResponse struct {
-	ID        string    `json:"id"`
-	Algorithm string    `json:"algorithm"`
-	KeyLabel  string    `json:"keyLabel"`
-	Published bool      `json:"published"`
-	HasProof  bool      `json:"hasProof"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID                 string    `json:"id"`
+	Algorithm          string    `json:"algorithm"`
+	KeyLabel           string    `json:"keyLabel"`
+	Published          bool      `json:"published"`
+	HasProof           bool      `json:"hasProof"`
+	PossessionVerified bool      `json:"possessionVerified"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 func newSigningKeyItemResponse(rec *db.PublishedSigningKey) v2SigningKeyItemResponse {
 	return v2SigningKeyItemResponse{
-		ID:        rec.ID,
-		Algorithm: rec.Algorithm,
-		KeyLabel:  rec.KeyLabel,
-		Published: rec.Published,
-		HasProof:  rec.HasPublicationProof(),
-		CreatedAt: rec.CreatedAt,
-		UpdatedAt: rec.UpdatedAt,
+		ID:                 rec.ID,
+		Algorithm:          rec.Algorithm,
+		KeyLabel:           rec.KeyLabel,
+		Published:          rec.Published,
+		HasProof:           rec.HasPublicationProof(),
+		PossessionVerified: rec.HasVerifiedPossessionProof(),
+		CreatedAt:          rec.CreatedAt,
+		UpdatedAt:          rec.UpdatedAt,
 	}
 }
 
@@ -108,6 +110,7 @@ type v2SigningKeyDetailResponse struct {
 	KeyLabel                    string          `json:"keyLabel"`
 	Published                   bool            `json:"published"`
 	HasProof                    bool            `json:"hasProof"`
+	PossessionVerified          bool            `json:"possessionVerified"`
 	CreatedAt                   time.Time       `json:"createdAt"`
 	UpdatedAt                   time.Time       `json:"updatedAt"`
 	JWK                         json.RawMessage `json:"jwk"`
@@ -216,6 +219,7 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 			PublicationPayload:          req.PublicationPayload,
 			PublicationSignatureEs384:   req.PublicationSignatureEs384,
 			PublicationSignatureMldsa87: req.PublicationSignatureMldsa87,
+			PossessionVerified:          req.HasProof(),
 		})
 		if errors.Is(rErr, db.ErrSigningKeyAlreadyExists) {
 			// Conflict on (user, algorithm, keyLabel) or on (user, id)
@@ -254,8 +258,8 @@ func (s *Server) RouteV2APISigningKeyCreate(c *gin.Context) {
 
 // RouteV2APISigningKeyUpdate flips the published flag on an existing signing key owned by the session user
 // When published=true is requested:
-//   - if the row already has a stored proof, the flag is flipped without requiring a fresh proof (the stored proof was verified at insert time and locks the slot)
-//   - if the row has no stored proof, a fresh proof is required in the request and verified against the row's material before publishing
+//   - if the row already has a stored proof with verified possession, the flag is flipped without requiring a fresh proof
+//   - otherwise, a fresh proof is required in the request and verified against the row's material before publishing
 //
 // Returns a 404 when the id doesn't match a row belonging to the authenticated user
 func (s *Server) RouteV2APISigningKeyUpdate(c *gin.Context) {
@@ -304,8 +308,8 @@ func (s *Server) RouteV2APISigningKeyUpdate(c *gin.Context) {
 			if rErr != nil {
 				return nil, rErr
 			}
-		} else if req.Published && !existing.HasPublicationProof() {
-			// Publishing without a stored proof requires the request to provide one
+		} else if req.Published && !existing.HasVerifiedPossessionProof() {
+			// Publishing without a fresh proof requires a stored proof with verified possession
 			return nil, NewResponseError(http.StatusBadRequest, "publication proof is required to publish this key")
 		}
 
@@ -390,6 +394,7 @@ func (s *Server) RouteV2APISigningKeyGet(c *gin.Context) {
 		KeyLabel:                    rec.KeyLabel,
 		Published:                   rec.Published,
 		HasProof:                    rec.HasPublicationProof(),
+		PossessionVerified:          rec.HasVerifiedPossessionProof(),
 		CreatedAt:                   rec.CreatedAt,
 		UpdatedAt:                   rec.UpdatedAt,
 		JWK:                         json.RawMessage(rec.JWK),

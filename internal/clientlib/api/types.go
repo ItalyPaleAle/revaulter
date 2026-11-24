@@ -139,14 +139,20 @@ type DeviceWrappedKeyUpdate struct {
 	SignatureMldsa87  string `json:"signatureMldsa87"`
 }
 
+type UpdateWrappedKeyResponse struct {
+	OK              bool  `json:"ok"`
+	WrappedKeyEpoch int64 `json:"wrappedKeyEpoch"`
+}
+
 type SigningKey struct {
-	ID        string    `json:"id"`
-	Algorithm string    `json:"algorithm"`
-	KeyLabel  string    `json:"keyLabel"`
-	Published bool      `json:"published"`
-	HasProof  bool      `json:"hasProof"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID                 string    `json:"id"`
+	Algorithm          string    `json:"algorithm"`
+	KeyLabel           string    `json:"keyLabel"`
+	Published          bool      `json:"published"`
+	HasProof           bool      `json:"hasProof"`
+	PossessionVerified bool      `json:"possessionVerified"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 type SigningKeyDetail struct {

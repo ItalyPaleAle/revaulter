@@ -13,6 +13,7 @@ CREATE TABLE v2_published_signing_keys_new (
 	publication_signature_mldsa87 TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
+	possession_verified INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (id, user_id)
 );
 

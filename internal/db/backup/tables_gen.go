@@ -101,6 +101,7 @@ var tableHistory = []tableSpec{
 			{name: "publication_signature_mldsa87", kind: colKindText, levels: schemaLevels{addedAt: 1}},
 			{name: "created_at", kind: colKindText, levels: schemaLevels{addedAt: 1}},
 			{name: "updated_at", kind: colKindText, levels: schemaLevels{addedAt: 1}},
+			{name: "possession_verified", kind: colKindBool, levels: schemaLevels{addedAt: 6}},
 		},
 	},
 	{

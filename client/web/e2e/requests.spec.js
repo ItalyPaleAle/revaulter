@@ -350,6 +350,159 @@ test('requests without a valid verification code say why', { tag: '@requeststrea
     }
 })
 
+test('single and bulk confirm require loaded details and retry fetch separately', { tag: '@requeststream' }, async ({
+    page,
+    request,
+}) => {
+    const auth = await registerAndReachReady(page, 'Delayed Detail User')
+    const seedData = {
+        userId: auth.session.userId,
+        operation: 'encrypt',
+        algorithm: 'A256GCM',
+        requestor: '203.0.113.40',
+        payload: { value: Buffer.from('delayed').toString('base64url'), verificationCode: 'K7F3QX' },
+    }
+
+    const confirmStates = []
+    page.on('request', (req) => {
+        if (req.method() === 'POST' && req.url().endsWith('/v2/api/confirm')) {
+            const body = JSON.parse(req.postData() || '{}')
+            if (body.state) {
+                confirmStates.push(body.state)
+            }
+        }
+    })
+
+    try {
+        await waitForListStream(page)
+
+        // Single item: hold detail fetch and ensure Confirm stays disabled until the code is shown
+        let releaseSingle
+        const singleGate = new Promise((resolve) => {
+            releaseSingle = resolve
+        })
+        let singleIntercepted = false
+        await page.route('**/v2/api/request/*', async (route) => {
+            if (!singleIntercepted) {
+                singleIntercepted = true
+                await singleGate
+            }
+            await route.continue()
+        })
+
+        const single = await seedPendingRequest(request, { ...seedData, keyLabel: 'single-delayed' })
+        const singleCard = page.locator('.operation-card').filter({ hasText: 'single-delayed' })
+        await expect(singleCard).toBeVisible()
+        await expect(singleCard.getByTestId('verification-code').getByLabel('Loading')).toBeVisible()
+        await expect(singleCard.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+        await expect(singleCard.getByRole('button', { name: 'Decline' })).toBeEnabled()
+
+        releaseSingle()
+        await expect(singleCard.getByRole('button', { name: /^Verification code/ })).toBeVisible()
+        await expect(singleCard.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+        await singleCard.getByRole('button', { name: 'Confirm' }).click()
+        await expect(page.getByText('All clear')).toBeVisible()
+        expect(confirmStates).toEqual([single.state])
+        await page.unroute('**/v2/api/request/*')
+
+        // Single item fetch failure: Retry reloads details without auto-confirming
+        let failFirstFetch = true
+        await page.route('**/v2/api/request/*', async (route) => {
+            if (failFirstFetch) {
+                failFirstFetch = false
+                await route.fulfill({
+                    status: 500,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ error: 'temporary upstream error' }),
+                })
+                return
+            }
+            await route.continue()
+        })
+
+        const failedThenRetried = await seedPendingRequest(request, { ...seedData, keyLabel: 'retry-detail-key' })
+        const retryCard = page.locator('.operation-card').filter({ hasText: 'retry-detail-key' })
+        await expect(retryCard.getByText(/Couldn't load this request:/)).toBeVisible()
+        await expect(retryCard.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+
+        await retryCard.getByRole('button', { name: 'Retry', exact: true }).click()
+        await expect(retryCard.getByRole('button', { name: /^Verification code/ })).toBeVisible()
+        await expect(retryCard.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+        // Retrying the detail fetch must not submit confirmation on its own
+        expect(confirmStates).toEqual([single.state])
+
+        await retryCard.getByRole('button', { name: 'Confirm' }).click()
+        await expect(page.getByText('All clear')).toBeVisible()
+        expect(confirmStates).toEqual([single.state, failedThenRetried.state])
+        await page.unroute('**/v2/api/request/*')
+
+        // Bulk approval: Confirm all stays disabled while any request is still loading, and skips failed detail fetches
+        const bulkReadyState = randomUUID()
+        const bulkDelayedState = randomUUID()
+        const bulkErrorState = randomUUID()
+        let releaseBulkDelayed
+        const bulkDelayedGate = new Promise((resolve) => {
+            releaseBulkDelayed = resolve
+        })
+
+        await page.route('**/v2/api/request/*', async (route) => {
+            const url = route.request().url()
+            if (url.endsWith(`/${bulkDelayedState}`)) {
+                await bulkDelayedGate
+                await route.continue()
+                return
+            }
+            if (url.endsWith(`/${bulkErrorState}`)) {
+                await route.fulfill({
+                    status: 500,
+                    contentType: 'application/json',
+                    body: JSON.stringify({ error: 'detail unavailable' }),
+                })
+                return
+            }
+            await route.continue()
+        })
+
+        await seedPendingRequest(request, { ...seedData, state: bulkReadyState, keyLabel: 'bulk-ready' })
+        await seedPendingRequest(request, { ...seedData, state: bulkDelayedState, keyLabel: 'bulk-delayed' })
+        await seedPendingRequest(request, { ...seedData, state: bulkErrorState, keyLabel: 'bulk-error' })
+
+        const readyCard = page.locator('.operation-card').filter({ hasText: 'bulk-ready' })
+        const delayedCard = page.locator('.operation-card').filter({ hasText: 'bulk-delayed' })
+        const errorCard = page.locator('.operation-card').filter({ hasText: 'bulk-error' })
+        const confirmAllBtn = page.getByRole('button', { name: 'Confirm all' })
+
+        await expect(readyCard.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+        await expect(delayedCard.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+        await expect(errorCard.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+        await expect(confirmAllBtn).toBeDisabled()
+
+        releaseBulkDelayed()
+        await expect(delayedCard.getByRole('button', { name: 'Confirm' })).toBeEnabled()
+        await expect(confirmAllBtn).toBeEnabled()
+
+        const bulkConfirmed = Promise.all([
+            page.waitForResponse(
+                (res) => res.request().method() === 'POST' && (res.request().postData() ?? '').includes(bulkReadyState)
+            ),
+            page.waitForResponse(
+                (res) =>
+                    res.request().method() === 'POST' && (res.request().postData() ?? '').includes(bulkDelayedState)
+            ),
+        ])
+        await confirmAllBtn.click()
+        await bulkConfirmed
+
+        // The errored card remains pending and was never auto-confirmed
+        const errorRec = await getSeededRequest(request, bulkErrorState)
+        expect(errorRec.status).toBe('pending')
+        expect(confirmStates).not.toContain(bulkErrorState)
+    } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
+        await auth.passkey.dispose()
+    }
+})
+
 test('OIDC requests show the subject and issuer of the token', { tag: '@requeststream' }, async ({ page, request }) => {
     const auth = await registerAndReachReady(page, 'OIDC Request User')
 

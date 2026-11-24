@@ -188,8 +188,14 @@ func (c *Client) DeleteRequestOIDCIssuer(ctx context.Context, id string, reauth 
 }
 
 // UpdateWrappedKey updates the current credential's key wrappers and any additional device wrappers in req.Devices
-func (c *Client) UpdateWrappedKey(ctx context.Context, req *UpdateWrappedKeyRequest) error {
-	return c.post(ctx, "/v2/auth/update-wrapped-key", req, &okResponse{}, callOptions{})
+func (c *Client) UpdateWrappedKey(ctx context.Context, req *UpdateWrappedKeyRequest) (*UpdateWrappedKeyResponse, error) {
+	var out UpdateWrappedKeyResponse
+	err := c.post(ctx, "/v2/auth/update-wrapped-key", req, &out, callOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	return &out, nil
 }
 
 func (c *Client) ListCredentials(ctx context.Context) ([]Credential, error) {

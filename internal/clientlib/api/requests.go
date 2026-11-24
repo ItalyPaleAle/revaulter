@@ -42,10 +42,15 @@ func (c *Client) ListRequests(ctx context.Context) ([]cryptocore.RequestSummary,
 // WatchRequests streams pending request snapshots and updates until ctx is canceled or the stream closes
 // Server-closed or idle streams return nil so the caller can reconnect
 func (c *Client) WatchRequests(ctx context.Context, onRequest func(item *cryptocore.RequestSummary) error) error {
+	return c.WatchRequestsWithToken(ctx, "", onRequest)
+}
+
+// WatchRequestsWithToken streams pending request snapshots and updates using sessionToken when non-empty
+func (c *Client) WatchRequestsWithToken(ctx context.Context, sessionToken string, onRequest func(item *cryptocore.RequestSummary) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	req, err := c.newRequest(http.MethodGet, "/v2/api/list", nil, callOptions{})
+	req, err := c.newRequest(http.MethodGet, "/v2/api/list", nil, callOptions{sessionToken: sessionToken})
 	if err != nil {
 		return err
 	}

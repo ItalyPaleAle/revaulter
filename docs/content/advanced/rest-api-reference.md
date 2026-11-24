@@ -1057,7 +1057,8 @@ Each entry uses the same signature format and confirmation challenge, with that 
 
 ```json
 {
-  "ok": true
+  "ok": true,
+  "wrappedKeyEpoch": 2
 }
 ```
 
@@ -1431,6 +1432,7 @@ List the authenticated user's signing keys. The list doesn't include the JWK and
     "keyLabel": "release-signing",
     "published": true,
     "hasProof": true,
+    "possessionVerified": true,
     "createdAt": "2026-04-17T12:00:00Z",
     "updatedAt": "2026-04-17T12:00:00Z"
   }
@@ -1450,6 +1452,7 @@ Return a single signing key owned by the current user, including the stored JWK 
   "keyLabel": "release-signing",
   "published": false,
   "hasProof": false,
+  "possessionVerified": false,
   "createdAt": "2026-04-17T12:00:00Z",
   "updatedAt": "2026-04-17T12:00:00Z",
   "jwk": { "kty": "EC", "crv": "P-256", "x": "…", "y": "…" },
@@ -1500,6 +1503,7 @@ The publication proof fields are required when `published` is `true`, and option
   "keyLabel": "release-signing",
   "published": true,
   "hasProof": true,
+  "possessionVerified": true,
   "createdAt": "2026-04-17T12:00:00Z",
   "updatedAt": "2026-04-17T12:00:00Z"
 }
@@ -1517,7 +1521,7 @@ Publish or unpublish a signing key owned by the current user. For example, use i
 { "published": false }
 ```
 
-To publish a key that doesn't have a publication proof yet, include `publicationPayload`, `publicationSignatureEs384`, `publicationSignatureMldsa87`, and `possessionSignature`, as for `POST /v2/api/signing-keys`. Publishing returns `409 Conflict` if another user already published the key.
+To publish a key whose `possessionVerified` is `false` (including keys without a proof or unpublished keys migrated from earlier releases), include `publicationPayload`, `publicationSignatureEs384`, `publicationSignatureMldsa87`, and `possessionSignature`, as for `POST /v2/api/signing-keys`. Publishing returns `409 Conflict` if another user already published the key.
 
 **Response:** `200 OK`
 
@@ -1528,6 +1532,7 @@ To publish a key that doesn't have a publication proof yet, include `publication
   "keyLabel": "release-signing",
   "published": false,
   "hasProof": true,
+  "possessionVerified": true,
   "createdAt": "2026-04-17T12:00:00Z",
   "updatedAt": "2026-04-17T12:00:00Z"
 }

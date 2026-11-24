@@ -815,10 +815,10 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
             throw new Error('Anchor key is not available — please sign in again to publish a signing key.')
         }
 
-        // The publication proof binds the canonical body the server stores to the anchor pinned at registration
-        // We always sign at publish time (and on re-publish if the row has no stored proof), so the server can verify the binding without trusting the browser
+        // The publication proof binds the canonical body the server stores to the anchor pinned at registration and proves possession of the signing key
+        // Rows without a verified possession proof (including unpublished keys migrated from v2) require a fresh proof before publication
         const known = signingKeys.find((k) => k.id === derived.id)
-        const needsFreshProof = !known || !known.hasProof
+        const needsFreshProof = !known || !known.hasProof || !known.possessionVerified
 
         let proof: V2SigningKeyPublicationProof | undefined
         if (needsFreshProof) {

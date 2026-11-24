@@ -63,7 +63,7 @@ func canonicalFixture() fixtureBackup {
 				{fxUserBID, "Bob", "active", "wa-B", "rk-B", "", "", "", "", int64(2), "", false, ts - 100, ts - 50, int64(2), true, false, `[]`, ""},
 			}),
 			tableFixture("v2_published_signing_keys", [][]any{
-				{fxSigningID, fxUserAID, "ES384", "label-1", `{"jwk":1}`, "PEMDATA", true, "pub-payload", "pub-sig-es", "pub-sig-mldsa", ts, ts},
+				{fxSigningID, fxUserAID, "ES384", "label-1", `{"jwk":1}`, "PEMDATA", true, "pub-payload", "pub-sig-es", "pub-sig-mldsa", ts, ts, true},
 			}),
 			tableFixture("v2_user_credentials", [][]any{
 				{fxCredAID, fxUserAID, "raw-cred-id", "Cred-A", "pubkey-blob", int64(7), "wpk", "wak", "att-payload", "att-sig-es", "att-sig-mldsa", int64(1), ts, ts + 10, "passkey"},

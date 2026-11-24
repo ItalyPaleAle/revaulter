@@ -1434,3 +1434,106 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 	getStatus, getBody := doPost(t, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
 	require.Equal(t, http.StatusOK, getStatus, "unexpected body: %s", getBody)
 }
+
+func TestServerV2LegacyUnpublishedSigningKeyRequiresFreshProof(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-legacy-unpublished.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-legacy-unpub", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doReq := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reader)
+		require.NoError(t, err)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.AddCookie(aliceCookie)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	km := newSigningKeyMaterial(t)
+	legacyPayload, legacySigEs, legacySigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "legacy-draft", km.ID, aliceUser.WrappedKeyEpoch)
+	_, err := srv.db.SigningKeyStore().Create(t.Context(), db.InsertSigningKeyInput{
+		ID:                          km.ID,
+		UserID:                      aliceUser.ID,
+		Algorithm:                   protocolv2.SigningAlgES256,
+		KeyLabel:                    "legacy-draft",
+		JWK:                         string(km.JWKJSON),
+		PEM:                         km.PEM,
+		Published:                   false,
+		PublicationPayload:          legacyPayload,
+		PublicationSignatureEs384:   legacySigEs,
+		PublicationSignatureMldsa87: legacySigMl,
+		PossessionVerified:          false,
+	})
+	require.NoError(t, err)
+
+	status, body := doReq(t, http.MethodGet, "/v2/api/signing-keys", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var list []v2SigningKeyItemResponse
+	err = json.Unmarshal(body, &list)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.True(t, list[0].HasProof)
+	require.False(t, list[0].PossessionVerified)
+
+	status, body = doReq(t, http.MethodGet, "/v2/api/signing-keys/"+km.ID, nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var detail v2SigningKeyDetailResponse
+	err = json.Unmarshal(body, &detail)
+	require.NoError(t, err)
+	require.True(t, detail.HasProof)
+	require.False(t, detail.PossessionVerified)
+
+	// Publishing without a fresh proof is rejected because possession was never verified
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+	require.Contains(t, string(body), "publication proof is required to publish this key")
+
+	pubReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/signing-keys/%s.jwk", testServerPort, km.ID), nil)
+	require.NoError(t, err)
+	pubRes, err := client.Do(pubReq)
+	require.NoError(t, err)
+	_ = pubRes.Body.Close()
+	require.Equal(t, http.StatusNotFound, pubRes.StatusCode)
+
+	// Supplying a fresh v3 proof with possessionSignature upgrades the row and publishes it
+	freshPayload, freshSigEs, freshSigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "legacy-draft", km.ID, aliceUser.WrappedKeyEpoch)
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{
+		"published":                   true,
+		"publicationPayload":          freshPayload,
+		"publicationSignatureEs384":   freshSigEs,
+		"publicationSignatureMldsa87": freshSigMl,
+		"possessionSignature":         km.possession(t, freshPayload),
+	})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var updated v2SigningKeyItemResponse
+	err = json.Unmarshal(body, &updated)
+	require.NoError(t, err)
+	require.True(t, updated.Published)
+	require.True(t, updated.HasProof)
+	require.True(t, updated.PossessionVerified)
+
+	// Once possession is verified, unpublishing and re-publishing no longer needs a fresh proof
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": false})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+}

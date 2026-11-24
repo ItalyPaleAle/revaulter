@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -39,6 +40,10 @@ type fakeServer struct {
 }
 
 func newFakeAccount(t *testing.T, password string) (*fakeServer, *Account) {
+	return newFakeAccountWithTransport(t, password, nil)
+}
+
+func newFakeAccountWithTransport(t *testing.T, password string, wrap func(api.Transport) api.Transport) (*fakeServer, *Account) {
 	t.Helper()
 
 	primaryKey, err := cryptocore.GeneratePrimaryKey()
@@ -83,8 +88,13 @@ func newFakeAccount(t *testing.T, password string) (*fakeServer, *Account) {
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
 
+	var transport api.Transport = api.NewHTTPTransport(f.srv.Client())
+	if wrap != nil {
+		transport = wrap(transport)
+	}
+
 	cfg := Config{
-		Transport:    api.NewHTTPTransport(f.srv.Client()),
+		Transport:    transport,
 		Keys:         devicekeys.SoftwareFactory{},
 		Pins:         NewMemoryPinStore(),
 		Accounts:     NewMemoryAccountStore(),
@@ -143,6 +153,12 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 	case "/v2/auth/pubkey-bundle":
 		writeJSON(http.StatusOK, f.bundle)
 	case "/v2/api/list":
+		if strings.HasPrefix(r.Header.Get("Accept"), "application/x-ndjson") {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"state":"stream-item","status":"pending","operation":"encrypt","keyLabel":"k1","algorithm":"A256GCM"}` + "\n"))
+			return
+		}
 		writeJSON(http.StatusOK, []cryptocore.RequestSummary{})
 	case "/v2/auth/pairing/create":
 		writeJSON(http.StatusOK, protocolv2.PairingCreateResponse{
@@ -426,4 +442,110 @@ func TestUnlockDropsExpiredPendingDeviceOnHardwareFailure(t *testing.T) {
 	// Next retry reloads fresh device keys via Keys.Load instead of staying stuck on the failed pendingDevice
 	_, err = account.Unlock(t.Context(), "secret")
 	require.NoError(t, err)
+}
+
+type pausedStreamTransport struct {
+	api.Transport
+
+	pauseToken string
+	arrived    chan struct{}
+	resume     chan struct{}
+	once       sync.Once
+}
+
+func (p *pausedStreamTransport) Stream(ctx context.Context, req *api.Request, onLine api.LineHandler) (*api.Response, error) {
+	if req.Header.Get("Authorization") == "Bearer "+p.pauseToken {
+		p.once.Do(func() {
+			close(p.arrived)
+		})
+		select {
+		case <-p.resume:
+		case <-ctx.Done():
+			return nil, context.Cause(ctx)
+		}
+	}
+
+	return p.Transport.Stream(ctx, req, onLine)
+}
+
+func TestWatchRequestsDelayedUnauthorizedPreservesReplacedSession(t *testing.T) {
+	t.Run("foreground refresh replaces session before watch 401 arrives", func(t *testing.T) {
+		var paused *pausedStreamTransport
+		f, account := newFakeAccountWithTransport(t, "secret", func(inner api.Transport) api.Transport {
+			paused = &pausedStreamTransport{
+				Transport:  inner,
+				pauseToken: "token-1",
+				arrived:    make(chan struct{}),
+				resume:     make(chan struct{}),
+			}
+			return paused
+		})
+		_, err := account.Unlock(t.Context(), "secret")
+		require.NoError(t, err)
+		require.Equal(t, 1, f.loginCount())
+
+		var seen []string
+		watchDone := make(chan error, 1)
+		go func() {
+			watchDone <- account.WatchRequests(t.Context(), func(item *cryptocore.RequestSummary) error {
+				seen = append(seen, item.State)
+				return nil
+			})
+		}()
+
+		<-paused.arrived
+
+		// Expire token-1 and run a foreground operation so the session rotates to token-2
+		f.endSessions()
+		list, err := account.ListRequests(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, list)
+		require.Equal(t, 2, f.loginCount())
+
+		// Release the old watch attempt; it sees 401 for token-1, preserves token-2, and reconnects on token-2
+		close(paused.resume)
+		err = <-watchDone
+		require.NoError(t, err)
+		assert.Equal(t, []string{"stream-item"}, seen)
+		assert.True(t, account.HasSession())
+		req, known := account.PasswordRequired()
+		assert.True(t, known)
+		assert.True(t, req)
+		assert.Equal(t, 2, f.loginCount())
+	})
+
+	t.Run("delayed watch 401 across sign-out and re-login does not clear new session", func(t *testing.T) {
+		var paused *pausedStreamTransport
+		f, account := newFakeAccountWithTransport(t, "", func(inner api.Transport) api.Transport {
+			paused = &pausedStreamTransport{
+				Transport:  inner,
+				pauseToken: "token-1",
+				arrived:    make(chan struct{}),
+				resume:     make(chan struct{}),
+			}
+			return paused
+		})
+		_, err := account.Unlock(t.Context(), "")
+		require.NoError(t, err)
+
+		watchDone := make(chan error, 1)
+		go func() {
+			watchDone <- account.WatchRequests(t.Context(), func(_ *cryptocore.RequestSummary) error {
+				return nil
+			})
+		}()
+
+		<-paused.arrived
+
+		f.endSessions()
+		account.SignOut(t.Context())
+		_, err = account.Unlock(t.Context(), "")
+		require.NoError(t, err)
+		assert.True(t, account.HasSession())
+
+		close(paused.resume)
+		err = <-watchDone
+		require.ErrorIs(t, err, ErrSignedOut)
+		assert.True(t, account.HasSession())
+	})
 }

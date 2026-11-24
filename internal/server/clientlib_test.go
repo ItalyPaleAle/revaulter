@@ -834,6 +834,65 @@ func TestClientLibSignOutDiscardsPendingResponses(t *testing.T) {
 	}
 }
 
+func TestClientLibConcurrentPasswordChangeRefreshesWrappers(t *testing.T) {
+	ct := newClientLibTest(t, "clientlib-concurrent-password-change.db")
+	u := seedClientLibUser(t, ct.srv, "user-alice", "pw-1")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	phoneCfg := ct.sessionConfig()
+	paused := &pausedResponseTransport{
+		Transport: phoneCfg.Transport,
+		url:       ct.server + "/v2/auth/update-wrapped-key",
+		arrived:   make(chan struct{}),
+		resume:    make(chan struct{}),
+	}
+	phoneCfg.Transport = paused
+
+	phone := ct.pairFromPasskey(t, u, phoneCfg, "Alice's iPhone")
+	_, err := phone.Unlock(ctx, "pw-1")
+	require.NoError(t, err)
+
+	laptop := ct.pairFromAccount(t, phone, "pw-1", ct.sessionConfig(), "Alice's Mac")
+
+	// Start phone's password change to pw-2 and pause after the server commits epoch 2
+	changeDone := make(chan error, 1)
+	go func() {
+		_, cErr := phone.ChangePassword(ctx, "pw-2", []string{laptop.CredentialID()})
+		changeDone <- cErr
+	}()
+
+	select {
+	case <-paused.arrived:
+	case cErr := <-changeDone:
+		t.Fatalf("ChangePassword returned before response was paused: %v", cErr)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for update-wrapped-key response")
+	}
+
+	// Another device rotates the password again to pw-3 (epoch 3), re-wrapping phone before phone caches its epoch-2 wrappers
+	_, err = laptop.Unlock(ctx, "pw-2")
+	require.NoError(t, err)
+	_, err = laptop.ChangePassword(ctx, "pw-3", []string{phone.CredentialID()})
+	require.NoError(t, err)
+
+	close(paused.resume)
+	err = <-changeDone
+	require.NoError(t, err)
+
+	// Phone recorded epoch 2 for its cached wrappers, so Unlock sees server epoch 3, runs a fresh login, and rejects pw-2
+	phone.Lock()
+	ct.transport.Reset()
+	_, err = phone.Unlock(ctx, "pw-2")
+	require.ErrorIs(t, err, session.ErrWrongPassword)
+	assert.Equal(t, 1, ct.transport.Calls("/v2/auth/device/login/finish"))
+
+	res, err := phone.Unlock(ctx, "pw-3")
+	require.NoError(t, err)
+	assert.False(t, res.LoggedIn)
+	assert.False(t, res.Stale)
+}
+
 func TestClientLibSessionPubkeyBundleMigration(t *testing.T) {
 	ct := newClientLibTest(t, "clientlib-session-migration.db")
 	u := seedClientLibUser(t, ct.srv, "user-alice", "")
@@ -1089,11 +1148,22 @@ func TestClientLibSessionSigningKeys(t *testing.T) {
 	assert.Equal(t, protocolv2.SigningAlgES256, published.Algorithm)
 	assert.True(t, published.Published)
 	assert.True(t, published.HasProof)
+	assert.True(t, published.PossessionVerified)
 
 	hidden, err := account.CreateSigningKey(ctx, "ssh", protocolv2.SigningAlgEd25519, false)
 	require.NoError(t, err)
 	assert.False(t, hidden.Published)
 	assert.False(t, hidden.HasProof)
+	assert.False(t, hidden.PossessionVerified)
+
+	// Simulate a v2 migrated unpublished row that has an anchor-only proof without verified possession
+	_, err = ct.srv.db.Exec(ctx,
+		`UPDATE v2_published_signing_keys
+			SET publication_payload = 'legacy-payload', publication_signature_es384 = 'legacy-es', publication_signature_mldsa87 = 'legacy-ml', possession_verified = false
+			WHERE id = $1 AND user_id = $2`,
+		hidden.ID, u.userID,
+	)
+	require.NoError(t, err)
 
 	keys, err := account.ListSigningKeys(ctx)
 	require.NoError(t, err)
@@ -1102,7 +1172,8 @@ func TestClientLibSessionSigningKeys(t *testing.T) {
 	detail, err := account.GetSigningKey(ctx, hidden.ID)
 	require.NoError(t, err)
 	assert.Contains(t, detail.PEM, "PUBLIC KEY")
-	assert.Empty(t, detail.PublicationPayload)
+	assert.True(t, detail.HasProof)
+	assert.False(t, detail.PossessionVerified)
 
 	cli, err := clientcore.NewClient(clientcore.Config{
 		Server:            ct.server,
@@ -1120,6 +1191,7 @@ func TestClientLibSessionSigningKeys(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, updated.Published)
 	assert.True(t, updated.HasProof)
+	assert.True(t, updated.PossessionVerified)
 	_, err = cli.SigningPublicKey(ctx, "ssh", protocolv2.SigningAlgEd25519)
 	require.NoError(t, err)
 

@@ -156,6 +156,11 @@ type v2AuthOKResponse struct {
 	OK bool `json:"ok"`
 }
 
+type v2AuthUpdateWrappedKeyResponse struct {
+	OK              bool  `json:"ok"`
+	WrappedKeyEpoch int64 `json:"wrappedKeyEpoch"`
+}
+
 type v2AuthAllowedIPsResponse struct {
 	OK         bool     `json:"ok"`
 	AllowedIPs []string `json:"allowedIps"`
@@ -1320,8 +1325,8 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 	}
 
 	// Rest of the method must run in a transaction
-	_, err = db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
-		return struct{}{}, s.updateWrappedKey(c, tx, reauth, &req)
+	updatedEpoch, err := db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (int64, error) {
+		return s.updateWrappedKey(c, tx, reauth, &req)
 	})
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -1329,8 +1334,9 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 	}
 
 	// Send response
-	c.JSON(http.StatusOK, v2AuthOKResponse{
-		OK: true,
+	c.JSON(http.StatusOK, v2AuthUpdateWrappedKeyResponse{
+		OK:              true,
+		WrappedKeyEpoch: updatedEpoch,
 	})
 }
 
@@ -1443,7 +1449,7 @@ func (s *Server) checkNoCredentialCeremonies(ctx context.Context, userID string)
 	return nil
 }
 
-func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthResult, req *v2AuthUpdateWrappedKeyRequest) error {
+func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthResult, req *v2AuthUpdateWrappedKeyRequest) (int64, error) {
 	ctx := c.Request.Context()
 	as := tx.AuthStore()
 	userID := reauth.user.ID
@@ -1451,40 +1457,41 @@ func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthRes
 	// Lock the user until the transaction ends, so adding a passkey can't interleave with the password change
 	lockedUser, err := as.GetUserByIDForUpdate(ctx, userID)
 	if err != nil {
-		return NewResponseError(http.StatusInternalServerError, "Failed to load user")
+		return 0, NewResponseError(http.StatusInternalServerError, "Failed to load user")
 	}
 	if lockedUser == nil {
-		return NewResponseError(http.StatusNotFound, "User not found")
+		return 0, NewResponseError(http.StatusNotFound, "User not found")
 	}
 	if reauth.userWrappedKeyEpoch > 0 && lockedUser.WrappedKeyEpoch != reauth.userWrappedKeyEpoch {
-		return NewResponseError(http.StatusConflict, "The password changed while confirming, try again")
+		return 0, NewResponseError(http.StatusConflict, "The password changed while confirming, try again")
 	}
 	if req.ExpectedWrappedKeyEpoch != nil && lockedUser.WrappedKeyEpoch != *req.ExpectedWrappedKeyEpoch {
-		return NewResponseError(http.StatusConflict, "The password changed, refresh and try again")
+		return 0, NewResponseError(http.StatusConflict, "The password changed, refresh and try again")
 	}
 
 	err = reauth.record(ctx, tx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
+	updatedEpoch := lockedUser.WrappedKeyEpoch
 	if req.AdvanceEpoch {
-		_, err = as.AdvanceWrappedKeyEpoch(ctx, userID)
+		updatedEpoch, err = as.AdvanceWrappedKeyEpoch(ctx, userID)
 		if errors.Is(err, db.ErrUserNotFound) {
-			return NewResponseError(http.StatusNotFound, "User not found")
+			return 0, NewResponseError(http.StatusNotFound, "User not found")
 		} else if err != nil {
-			return NewResponseError(http.StatusInternalServerError, "Failed to update password state")
+			return 0, NewResponseError(http.StatusInternalServerError, "Failed to update password state")
 		}
 	}
 
 	err = as.UpdateCredentialWrappedKey(ctx, req.CredentialID, userID, req.WrappedPrimaryKey, req.WrappedAnchorKey)
 	switch {
 	case errors.Is(err, db.ErrCredentialNotFound):
-		return NewResponseError(http.StatusNotFound, "Credential not found")
+		return 0, NewResponseError(http.StatusNotFound, "Credential not found")
 	case errors.Is(err, db.ErrWrappedKeyTooLarge), errors.Is(err, db.ErrWrappedKeyEmpty):
-		return NewResponseError(http.StatusBadRequest, err.Error())
+		return 0, NewResponseError(http.StatusBadRequest, err.Error())
 	case err != nil:
-		return fmt.Errorf("failed to update the wrapped key: %w", err)
+		return 0, fmt.Errorf("failed to update the wrapped key: %w", err)
 	}
 
 	// Save the audit log entry
@@ -1500,17 +1507,17 @@ func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthRes
 		}),
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	for _, d := range req.Devices {
 		err = s.updateDeviceWrappedKey(c, tx, reauth, req.AdvanceEpoch, d)
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	return nil
+	return updatedEpoch, nil
 }
 
 // updateDeviceWrappedKey replaces one device's wrappers within the update's transaction

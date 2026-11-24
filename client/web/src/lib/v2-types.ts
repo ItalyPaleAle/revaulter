@@ -96,6 +96,7 @@ export type V2PublishedSigningKey = {
     keyLabel: string
     published: boolean
     hasProof: boolean
+    possessionVerified: boolean
     createdAt: string
     updatedAt: string
 }

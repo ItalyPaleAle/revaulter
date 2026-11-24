@@ -311,6 +311,7 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 		})
 	}
 
+	var updateRes *api.UpdateWrappedKeyResponse
 	err = a.withConfirmation(ctx, api.ReauthActionUpdateWrappedKey, func(reauth *api.Reauth, challenge string) error {
 		req := &api.UpdateWrappedKeyRequest{
 			CredentialID:            ownCredID,
@@ -347,7 +348,9 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 			return rErr
 		}
 
-		return a.client.UpdateWrappedKey(ctx, req)
+		var uErr error
+		updateRes, uErr = a.client.UpdateWrappedKey(ctx, req)
+		return uErr
 	})
 	if err != nil {
 		return nil, err
@@ -357,23 +360,36 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 		result.Rewrapped = append(result.Rewrapped, d.CredentialID)
 	}
 
-	refreshed, err := a.client.Session(ctx)
+	var writtenEpoch int64
+	if updateRes != nil {
+		writtenEpoch = updateRes.WrappedKeyEpoch
+	}
+
 	a.lock.Lock()
 	if a.sessionGen != sessionGen {
 		a.lock.Unlock()
 		return result, nil
 	}
 
-	a.wrappedPrimaryKey = own.WrappedPrimaryKey
-	a.wrappedAnchorKey = own.WrappedAnchorKey
-	a.stale = false
-	a.needsWrapperRefresh = false
-	a.unlockPasswordRequired = newPassword != ""
-	if err == nil {
-		a.credentialEpoch = refreshed.CredentialWrappedKeyEpoch
-	} else {
-		// Force re-login on next unlock if refreshing the epoch failed
-		a.credentialEpoch = -1
+	if writtenEpoch <= 0 {
+		a.wrappedPrimaryKey = own.WrappedPrimaryKey
+		a.wrappedAnchorKey = own.WrappedAnchorKey
+		a.credentialEpoch = 0
+		a.needsWrapperRefresh = true
+		a.unlockPasswordRequired = newPassword != ""
+	} else if a.credentialEpoch <= writtenEpoch {
+		a.wrappedPrimaryKey = own.WrappedPrimaryKey
+		a.wrappedAnchorKey = own.WrappedAnchorKey
+		a.credentialEpoch = writtenEpoch
+		a.unlockPasswordRequired = newPassword != ""
+		if a.serverCredentialEpoch > writtenEpoch {
+			a.needsWrapperRefresh = true
+			a.stale = true
+		} else {
+			a.serverCredentialEpoch = writtenEpoch
+			a.stale = false
+			a.needsWrapperRefresh = false
+		}
 	}
 	a.lock.Unlock()
 
@@ -607,8 +623,9 @@ func (a *Account) SetSigningKeyPublished(ctx context.Context, id string, publish
 
 	var proof *api.SigningKeyPublicationProof
 	if published {
+		needsFreshProof := !detail.HasProof || !detail.PossessionVerified
 		var wrappedKeyEpoch int64
-		if !detail.HasProof {
+		if needsFreshProof {
 			info, iErr := a.Info(ctx)
 			if iErr != nil {
 				return nil, iErr
@@ -631,7 +648,7 @@ func (a *Account) SetSigningKeyPublished(ctx context.Context, id string, publish
 				p    *api.SigningKeyPublicationProof
 				rErr error
 			)
-			if !detail.HasProof {
+			if needsFreshProof {
 				key, p, rErr = a.signingKeyWithProof(keys, detail.KeyLabel, detail.Algorithm, wrappedKeyEpoch)
 			} else {
 				key, rErr = cryptocore.DeriveSigningKey(keys.PrimaryKey, a.userID, detail.KeyLabel, detail.Algorithm)

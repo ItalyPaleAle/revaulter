@@ -114,11 +114,28 @@ function isSettingsPath(pathname: string): boolean {
 let settingsPageOpen = $state(false)
 let settingsButton: HTMLButtonElement | undefined = $state()
 let bulkAction = $state<{ id: number; action: 'confirm' | 'cancel' } | null>(null)
+let itemConfirmStatuses = $state<Record<string, 'loading' | 'ready' | 'unavailable'>>({})
 let now = $state(Date.now())
 let bulkActionId = 0
 
 // Approvals stay disabled until the keys the server stores are confirmed to be the ones derived from the passkey
 let confirmBlocked = $derived(storedKeysCheck.status !== 'ok')
+let confirmAllDisabled = $derived.by(() => {
+    if (confirmBlocked || !primaryKey || pendingItems.length === 0) {
+        return true
+    }
+    let readyCount = 0
+    for (const item of pendingItems) {
+        const status = itemConfirmStatuses[item.state] ?? 'loading'
+        if (status === 'loading') {
+            return true
+        }
+        if (status === 'ready') {
+            readyCount += 1
+        }
+    }
+    return readyCount === 0
+})
 
 $effect(() => {
     if (typeof window !== 'undefined' && isSettingsPath(window.location.pathname)) {
@@ -149,7 +166,22 @@ function closeSettingsPage() {
     settingsButton?.focus()
 }
 
+function handleItemConfirmStatusChange(state: string, status: 'loading' | 'ready' | 'unavailable' | undefined) {
+    if (status === undefined) {
+        delete itemConfirmStatuses[state]
+        return
+    }
+    if (itemConfirmStatuses[state] === status) {
+        return
+    }
+    itemConfirmStatuses[state] = status
+}
+
 function approveAll() {
+    if (confirmAllDisabled) {
+        return
+    }
+
     bulkActionId += 1
     bulkAction = { id: bulkActionId, action: 'confirm' }
 }
@@ -337,7 +369,7 @@ function rejectAll() {
                             {pendingItems.length} pending approvals
                         </div>
                         <div class="flex items-center gap-2">
-                            <Button variant="primary" size="sm" disabled={confirmBlocked} onclick={approveAll}>
+                            <Button variant="primary" size="sm" disabled={confirmAllDisabled} onclick={approveAll}>
                                 <Icon icon="check" title="" size="3.5" />
                                 Confirm all
                             </Button>
@@ -358,6 +390,7 @@ function rejectAll() {
                                 {now}
                                 {primaryKey}
                                 {userId}
+                                onConfirmStatusChange={handleItemConfirmStatusChange}
                                 onRemoved={onRemoveItem}
                             />
                         </div>

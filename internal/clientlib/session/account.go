@@ -85,6 +85,7 @@ type Account struct {
 	wrappedPrimaryKey      string
 	wrappedAnchorKey       string
 	credentialEpoch        int64
+	serverCredentialEpoch  int64
 	stale                  bool
 	needsWrapperRefresh    bool
 	unlockPasswordRequired bool
@@ -423,6 +424,7 @@ func (a *Account) clearSessionLocked() {
 	a.wrappedPrimaryKey = ""
 	a.wrappedAnchorKey = ""
 	a.credentialEpoch = 0
+	a.serverCredentialEpoch = 0
 	a.stale = false
 	a.needsWrapperRefresh = false
 }
@@ -533,8 +535,12 @@ func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKey
 				return false, ErrSignedOut
 			}
 
+			if info.CredentialWrappedKeyEpoch > a.serverCredentialEpoch {
+				a.serverCredentialEpoch = info.CredentialWrappedKeyEpoch
+			}
 			a.stale = isStale(info.CredentialWrappedKeyEpoch, info.WrappedKeyEpoch)
 			a.lock.Unlock()
+
 			if info.DisplayName != "" {
 				a.saveStateHint(func(st *AccountState) {
 					st.DisplayName = info.DisplayName
@@ -622,10 +628,16 @@ func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, repla
 		a.wrappedPrimaryKey = res.WrappedPrimaryKey
 		a.wrappedAnchorKey = res.WrappedAnchorKey
 		a.credentialEpoch = res.CredentialWrappedKeyEpoch
+		a.serverCredentialEpoch = res.CredentialWrappedKeyEpoch
 		a.stale = res.WrappedKeyStale
 		a.needsWrapperRefresh = false
-	} else if res.CredentialWrappedKeyEpoch != a.credentialEpoch {
-		a.needsWrapperRefresh = true
+	} else {
+		if res.CredentialWrappedKeyEpoch > a.serverCredentialEpoch {
+			a.serverCredentialEpoch = res.CredentialWrappedKeyEpoch
+		}
+		if res.CredentialWrappedKeyEpoch != a.credentialEpoch {
+			a.needsWrapperRefresh = true
+		}
 	}
 
 	unlocked := a.keys != nil
@@ -693,24 +705,40 @@ func (a *Account) withSession(ctx context.Context, call func() error) error {
 }
 
 // withSessionNoRelogin runs call using the cached session without triggering Secure Enclave re-authentication on expiry or 401
-func (a *Account) withSessionNoRelogin(call func() error) error {
+// If a foreground operation has already replaced the session token, it retries with the newer token rather than clearing it
+func (a *Account) withSessionNoRelogin(call func(token string) error) error {
 	a.lock.Lock()
 	valid := a.hasSessionLocked()
+	token := a.client.SessionToken()
+	sessionGen := a.sessionGen
 	a.lock.Unlock()
 
-	if !valid {
+	if !valid || token == "" {
 		return ErrSignedOut
 	}
 
-	err := call()
-	if api.IsUnauthorized(err) {
-		a.lock.Lock()
-		a.clearSessionLocked()
-		a.lock.Unlock()
-		return fmt.Errorf("%w: %w", ErrSignedOut, err)
-	}
+	for {
+		err := call(token)
+		if !api.IsUnauthorized(err) {
+			return err
+		}
 
-	return err
+		a.lock.Lock()
+		if a.sessionGen != sessionGen {
+			a.lock.Unlock()
+			return fmt.Errorf("%w: %w", ErrSignedOut, err)
+		}
+		curToken := a.client.SessionToken()
+		if !a.hasSessionLocked() || curToken == "" || curToken == token {
+			if curToken == token {
+				a.clearSessionLocked()
+			}
+			a.lock.Unlock()
+			return fmt.Errorf("%w: %w", ErrSignedOut, err)
+		}
+		token = curToken
+		a.lock.Unlock()
+	}
 }
 
 func (a *Account) reloginIfNeeded(ctx context.Context, device devicekeys.DeviceKeys, failedToken string, sessionGen uint64) error {
@@ -974,6 +1002,7 @@ func (a *Account) confirmWith(ctx context.Context, device devicekeys.DeviceKeys,
 
 // Info returns the account's session and settings metadata
 func (a *Account) Info(ctx context.Context) (*api.SessionInfo, error) {
+	sessionGen := a.sessionGeneration()
 	var info *api.SessionInfo
 	err := a.withSession(ctx, func() error {
 		var rErr error
@@ -983,6 +1012,21 @@ func (a *Account) Info(ctx context.Context) (*api.SessionInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	a.lock.Lock()
+	if a.sessionGen == sessionGen && info.Authenticated && info.UserID == a.userID {
+		if info.CredentialWrappedKeyEpoch > a.serverCredentialEpoch {
+			a.serverCredentialEpoch = info.CredentialWrappedKeyEpoch
+		}
+		if a.credentialEpoch > 0 {
+			if info.CredentialWrappedKeyEpoch != a.credentialEpoch {
+				a.needsWrapperRefresh = true
+			}
+			a.stale = isStale(a.credentialEpoch, info.WrappedKeyEpoch)
+		}
+	}
+	a.lock.Unlock()
+
 	if info.DisplayName != "" {
 		a.saveStateHint(func(st *AccountState) {
 			st.DisplayName = info.DisplayName

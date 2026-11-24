@@ -25,10 +25,20 @@ interface Props {
     now: number
     primaryKey: Uint8Array
     userId: string
+    onConfirmStatusChange?: (state: string, status: 'loading' | 'ready' | 'unavailable' | undefined) => void
     onRemoved?: (state: string) => void
 }
 
-let { bulkAction = null, confirmBlocked = false, item, now, primaryKey, userId, onRemoved }: Props = $props()
+let {
+    bulkAction = null,
+    confirmBlocked = false,
+    item,
+    now,
+    primaryKey,
+    userId,
+    onConfirmStatusChange,
+    onRemoved,
+}: Props = $props()
 
 let working = $state(false)
 let localStatus = $state<string>('pending')
@@ -69,9 +79,10 @@ async function ensureDetail() {
 
 function loadPayload(): Promise<PayloadState> {
     if (!payloadLoad) {
+        payloadState = { status: 'loading' }
         payloadLoad = decryptPayload().then((res) => {
             payloadState = res
-            // Don't cache transient fetch errors so confirm can retry
+            // Don't cache transient fetch errors so retry can fetch again
             if (res.status === 'error') {
                 payloadLoad = null
             }
@@ -79,6 +90,14 @@ function loadPayload(): Promise<PayloadState> {
         })
     }
     return payloadLoad
+}
+
+function retryLoadPayload() {
+    if (payloadLoad || working || terminal) {
+        return
+    }
+    error = null
+    void loadPayload()
 }
 
 async function decryptPayload(): Promise<PayloadState> {
@@ -93,7 +112,11 @@ async function decryptPayload(): Promise<PayloadState> {
 }
 
 onMount(() => {
+    const state = item.state
     void loadPayload()
+    return () => {
+        onConfirmStatusChange?.(state, undefined)
+    }
 })
 
 async function doCancel() {
@@ -118,24 +141,22 @@ async function doCancel() {
     }
 }
 
+let canConfirm = $derived(
+    !confirmBlocked &&
+        !working &&
+        payload.status === 'ready' &&
+        (localStatus === 'pending' || localStatus === '_failed')
+)
+
 async function doConfirm() {
-    if (
-        confirmBlocked ||
-        working ||
-        payload.status === 'invalid' ||
-        (localStatus !== 'pending' && localStatus !== '_failed')
-    ) {
+    if (!canConfirm || payload.status !== 'ready') {
         return
     }
+    const loaded = payload
     error = null
     working = true
     localStatus = '_processing'
     try {
-        const loaded = await loadPayload()
-        if (loaded.status !== 'ready') {
-            throw new Error(loaded.status === 'loading' ? 'The request is still loading' : loaded.message)
-        }
-        // The item may have changed while the request was loading
         if (findRequestDetailMismatch(item, loaded.req, userId) !== null) {
             throw new Error(DETAIL_MISMATCH_MESSAGE)
         }
@@ -259,6 +280,13 @@ let showCodeAsEmoji = $derived(verificationCodeFormat.current === 'emoji')
 let confirmed = $derived(localStatus === 'confirmed')
 let canceled = $derived(localStatus === 'canceled')
 let terminal = $derived(confirmed || canceled)
+let itemConfirmStatus = $derived<'loading' | 'ready' | 'unavailable'>(
+    terminal ? 'unavailable' : payload.status === 'loading' ? 'loading' : canConfirm ? 'ready' : 'unavailable'
+)
+
+$effect(() => {
+    onConfirmStatusChange?.(item.state, itemConfirmStatus)
+})
 
 $effect(() => {
     return () => {
@@ -370,23 +398,20 @@ $effect(() => {
                     <Button
                         variant="primary"
                         size="sm"
-                        disabled={confirmBlocked ||
-                            working ||
-                            payload.status === 'invalid' ||
-                            (localStatus !== 'pending' && localStatus !== '_failed')}
+                        disabled={!canConfirm}
                         onclick={doConfirm}
                     >
                         {#if working && localStatus === '_processing'}
                             <LoadingSpinner size="0.85rem" />
                         {:else}
                             <Icon icon="check" title="" size="3.5" />
-                            {localStatus === '_failed' ? 'Retry' : 'Confirm'}
+                            {localStatus === '_failed' && payload.status === 'ready' ? 'Retry' : 'Confirm'}
                         {/if}
                     </Button>
                     <Button
                         variant="icon"
                         size="none"
-                        class="h-[30px] w-[30px] p-0"
+                        class="h-7.5 w-7.5 p-0"
                         title="Decline"
                         ariaLabel="Decline"
                         disabled={working || (localStatus !== 'pending' && localStatus !== '_failed')}
@@ -405,9 +430,15 @@ $effect(() => {
             <div>{payload.message}</div>
         </div>
     {:else if payload.status === 'error'}
-        <div class="mt-3 ml-12.5 flex gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
-            <span class="mt-px shrink-0"><Icon icon="x-circle" title="" size="3.5" /></span>
-            <div>Couldn't load this request: {payload.message}</div>
+        <div class="mt-3 ml-12.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+            <div class="flex gap-2">
+                <span class="mt-px shrink-0"><Icon icon="x-circle" title="" size="3.5" /></span>
+                <div>Couldn't load this request: {payload.message}</div>
+            </div>
+            <Button variant="secondary" size="sm" onclick={retryLoadPayload}>
+                <Icon icon="refresh-cw" title="" size="3.5" />
+                Retry
+            </Button>
         </div>
     {/if}
 

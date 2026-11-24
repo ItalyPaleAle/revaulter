@@ -1042,11 +1042,14 @@ func TestSigningKeyStoreMigrationKeepsRows(t *testing.T) {
 		_, err = conn.Exec(ctx,
 			`INSERT INTO v2_published_signing_keys
 				(id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at)
-				VALUES ('id-w', 'wendy', 'ES256', 'main', '{}', 'pem', true, 'payload', 'es', 'ml', 100, 200)`,
+				VALUES
+				('id-w', 'wendy', 'ES256', 'main', '{}', 'pem', true, 'payload', 'es', 'ml', 100, 200),
+				('id-u', 'wendy', 'Ed25519', 'draft', '{}', 'pem', false, 'payload-u', 'es-u', 'ml-u', 150, 250)`,
 		)
 		require.NoError(t, err)
 
-		require.NoError(t, RunMigrations(ctx, conn, nil))
+		err = RunMigrations(ctx, conn, nil)
+		require.NoError(t, err)
 
 		sks := conn.SigningKeyStore()
 		rec, err := sks.GetPublishedByID(ctx, "id-w")
@@ -1054,8 +1057,19 @@ func TestSigningKeyStoreMigrationKeepsRows(t *testing.T) {
 		require.NotNil(t, rec)
 		require.Equal(t, "wendy", rec.UserID)
 		require.Equal(t, "main", rec.KeyLabel)
+		require.True(t, rec.HasPublicationProof())
+		require.False(t, rec.PossessionVerified)
+		require.False(t, rec.HasVerifiedPossessionProof())
 		require.Equal(t, time.Unix(100, 0), rec.CreatedAt)
 		require.Equal(t, time.Unix(200, 0), rec.UpdatedAt)
+
+		items, err := sks.ListForUser(ctx, "wendy")
+		require.NoError(t, err)
+		require.Len(t, items, 2)
+		for _, item := range items {
+			require.True(t, item.HasProof)
+			require.False(t, item.PossessionVerified)
+		}
 
 		// The unique index on (user_id, algorithm, key_label) survives the migration
 		_, err = sks.Create(ctx, InsertSigningKeyInput{

@@ -391,3 +391,52 @@ test('signing key can be derived, published, and re-published with stored proof'
         await auth.passkey.dispose()
     }
 })
+
+test('legacy unpublished signing key without possession proof sends a fresh proof when published', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Legacy Signing Key User')
+
+    try {
+        await openSettingsTab(page, 'Signing keys')
+        await page.locator('input#signing-key-label').fill('legacy-unpub')
+        await page.getByRole('button', { name: 'Derive key' }).click()
+        await expect(page.getByText('Derived key')).toBeVisible()
+
+        const keyId = (await page.locator('div.mono.mt-1.break-all').first().textContent())?.trim()
+        if (!keyId) {
+            throw new Error('Could not read derived key id from the settings UI')
+        }
+
+        // Simulate a migrated v2 unpublished row reporting hasProof=true but possessionVerified=false on list reload
+        await page.route('**/v2/api/signing-keys', async (route) => {
+            if (route.request().method() !== 'GET') {
+                await route.continue()
+                return
+            }
+            const res = await route.fetch()
+            const items = await res.json()
+            for (const item of items) {
+                if (item.id === keyId && !item.published) {
+                    item.hasProof = true
+                    item.possessionVerified = false
+                }
+            }
+            await route.fulfill({ response: res, json: items })
+        })
+
+        // Trigger a fresh list fetch via the stored-key Publish action, which re-derives and reloads signingKeys first
+        const publishReqPromise = page.waitForRequest(
+            (req) => req.method() === 'POST' && req.url().endsWith(`/v2/api/signing-keys/${keyId}`)
+        )
+        await page.getByRole('button', { name: 'Publish key' }).click()
+        const publishReq = await publishReqPromise
+        const publishBody = JSON.parse(publishReq.postData() || '{}')
+        expect(publishBody.published).toBe(true)
+        expect(publishBody.publicationPayload).toBeTruthy()
+        expect(publishBody.possessionSignature).toBeTruthy()
+
+        await expect(page.getByText('Signing key "legacy-unpub" published.')).toBeVisible()
+    } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
+        await auth.passkey.dispose()
+    }
+})
