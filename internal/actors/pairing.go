@@ -475,21 +475,18 @@ func (a *pairingActor) complete(ctx context.Context, in pairingCompleteReq) (pai
 			}
 		}
 
-		recordID := cred.ID
-		rErr = as.AddCredential(ctx, cred)
-		if errors.Is(rErr, db.ErrCredentialAlreadyExists) {
-			// Recover cleanly only if a previous attempt of this exact pairing session committed SQL and failed before saving actor state
-			if cred.ID != "" {
-				existing, gErr := as.GetCredentialForUser(ctx, st.UserID, st.Hello.CredentialID)
-				if gErr != nil {
-					return completeTxRes{}, gErr
-				}
-				if existing != nil && existing.ID == cred.ID && existing.CredentialType == protocolv2.CredentialTypeDevice && existing.PublicKey == cred.PublicKey {
-					return completeTxRes{recordID: existing.ID}, nil
-				}
+		// Look for a committed completion first because a duplicate insert aborts the transaction on PostgreSQL
+		if cred.ID != "" {
+			existing, rErr := as.GetCredentialForUser(ctx, st.UserID, cred.CredentialID)
+			if rErr != nil {
+				return completeTxRes{}, rErr
 			}
-			return completeTxRes{}, rErr
+			if existing != nil && existing.ID == cred.ID && existing.CredentialType == protocolv2.CredentialTypeDevice && existing.PublicKey == cred.PublicKey {
+				return completeTxRes{recordID: existing.ID}, nil
+			}
 		}
+
+		rErr = as.AddCredential(ctx, cred)
 		if rErr != nil {
 			return completeTxRes{}, rErr
 		}
@@ -502,7 +499,7 @@ func (a *pairingActor) complete(ctx context.Context, in pairingCompleteReq) (pai
 		}
 
 		return completeTxRes{
-			recordID: recordID,
+			recordID: cred.ID,
 			audited:  in.Audit != nil,
 		}, nil
 	})

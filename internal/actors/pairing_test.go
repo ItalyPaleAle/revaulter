@@ -246,6 +246,39 @@ func TestPairingActor(t *testing.T) {
 	})
 }
 
+func TestPairingActorRecoversFromStateSaveFailure(t *testing.T) {
+	const userID = "user-pairing-recovery"
+	const credentialID = "device-retry"
+	faults := injectFaults[PairingSession](t, actorTypePairing)
+	h := newTestHost(t, newTestDB(t, userID), ":memory:")
+	pairing := h.Pairing(userID)
+	p := openTestPairingSession(t, pairing, credentialID)
+	cred := testPairingCredential(userID, credentialID)
+	cred.ID = p.SessionID
+	audit := signupTestAudit(db.AuditAuthPairingComplete, userID)
+
+	faults.failSetState(1)
+	_, err := pairing.Complete(t.Context(), p.SessionID, cred, audit)
+	require.ErrorContains(t, err, errInjected.Error())
+
+	stored, err := h.db.AuthStore().GetCredentialForUser(t.Context(), userID, credentialID)
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	require.Equal(t, cred.ID, stored.ID)
+	require.Len(t, auditEvents(t, h, userID, db.AuditAuthPairingComplete), 1)
+
+	pending, err := pairing.Get(t.Context(), p.SessionID)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	require.Equal(t, protocolv2.PairingStatusNonce, pending.Status)
+
+	completed, err := pairing.Complete(t.Context(), p.SessionID, cred, audit)
+	require.NoError(t, err)
+	require.Equal(t, protocolv2.PairingStatusCompleted, completed.Status)
+	require.Equal(t, cred.ID, completed.CompletedRecordID)
+	require.Len(t, auditEvents(t, h, userID, db.AuditAuthPairingComplete), 1)
+}
+
 func TestPairingActorCleanup(t *testing.T) {
 	h := newTestHost(t, newTestDB(t), ":memory:")
 
