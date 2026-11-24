@@ -262,6 +262,7 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 	}
 
 	var devices []api.DeviceWrappedKeyUpdate
+	expectedDeviceIDs := make([]string, 0, len(creds))
 	seen := make(map[string]struct{}, len(creds))
 	for i := range creds {
 		err = ctx.Err()
@@ -278,6 +279,7 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 			return nil, fmt.Errorf("server returned duplicate device credential %q", c.CredentialID)
 		}
 		seen[c.CredentialID] = struct{}{}
+		expectedDeviceIDs = append(expectedDeviceIDs, c.CredentialID)
 
 		if c.CredentialID == ownCredID {
 			continue
@@ -314,13 +316,14 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 	var updateRes *api.UpdateWrappedKeyResponse
 	err = a.withConfirmation(ctx, api.ReauthActionUpdateWrappedKey, func(reauth *api.Reauth, challenge string) error {
 		req := &api.UpdateWrappedKeyRequest{
-			CredentialID:            ownCredID,
-			WrappedPrimaryKey:       own.WrappedPrimaryKey,
-			WrappedAnchorKey:        own.WrappedAnchorKey,
-			AdvanceEpoch:            true,
-			ExpectedWrappedKeyEpoch: &expectedEpoch,
-			Reauth:                  reauth,
-			Devices:                 devices,
+			CredentialID:                ownCredID,
+			WrappedPrimaryKey:           own.WrappedPrimaryKey,
+			WrappedAnchorKey:            own.WrappedAnchorKey,
+			AdvanceEpoch:                true,
+			ExpectedWrappedKeyEpoch:     &expectedEpoch,
+			ExpectedDeviceCredentialIDs: &expectedDeviceIDs,
+			Reauth:                      reauth,
+			Devices:                     devices,
 		}
 
 		// Sign each wrapper update with the anchor, bound to the reauth challenge

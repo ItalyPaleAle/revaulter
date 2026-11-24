@@ -200,6 +200,8 @@ type v2AuthUpdateWrappedKeyRequest struct {
 	Devices          []v2AuthDeviceWrappedKeyUpdate `json:"devices"`
 	// Optional expected user wrapped-key epoch, rejected on concurrent rotation
 	ExpectedWrappedKeyEpoch *int64 `json:"expectedWrappedKeyEpoch,omitempty"`
+	// Optional expected device credential IDs on the account, rejected on concurrent pairing or removal
+	ExpectedDeviceCredentialIDs *[]string `json:"expectedDeviceCredentialIds,omitempty"`
 }
 
 // v2AuthDeviceWrappedKeyUpdate replaces the wrappers of one device credential
@@ -214,6 +216,9 @@ type v2AuthDeviceWrappedKeyUpdate struct {
 
 // maxDeviceWrappedKeyUpdates caps the devices one update-wrapped-key request can re-wrap
 const maxDeviceWrappedKeyUpdates = 100
+
+// maxExpectedDeviceCredentialIDs caps the device membership snapshot accepted by update-wrapped-key
+const maxExpectedDeviceCredentialIDs = 256
 
 type v2AuthCredentialItem struct {
 	ID              string `json:"id"`
@@ -1287,6 +1292,12 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 		return
 	}
 
+	expectedDeviceSet, err := parseExpectedDeviceCredentialIDs(req.ExpectedDeviceCredentialIDs)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
 	// Require a fresh confirmation from the credential the session signed in with
 	reauth, err := s.verifyReauth(c, userID, reauthActionUpdateWrappedKey, req.Reauth)
 	if err != nil {
@@ -1326,7 +1337,7 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 
 	// Rest of the method must run in a transaction
 	updatedEpoch, err := db.ExecuteInTransaction(c.Request.Context(), s.db, 20*time.Second, func(ctx context.Context, tx *db.DbTx) (int64, error) {
-		return s.updateWrappedKey(c, tx, reauth, &req)
+		return s.updateWrappedKey(c, tx, reauth, &req, expectedDeviceSet)
 	})
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -1392,6 +1403,37 @@ func parseDeviceWrappedKeyUpdates(req *v2AuthUpdateWrappedKeyRequest, primaryPas
 	return sigs, nil
 }
 
+func parseExpectedDeviceCredentialIDs(raw *[]string) (map[string]struct{}, error) {
+	if raw == nil {
+		return nil, nil
+	}
+
+	ids := *raw
+	if len(ids) > maxExpectedDeviceCredentialIDs {
+		return nil, NewResponseErrorf(http.StatusBadRequest, "expectedDeviceCredentialIds cannot exceed %d entries", maxExpectedDeviceCredentialIDs)
+	}
+
+	set := make(map[string]struct{}, len(ids))
+	for i, id := range ids {
+		if id == "" {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "expectedDeviceCredentialIds[%d]: credentialId is required", i)
+		}
+
+		err := protocolv2.ValidateCanonicalText("credentialId", id, 256)
+		if err != nil {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "expectedDeviceCredentialIds[%d]: invalid credentialId", i)
+		}
+
+		_, dup := set[id]
+		if dup {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "expectedDeviceCredentialIds[%d]: duplicate credentialId", i)
+		}
+		set[id] = struct{}{}
+	}
+
+	return set, nil
+}
+
 func parseDeviceWrappedPrimaryKey(wrapped string) (*protocolv2.WrappedPrimaryKeyEnvelope, error) {
 	env, err := protocolv2.ParseWrappedPrimaryKeyEnvelope(wrapped)
 	if err != nil {
@@ -1449,12 +1491,12 @@ func (s *Server) checkNoCredentialCeremonies(ctx context.Context, userID string)
 	return nil
 }
 
-func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthResult, req *v2AuthUpdateWrappedKeyRequest) (int64, error) {
+func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthResult, req *v2AuthUpdateWrappedKeyRequest, expectedDevices map[string]struct{}) (int64, error) {
 	ctx := c.Request.Context()
 	as := tx.AuthStore()
 	userID := reauth.user.ID
 
-	// Lock the user until the transaction ends, so adding a passkey can't interleave with the password change
+	// Lock the user until the transaction ends, so adding a passkey or pairing a device can't interleave with the password change
 	lockedUser, err := as.GetUserByIDForUpdate(ctx, userID)
 	if err != nil {
 		return 0, NewResponseError(http.StatusInternalServerError, "Failed to load user")
@@ -1467,6 +1509,21 @@ func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthRes
 	}
 	if req.ExpectedWrappedKeyEpoch != nil && lockedUser.WrappedKeyEpoch != *req.ExpectedWrappedKeyEpoch {
 		return 0, NewResponseError(http.StatusConflict, "The password changed, refresh and try again")
+	}
+	if expectedDevices != nil {
+		currentDevices, lErr := as.ListDeviceCredentialIDs(ctx, userID)
+		if lErr != nil {
+			return 0, NewResponseError(http.StatusInternalServerError, "Failed to check paired devices")
+		}
+		if len(currentDevices) != len(expectedDevices) {
+			return 0, NewResponseError(http.StatusConflict, "Paired devices changed, refresh and try again")
+		}
+		for _, id := range currentDevices {
+			_, ok := expectedDevices[id]
+			if !ok {
+				return 0, NewResponseError(http.StatusConflict, "Paired devices changed, refresh and try again")
+			}
+		}
 	}
 
 	err = reauth.record(ctx, tx)

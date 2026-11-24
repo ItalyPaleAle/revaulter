@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -891,6 +892,300 @@ func TestClientLibConcurrentPasswordChangeRefreshesWrappers(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, res.LoggedIn)
 	assert.False(t, res.Stale)
+}
+
+func TestClientLibPasswordChangeRejectsNewlyPairedDevice(t *testing.T) {
+	ct := newClientLibTest(t, "clientlib-password-change-new-device.db")
+	u := seedClientLibUser(t, ct.srv, "user-alice", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	var pauseActive atomic.Bool
+	phoneCfg := ct.sessionConfig()
+	paused := &conditionalPauseTransport{
+		Transport: phoneCfg.Transport,
+		shouldPause: func(req *api.Request) bool {
+			return pauseActive.Load() && req.Method == http.MethodGet && req.URL == ct.server+"/v2/auth/credentials"
+		},
+		arrived: make(chan struct{}),
+		resume:  make(chan struct{}),
+	}
+	phoneCfg.Transport = paused
+
+	phone := ct.pairFromPasskey(t, u, phoneCfg, "Alice's iPhone")
+	_, err := phone.Unlock(ctx, "")
+	require.NoError(t, err)
+
+	// Start password change on phone and pause right after it snapshots ListCredentials (before tablet exists)
+	pauseActive.Store(true)
+	changeDone := make(chan error, 1)
+	go func() {
+		_, cErr := phone.ChangePassword(ctx, "pw-new", nil)
+		changeDone <- cErr
+	}()
+
+	select {
+	case <-paused.arrived:
+	case cErr := <-changeDone:
+		t.Fatalf("ChangePassword returned before ListCredentials was paused: %v", cErr)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ListCredentials")
+	}
+
+	// Complete pairing of a new device while phone is building its update; the pairing session closes and epoch stays 1
+	tablet := ct.pairFromPasskey(t, u, ct.sessionConfig(), "Alice's iPad")
+
+	close(paused.resume)
+	err = <-changeDone
+	require.Error(t, err)
+	assert.Equal(t, http.StatusConflict, api.StatusCode(err))
+	require.ErrorContains(t, err, "Paired devices changed")
+
+	// Tablet was not silently left behind on an advanced epoch, and retrying after refresh re-wraps tablet cleanly
+	res, err := phone.ChangePassword(ctx, "pw-new", []string{tablet.CredentialID()})
+	require.NoError(t, err)
+	assert.Equal(t, []string{tablet.CredentialID()}, res.Rewrapped)
+
+	unlockRes, err := tablet.Unlock(ctx, "pw-new")
+	require.NoError(t, err)
+	assert.False(t, unlockRes.Stale)
+}
+
+type gatedSaveAccountStore struct {
+	session.AccountStore
+
+	arrived chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (s *gatedSaveAccountStore) Save(server string, userID string, state *session.AccountState) error {
+	s.once.Do(func() {
+		close(s.arrived)
+		<-s.resume
+	})
+
+	return s.AccountStore.Save(server, userID, state)
+}
+
+type deleteCountingKeyFactory struct {
+	mu      sync.Mutex
+	alive   map[string]bool
+	deleted int
+}
+
+func newDeleteCountingKeyFactory() *deleteCountingKeyFactory {
+	return &deleteCountingKeyFactory{alive: make(map[string]bool)}
+}
+
+func (f *deleteCountingKeyFactory) Create() (devicekeys.DeviceKeys, []byte, error) {
+	keys, handles, err := devicekeys.SoftwareFactory{}.Create()
+	if err != nil {
+		return nil, nil, err
+	}
+	f.mu.Lock()
+	f.alive[string(handles)] = true
+	f.mu.Unlock()
+	return keys, handles, nil
+}
+
+func (f *deleteCountingKeyFactory) Load(handles []byte) (devicekeys.DeviceKeys, error) {
+	f.mu.Lock()
+	ok := f.alive[string(handles)]
+	f.mu.Unlock()
+	if !ok {
+		return nil, errors.New("hardware keys were deleted")
+	}
+	return devicekeys.SoftwareFactory{}.Load(handles)
+}
+
+func (f *deleteCountingKeyFactory) Delete(handles []byte) error {
+	f.mu.Lock()
+	delete(f.alive, string(handles))
+	f.deleted++
+	f.mu.Unlock()
+	return nil
+}
+
+type conditionalPauseTransport struct {
+	api.Transport
+
+	shouldPause func(req *api.Request) bool
+	arrived     chan struct{}
+	resume      chan struct{}
+	once        sync.Once
+}
+
+func (p *conditionalPauseTransport) Do(ctx context.Context, req *api.Request) (*api.Response, error) {
+	res, err := p.Transport.Do(ctx, req)
+	if err == nil && p.shouldPause(req) {
+		p.once.Do(func() {
+			close(p.arrived)
+			select {
+			case <-p.resume:
+			case <-ctx.Done():
+			}
+		})
+	}
+
+	return res, err
+}
+
+func TestClientLibPairingDestroySerialization(t *testing.T) {
+	ct := newClientLibTest(t, "clientlib-pairing-destroy-serialization.db")
+	u := seedClientLibUser(t, ct.srv, "user-alice", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	t.Run("Destroy during Accounts.Save preserves keys for the saved account", func(t *testing.T) {
+		host := ct.pairFromPasskey(t, u, ct.sessionConfig(), "Alice's Mac")
+		_, err := host.Unlock(ctx, "")
+		require.NoError(t, err)
+
+		invite, err := host.InviteDevice(ctx)
+		require.NoError(t, err)
+
+		keys := newDeleteCountingKeyFactory()
+		gatedAccounts := &gatedSaveAccountStore{
+			AccountStore: session.NewMemoryAccountStore(),
+			arrived:      make(chan struct{}),
+			resume:       make(chan struct{}),
+		}
+		joinCfg := ct.sessionConfig()
+		joinCfg.Keys = keys
+		joinCfg.Accounts = gatedAccounts
+
+		joining, err := session.Join(ctx, joinCfg, invite.Payload(), "Alice's iPhone")
+		require.NoError(t, err)
+
+		type codeRes struct {
+			code string
+			err  error
+		}
+		codeDone := make(chan codeRes, 1)
+		go func() {
+			c, cErr := joining.WaitForCode(ctx)
+			codeDone <- codeRes{code: c, err: cErr}
+		}()
+
+		invitedDev, err := invite.WaitForDevice(ctx)
+		require.NoError(t, err)
+		gotCode := <-codeDone
+		require.NoError(t, gotCode.err)
+		assert.Equal(t, invitedDev.Code, gotCode.code)
+
+		completeDone := make(chan *session.Account, 1)
+		completeErr := make(chan error, 1)
+		go func() {
+			acct, wErr := joining.WaitForCompletion(ctx)
+			if wErr != nil {
+				completeErr <- wErr
+				return
+			}
+			completeDone <- acct
+		}()
+
+		_, err = invite.Confirm(ctx, "", "Alice's iPhone")
+		require.NoError(t, err)
+
+		// Wait until WaitForCompletion is inside Accounts.Save, then invoke Destroy concurrently
+		<-gatedAccounts.arrived
+		destroyDone := make(chan struct{})
+		go func() {
+			joining.Destroy()
+			close(destroyDone)
+		}()
+
+		// Give Destroy a moment to contend on finalizeMu, then allow Accounts.Save to finish
+		time.Sleep(20 * time.Millisecond)
+		close(gatedAccounts.resume)
+
+		var paired *session.Account
+		select {
+		case paired = <-completeDone:
+		case wErr := <-completeErr:
+			require.NoError(t, wErr)
+		}
+		<-destroyDone
+
+		keys.mu.Lock()
+		deleted := keys.deleted
+		keys.mu.Unlock()
+		assert.Zero(t, deleted)
+
+		// Reopen from storage so Unlock loads keys via Keys.Load rather than pendingDevice, proving keys remain intact
+		reopened, err := session.Open(joinCfg, ct.server, u.userID)
+		require.NoError(t, err)
+		assert.Equal(t, paired.CredentialID(), reopened.CredentialID())
+		_, err = reopened.Unlock(ctx, "")
+		require.NoError(t, err)
+	})
+
+	t.Run("Destroy while WaitForCompletion is in flight deletes orphan keys and skips saving", func(t *testing.T) {
+		host := ct.pairFromPasskey(t, u, ct.sessionConfig(), "Alice's Desktop")
+		_, err := host.Unlock(ctx, "")
+		require.NoError(t, err)
+
+		invite, err := host.InviteDevice(ctx)
+		require.NoError(t, err)
+
+		keys := newDeleteCountingKeyFactory()
+		var pauseActive atomic.Bool
+		pausedStatus := &conditionalPauseTransport{
+			Transport: ct.transport,
+			shouldPause: func(req *api.Request) bool {
+				return pauseActive.Load() && req.URL == ct.server+"/v2/auth/pairing/device-status"
+			},
+			arrived: make(chan struct{}),
+			resume:  make(chan struct{}),
+		}
+		joinCfg := ct.sessionConfig()
+		joinCfg.Keys = keys
+		joinCfg.Transport = pausedStatus
+
+		joining, err := session.Join(ctx, joinCfg, invite.Payload(), "Canceled Phone")
+		require.NoError(t, err)
+
+		type codeRes struct {
+			code string
+			err  error
+		}
+		codeDone := make(chan codeRes, 1)
+		go func() {
+			c, cErr := joining.WaitForCode(ctx)
+			codeDone <- codeRes{code: c, err: cErr}
+		}()
+		invitedDev, err := invite.WaitForDevice(ctx)
+		require.NoError(t, err)
+		gotCode := <-codeDone
+		require.NoError(t, gotCode.err)
+		assert.Equal(t, invitedDev.Code, gotCode.code)
+
+		pauseActive.Store(true)
+		_, err = invite.Confirm(ctx, "", "Canceled Phone")
+		require.NoError(t, err)
+
+		waitErr := make(chan error, 1)
+		go func() {
+			_, wErr := joining.WaitForCompletion(ctx)
+			waitErr <- wErr
+		}()
+
+		<-pausedStatus.arrived
+		joining.Destroy()
+		close(pausedStatus.resume)
+
+		err = <-waitErr
+		require.ErrorIs(t, err, session.ErrPairingCanceled)
+
+		keys.mu.Lock()
+		deleted := keys.deleted
+		keys.mu.Unlock()
+		assert.Equal(t, 1, deleted)
+
+		_, err = session.Open(joinCfg, ct.server, u.userID)
+		require.ErrorIs(t, err, session.ErrNoAccount)
+	})
 }
 
 func TestClientLibSessionPubkeyBundleMigration(t *testing.T) {

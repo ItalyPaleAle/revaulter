@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/pkg/revaulter"
 )
 
@@ -153,7 +154,20 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 // checkHeaderConflicts errors on Server or KeyLabel mismatches when saving, and logs a warning when reading
 func checkHeaderConflicts(log *slog.Logger, opts openOptions, info revaulterKeyInfo) error {
 	serverConflict := info.Server != "" && info.Server != opts.Server
-	labelConflict := opts.KeyLabel != "" && opts.KeyLabel != info.KeyLabel
+
+	requestedLabel := opts.KeyLabel
+	canonicalRequested, ok := protocolv2.NormalizeAndValidateKeyLabel(opts.KeyLabel)
+	if ok {
+		requestedLabel = canonicalRequested
+	}
+
+	fileLabel := info.KeyLabel
+	canonicalFile, ok := protocolv2.NormalizeAndValidateKeyLabel(info.KeyLabel)
+	if ok {
+		fileLabel = canonicalFile
+	}
+
+	labelConflict := requestedLabel != "" && requestedLabel != fileLabel
 
 	if opts.Saving {
 		const rotateHint = `its encryption key doesn't change when its contents do, so to re-encrypt it with a new key, use "revaulter-edit write --rotate-key"`

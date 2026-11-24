@@ -1,0 +1,66 @@
+import { getContext, setContext } from 'svelte'
+
+import type { StoredKeysCheck } from '$lib/stored-keys'
+import type {
+    DerivedSigningKey,
+    V2CredentialItem,
+    V2PendingRequestItem,
+    V2PublishedSigningKey,
+    V2RequestAuthMethods,
+    V2RequestOIDCIssuer,
+} from '$lib/v2-types'
+
+const READY_VIEW_CONTEXT_KEY = Symbol('ready-view')
+
+export interface ReadyViewContext {
+    readonly allowedIpsText: string
+    readonly anchorFingerprint: string
+    readonly credentials: V2CredentialItem[]
+    readonly displayName: string
+    readonly hasPassword: boolean
+    readonly pendingItems: V2PendingRequestItem[]
+    readonly primaryKey: Uint8Array | null
+    readonly requestKey: string
+    readonly requestKeyEnabled: boolean
+    readonly requestOidcEnabled: boolean
+    readonly requestOidcIssuers: V2RequestOIDCIssuer[]
+    readonly settingsBusy: boolean
+    readonly settingsError: string | null
+    readonly settingsErrorHelpHref: string | null
+    readonly settingsSuccess: string | null
+    readonly signingKeys: V2PublishedSigningKey[]
+    readonly storedKeysCheck: StoredKeysCheck
+    readonly userId: string
+    onAddPasskey: (name: string) => Promise<void>
+    onAddRequestOIDCIssuer: (issuer: {
+        displayName: string
+        issuer: string
+        audience: string
+        subject: string
+        jwksUrl: string
+    }) => Promise<boolean>
+    onAllowedIpsTextInput: (value: string) => void
+    onChangePassword: (password: string) => Promise<void>
+    onDeletePasskey: (id: string) => Promise<void>
+    onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
+    onDeleteSigningKey: (id: string) => Promise<void>
+    onDeriveSigningKey: (keyLabel: string, algorithm: string) => Promise<DerivedSigningKey>
+    onPublishSigningKey: (derived: DerivedSigningKey) => Promise<void>
+    onRegenerateRequestKey: () => Promise<void>
+    onRemoveItem: (state: string) => void
+    onRemovePassword: () => Promise<void>
+    onRenamePasskey: (id: string, name: string) => Promise<void>
+    onRetryStoredKeysCheck: () => Promise<void>
+    onSetRequestAuthMethods: (methods: V2RequestAuthMethods) => Promise<void>
+    onUnpublishSigningKey: (id: string) => Promise<void>
+    onUpdateAllowedIps: () => Promise<void>
+    onUpdateDisplayName: (name: string) => Promise<void>
+}
+
+export function setReadyViewContext(ctx: ReadyViewContext): void {
+    setContext(READY_VIEW_CONTEXT_KEY, ctx)
+}
+
+export function getReadyViewContext(): ReadyViewContext {
+    return getContext<ReadyViewContext>(READY_VIEW_CONTEXT_KEY)
+}

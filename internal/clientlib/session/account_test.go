@@ -1,9 +1,11 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -548,4 +550,224 @@ func TestWatchRequestsDelayedUnauthorizedPreservesReplacedSession(t *testing.T) 
 		require.ErrorIs(t, err, ErrSignedOut)
 		assert.True(t, account.HasSession())
 	})
+}
+
+type trackingKeyFactory struct {
+	mu      sync.Mutex
+	failErr error
+	deleted [][]byte
+	loads   map[string]bool
+}
+
+func newTrackingKeyFactory() *trackingKeyFactory {
+	return &trackingKeyFactory{
+		loads: make(map[string]bool),
+	}
+}
+
+func (f *trackingKeyFactory) Create() (devicekeys.DeviceKeys, []byte, error) {
+	keys, handles, err := devicekeys.SoftwareFactory{}.Create()
+	if err != nil {
+		return nil, nil, err
+	}
+	f.mu.Lock()
+	f.loads[string(handles)] = true
+	f.mu.Unlock()
+	return keys, handles, nil
+}
+
+func (f *trackingKeyFactory) Load(handles []byte) (devicekeys.DeviceKeys, error) {
+	f.mu.Lock()
+	alive := f.loads[string(handles)]
+	f.mu.Unlock()
+	if !alive {
+		return nil, errors.New("device keys already deleted")
+	}
+	return devicekeys.SoftwareFactory{}.Load(handles)
+}
+
+func (f *trackingKeyFactory) Delete(handles []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failErr != nil {
+		err := f.failErr
+		f.failErr = nil
+		return err
+	}
+	if !f.loads[string(handles)] {
+		return errors.New("unknown or zeroed key handles")
+	}
+	delete(f.loads, string(handles))
+	f.deleted = append(f.deleted, bytes.Clone(handles))
+	return nil
+}
+
+func (f *trackingKeyFactory) deletedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return len(f.deleted)
+}
+
+type blockingAccountStore struct {
+	AccountStore
+
+	mu          sync.Mutex
+	blockNext   bool
+	saveArrived chan struct{}
+	saveResume  chan struct{}
+}
+
+func (s *blockingAccountStore) Save(server string, userID string, state *AccountState) error {
+	s.mu.Lock()
+	block := s.blockNext
+	if block {
+		s.blockNext = false
+	}
+	s.mu.Unlock()
+
+	if block {
+		close(s.saveArrived)
+		<-s.saveResume
+	}
+
+	return s.AccountStore.Save(server, userID, state)
+}
+
+func TestRemoveAccountLocalRetainsCleanupUntilKeysDeleted(t *testing.T) {
+	f, baseAccount := newFakeAccount(t, "")
+	keyFactory := newTrackingKeyFactory()
+	keys, handles, err := keyFactory.Create()
+	require.NoError(t, err)
+	pub, err := keys.PublicKeys()
+	require.NoError(t, err)
+
+	primaryKey, err := cryptocore.GeneratePrimaryKey()
+	require.NoError(t, err)
+	anchor, err := cryptocore.GenerateAnchor()
+	require.NoError(t, err)
+	fp, err := anchor.Fingerprint()
+	require.NoError(t, err)
+	credID, err := cryptocore.NewDeviceCredentialID()
+	require.NoError(t, err)
+	wrapped, err := cryptocore.WrapForDevice(primaryKey, anchor, testUserID, credID, pub, "", testArgon2idCost)
+	require.NoError(t, err)
+	reqKey, err := cryptocore.RequestEncPublicKey(primaryKey, testUserID)
+	require.NoError(t, err)
+	bundlePayload, err := anchor.PubkeyBundle(testUserID, reqKey)
+	require.NoError(t, err)
+	bundleSig, err := anchor.SignPubkeyBundle(bundlePayload)
+	require.NoError(t, err)
+	jwk, err := anchor.ES384PublicJWK()
+	require.NoError(t, err)
+
+	f.lock.Lock()
+	f.wrapped = wrapped
+	f.bundle = api.PubkeyBundle{
+		UserID:                       testUserID,
+		RequestEncXwingPubkey:        reqKey,
+		AnchorEs384PublicKey:         jwk.CanonicalBody(),
+		AnchorMldsa87PublicKey:       base64.RawURLEncoding.EncodeToString(anchor.MLDSA87PublicKey()),
+		PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
+		PubkeyBundleSignatureEs384:   bundleSig.ES384,
+		PubkeyBundleSignatureMldsa87: bundleSig.MLDSA87,
+	}
+	f.lock.Unlock()
+
+	pins := NewMemoryPinStore()
+	accounts := NewMemoryAccountStore()
+	err = pins.SetPin(baseAccount.Server(), testUserID, fp)
+	require.NoError(t, err)
+	err = accounts.Save(baseAccount.Server(), testUserID, &AccountState{
+		CredentialID:        credID,
+		KeyHandles:          handles,
+		AttestationVerified: true,
+	})
+	require.NoError(t, err)
+
+	cfg := Config{
+		Transport:    api.NewHTTPTransport(f.srv.Client()),
+		Keys:         keyFactory,
+		Pins:         pins,
+		Accounts:     accounts,
+		Argon2idCost: testArgon2idCost,
+	}
+	acct, err := Open(cfg, f.srv.URL, testUserID)
+	require.NoError(t, err)
+	_, err = acct.Unlock(t.Context(), "")
+	require.NoError(t, err)
+
+	// Inject a transient key-deletion error; handles and cleanup state must remain persisted for retry
+	keyFactory.mu.Lock()
+	keyFactory.failErr = errors.New("secure enclave busy")
+	keyFactory.mu.Unlock()
+
+	err = acct.RemoveAccountLocal()
+	require.ErrorContains(t, err, "secure enclave busy")
+	assert.True(t, acct.PendingRemoval())
+	assert.Equal(t, 0, keyFactory.deletedCount())
+
+	_, err = acct.Unlock(t.Context(), "")
+	require.ErrorIs(t, err, ErrNoAccount)
+
+	// Reopening after an app restart retains the intact handles and completes cleanup via RemoveAccount or RemoveAccountLocal
+	reopened, err := Open(cfg, f.srv.URL, testUserID)
+	require.NoError(t, err)
+	assert.True(t, reopened.PendingRemoval())
+
+	err = reopened.RemoveAccount(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, keyFactory.deletedCount())
+
+	pinAfter, err := pins.GetPin(baseAccount.Server(), testUserID)
+	require.NoError(t, err)
+	assert.Empty(t, pinAfter)
+
+	_, err = Open(cfg, f.srv.URL, testUserID)
+	require.ErrorIs(t, err, ErrNoAccount)
+}
+
+func TestRemoveAccountLocalBlocksOverlappingMetadataSave(t *testing.T) {
+	f, baseAccount := newFakeAccount(t, "")
+	blockingStore := &blockingAccountStore{
+		AccountStore: baseAccount.cfg.Accounts,
+		blockNext:    true,
+		saveArrived:  make(chan struct{}),
+		saveResume:   make(chan struct{}),
+	}
+	cfg := baseAccount.cfg
+	cfg.Accounts = blockingStore
+
+	acct, err := Open(cfg, f.srv.URL, testUserID)
+	require.NoError(t, err)
+
+	// Unlock triggers saveStateHint (inside login), which blocks inside Accounts.Save while RemoveAccountLocal contends on stateMu
+	unlockDone := make(chan error, 1)
+	go func() {
+		_, uErr := acct.Unlock(t.Context(), "")
+		unlockDone <- uErr
+	}()
+
+	<-blockingStore.saveArrived
+
+	// Start RemoveAccountLocal while saveStateHint is still writing
+	removeDone := make(chan error, 1)
+	go func() {
+		removeDone <- acct.RemoveAccountLocal()
+	}()
+
+	close(blockingStore.saveResume)
+	<-unlockDone
+	err = <-removeDone
+	require.NoError(t, err)
+
+	// A trailing metadata save after removal must be ignored rather than recreating the account
+	acct.saveStateHint(func(st *AccountState) {
+		st.DisplayName = "Ghost"
+	})
+
+	stored, err := blockingStore.Load(baseAccount.Server(), testUserID)
+	require.NoError(t, err)
+	assert.Nil(t, stored)
 }

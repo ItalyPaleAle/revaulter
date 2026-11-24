@@ -16,12 +16,14 @@ test.beforeEach(async ({ page, request }) => {
     await resetBrowserState(page)
 })
 
-test('settings page opens at /settings with sidebar tabs and footer links', async ({ page }) => {
+test('settings page opens at /#/settings with sidebar tabs and footer links', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
         await openSettings(page)
-        expect(new URL(page.url()).pathname).toBe('/settings')
+        const url = new URL(page.url())
+        expect(url.pathname).toBe('/')
+        expect(url.hash).toBe('#/settings')
 
         // Tab buttons are in the nav element
         const nav = page.locator('nav')
@@ -52,7 +54,7 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
 
     try {
         await openSettings(page)
-        expect(new URL(page.url()).pathname).toBe('/settings')
+        expect(new URL(page.url()).hash).toBe('#/settings')
         await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
 
         await page.setViewportSize({ width: 375, height: 667 })
@@ -65,7 +67,16 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         await expect(page.locator('nav')).toBeHidden()
 
         await page.getByRole('button', { name: 'Close settings' }).click()
-        expect(new URL(page.url()).pathname).toBe('/')
+        const closedUrl = new URL(page.url())
+        expect(closedUrl.pathname).toBe('/')
+        expect(closedUrl.hash).toBe('#/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        // Browser Back from /#/settings also returns to /#/ and closes Settings
+        await openSettings(page)
+        expect(new URL(page.url()).hash).toBe('#/settings')
+        await page.goBack()
+        expect(new URL(page.url()).hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
     } finally {
         await auth.passkey.dispose()

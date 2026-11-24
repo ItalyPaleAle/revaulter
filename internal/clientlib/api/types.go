@@ -120,15 +120,16 @@ type Reauth struct {
 }
 
 type UpdateWrappedKeyRequest struct {
-	CredentialID            string                   `json:"credentialId"`
-	WrappedPrimaryKey       string                   `json:"wrappedPrimaryKey"`
-	WrappedAnchorKey        string                   `json:"wrappedAnchorKey"`
-	AdvanceEpoch            bool                     `json:"advanceEpoch"`
-	ExpectedWrappedKeyEpoch *int64                   `json:"expectedWrappedKeyEpoch,omitempty"`
-	SignatureEs384          string                   `json:"signatureEs384"`
-	SignatureMldsa87        string                   `json:"signatureMldsa87"`
-	Reauth                  *Reauth                  `json:"reauth"`
-	Devices                 []DeviceWrappedKeyUpdate `json:"devices,omitempty"`
+	CredentialID                string                   `json:"credentialId"`
+	WrappedPrimaryKey           string                   `json:"wrappedPrimaryKey"`
+	WrappedAnchorKey            string                   `json:"wrappedAnchorKey"`
+	AdvanceEpoch                bool                     `json:"advanceEpoch"`
+	ExpectedWrappedKeyEpoch     *int64                   `json:"expectedWrappedKeyEpoch,omitempty"`
+	ExpectedDeviceCredentialIDs *[]string                `json:"expectedDeviceCredentialIds,omitempty"`
+	SignatureEs384              string                   `json:"signatureEs384"`
+	SignatureMldsa87            string                   `json:"signatureMldsa87"`
+	Reauth                      *Reauth                  `json:"reauth"`
+	Devices                     []DeviceWrappedKeyUpdate `json:"devices,omitempty"`
 }
 
 type DeviceWrappedKeyUpdate struct {

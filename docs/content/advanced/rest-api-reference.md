@@ -1053,6 +1053,11 @@ To re-wrap other paired devices in the same request (for example on a password c
 
 Each entry uses the same signature format and confirmation challenge, with that device's `credentialId` and wrapper hashes. All credentials in the request are updated atomically.
 
+Optional optimistic concurrency fields:
+
+- `expectedWrappedKeyEpoch`: rejected with `409 Conflict` if the user's `wrappedKeyEpoch` changed before the transaction commits
+- `expectedDeviceCredentialIds`: array of all device `credentialId` values observed when building the request, rejected with `409 Conflict` if a device finished pairing or was removed in the meantime
+
 **Response:** `200 OK`
 
 ```json
@@ -1062,7 +1067,7 @@ Each entry uses the same signature format and confirmation challenge, with that 
 }
 ```
 
-Returns `409 Conflict` while a passkey is being added or a device is being paired.
+Returns `409 Conflict` while a passkey is being added, while a device is being paired, or when `expectedWrappedKeyEpoch` or `expectedDeviceCredentialIds` no longer matches the account.
 
 ### Credential management
 

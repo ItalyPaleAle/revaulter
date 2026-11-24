@@ -335,6 +335,37 @@ func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthC
 	return out, nil
 }
 
+// ListDeviceCredentialIDs returns all device credential IDs registered for userID
+func (s *AuthStore) ListDeviceCredentialIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT credential_id
+			FROM v2_user_credentials
+			WHERE user_id = $1 AND credential_type = $2`,
+		userID, protocolv2.CredentialTypeDevice,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		err = rows.Scan(&id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 // firstUserLockKey is the Postgres advisory lock key for LockUserCreation ("rvltfirs")
 const firstUserLockKey int64 = 0x72766c7466697273
 

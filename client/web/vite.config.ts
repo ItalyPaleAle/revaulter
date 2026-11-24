@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
 
     // Additional plugins, which may not always be used
     const additionalPlugins = []
-    const libChunkPattern = /[\\/]node_modules[\\/](svelte|date-fns)[\\/]/
+    const libChunkPattern = /[\\/]node_modules[\\/](svelte|svelte-spa-router|regexparam|date-fns)[\\/]/
     const cryptoChunkPattern =
         /[\\/]node_modules[\\/](@noble\/(curves|post-quantum)|@awasm\/noble|arraybuffer-encoding)[\\/]/
 

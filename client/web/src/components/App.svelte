@@ -1,5 +1,6 @@
 <script lang="ts">
 import { onMount } from 'svelte'
+import { replace, router } from 'svelte-spa-router'
 
 import AuthAccessView from '$components/AuthAccessView.svelte'
 import AuthSetupView from '$components/AuthSetupView.svelte'
@@ -613,6 +614,9 @@ async function doLogout() {
     passwordInput = ''
     authError = null
     uiState = 'signin'
+    if (router.location !== '/') {
+        await replace('/')
+    }
 }
 
 // Asks the user to confirm a sensitive action with a passkey

@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/pkg/revaulter"
 )
 
@@ -51,6 +52,11 @@ func (w *fakeWrapper) Wrap(_ context.Context, keyLabel string, algorithm string,
 	w.wrapCalls++
 	w.lastNote = note
 
+	canonicalLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(keyLabel)
+	if !ok {
+		return nil, errors.New("invalid key label")
+	}
+
 	aead, err := w.aead()
 	if err != nil {
 		return nil, err
@@ -65,7 +71,7 @@ func (w *fakeWrapper) Wrap(_ context.Context, keyLabel string, algorithm string,
 	combined := aead.Seal(nil, nonce, key, nil)
 
 	return &wrappedKey{
-		KeyLabel:   keyLabel,
+		KeyLabel:   canonicalLabel,
 		Algorithm:  algorithm,
 		Ciphertext: combined[:len(combined)-16],
 		Nonce:      nonce,
@@ -383,4 +389,49 @@ func TestRequestNote(t *testing.T) {
 		require.LessOrEqual(t, len(note), revaulter.MaxNoteLength)
 		require.True(t, strings.HasSuffix(note, ".txt"))
 	})
+}
+
+func TestOpenFileMixedCaseKeyLabelRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "secrets.yaml")
+	wrapper := newFakeWrapper(t)
+	ctx := t.Context()
+
+	opts := openOptions{
+		Path:      path,
+		Server:    "https://revaulter.example.com",
+		KeyLabel:  "Prod-Secrets",
+		Algorithm: revaulter.AlgorithmA256GCM,
+		Note:      "revaulter-edit secrets.yaml",
+		Create:    true,
+		Saving:    true,
+	}
+
+	file, plaintext, err := openFile(ctx, testLogger(), wrapper, opts)
+	require.NoError(t, err)
+	require.Empty(t, plaintext)
+	require.Equal(t, "prod-secrets", file.keyInfo.KeyLabel)
+
+	err = file.Save([]byte("api_key: s3cr3t\n"))
+	require.NoError(t, err)
+
+	// Reopening for saving with the same mixed-case or upper-case label succeeds without conflict
+	reopened, reopenedPlaintext, err := openFile(ctx, testLogger(), wrapper, opts)
+	require.NoError(t, err)
+	require.Equal(t, []byte("api_key: s3cr3t\n"), reopenedPlaintext)
+
+	err = reopened.Save([]byte("api_key: rotated\n"))
+	require.NoError(t, err)
+
+	upperOpts := opts
+	upperOpts.KeyLabel = "PROD-SECRETS"
+	_, reopenedUpper, err := openFile(ctx, testLogger(), wrapper, upperOpts)
+	require.NoError(t, err)
+	require.Equal(t, []byte("api_key: rotated\n"), reopenedUpper)
+
+	// A genuinely different key label is still rejected when saving
+	differentOpts := opts
+	differentOpts.KeyLabel = "Staging-Secrets"
+	_, _, err = openFile(ctx, testLogger(), wrapper, differentOpts)
+	require.ErrorContains(t, err, `is encrypted with key label "prod-secrets"`)
 }

@@ -33,21 +33,6 @@ func TestServeStaticFilesSetsSecurityHeadersForRootIndex(t *testing.T) {
 	require.Equal(t, "text/html; charset=utf-8", w.Header().Get("Content-Type"))
 }
 
-func TestServeStaticFilesServesIndexForSettingsRoute(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/settings", nil)
-
-	serveStaticFiles(c, "/settings", web.StaticFS)
-
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, webclient.ContentSecurityPolicy, w.Header().Get("Content-Security-Policy"))
-	require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
-	require.Equal(t, "no-cache", w.Header().Get("Cache-Control"))
-	require.Equal(t, "text/html; charset=utf-8", w.Header().Get("Content-Type"))
-}
-
 // staticTestFS mimics the layout of the built web client
 var staticTestFS = fstest.MapFS{
 	"dist/index.html":           {Data: []byte("<!doctype html><title>Revaulter</title>"), ModTime: time.Now()},
@@ -119,7 +104,6 @@ func TestServeStaticFilesCacheHeaders(t *testing.T) {
 	}{
 		// Files that keep their name across builds must be revalidated on every use
 		{path: "/", cacheControl: "no-cache"},
-		{path: "/settings", cacheControl: "no-cache"},
 		{path: "/index.html", cacheControl: "no-cache"},
 		{path: "/sw.js", cacheControl: "no-cache"},
 		{path: "/manifest.webmanifest", cacheControl: "no-cache"},

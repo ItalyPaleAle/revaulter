@@ -30,6 +30,7 @@ type AccountState struct {
 	DisplayName         string `json:"displayName,omitempty"`
 	PasswordRequired    *bool  `json:"passwordRequired,omitempty"`
 	AttestationVerified bool   `json:"attestationVerified,omitempty"`
+	PendingRemoval      bool   `json:"pendingRemoval,omitempty"`
 }
 
 func canonicalStoreKey(server string, userID string) string {

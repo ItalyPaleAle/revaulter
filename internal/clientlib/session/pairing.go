@@ -332,11 +332,13 @@ type Joining struct {
 	deviceName   string
 	deadline     time.Time
 
+	finalizeMu   sync.Mutex
 	lock         sync.Mutex
 	device       devicekeys.DeviceKeys
 	handles      []byte
 	verifiedCode string
 	completed    bool
+	destroyed    bool
 }
 
 // Join parses payload, generates device keys, and sends the pairing hello
@@ -475,19 +477,42 @@ func (j *Joining) WaitForCompletion(ctx context.Context) (*Account, error) {
 
 	p := j.join.Payload()
 	server := j.client.Server()
-	err = checkExistingPin(j.cfg.Pins, server, p.UserID, p.AnchorFingerprint)
-	if err != nil {
-		return nil, err
-	}
-	err = j.cfg.Pins.SetPin(server, p.UserID, p.AnchorFingerprint)
-	if err != nil {
-		return nil, fmt.Errorf("failed to pin anchor fingerprint: %w", err)
-	}
+
+	// Serialize account persistence with Destroy so hardware keys are neither deleted for a saved account nor saved after teardown
+	j.finalizeMu.Lock()
+	defer j.finalizeMu.Unlock()
 
 	j.lock.Lock()
+	if j.destroyed {
+		j.lock.Unlock()
+		return nil, ErrPairingCanceled
+	}
+	if j.completed {
+		j.lock.Unlock()
+		return nil, errors.New("pairing already completed")
+	}
 	handles := bytes.Clone(j.handles)
 	device := j.device
 	j.lock.Unlock()
+
+	err = checkExistingPin(j.cfg.Pins, server, p.UserID, p.AnchorFingerprint)
+	if err != nil {
+		clear(handles)
+		return nil, err
+	}
+
+	existingPin, err := j.cfg.Pins.GetPin(server, p.UserID)
+	if err != nil {
+		clear(handles)
+		return nil, fmt.Errorf("failed to read pinned anchor fingerprint: %w", err)
+	}
+
+	setNewPin := existingPin == ""
+	err = j.cfg.Pins.SetPin(server, p.UserID, p.AnchorFingerprint)
+	if err != nil {
+		clear(handles)
+		return nil, fmt.Errorf("failed to pin anchor fingerprint: %w", err)
+	}
 
 	state := &AccountState{
 		CredentialID: j.credentialID,
@@ -496,6 +521,9 @@ func (j *Joining) WaitForCompletion(ctx context.Context) (*Account, error) {
 	}
 	err = j.cfg.Accounts.Save(server, p.UserID, state)
 	if err != nil {
+		if setNewPin {
+			_ = j.cfg.Pins.DeletePin(server, p.UserID)
+		}
 		clear(handles)
 		return nil, fmt.Errorf("failed to save account: %w", err)
 	}
@@ -550,7 +578,11 @@ func (j *Joining) waitForStatus(ctx context.Context, known string) (*protocolv2.
 }
 
 func (j *Joining) Destroy() {
+	j.finalizeMu.Lock()
+	defer j.finalizeMu.Unlock()
+
 	j.lock.Lock()
+	j.destroyed = true
 	var orphanHandles []byte
 	if !j.completed && len(j.handles) > 0 {
 		orphanHandles = bytes.Clone(j.handles)

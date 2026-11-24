@@ -53,11 +53,6 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 	reqPath = path.Clean("/" + strings.ReplaceAll(reqPath, `\`, "/"))
 	reqPath = strings.TrimPrefix(reqPath, "/")
 
-	// Serve the root SPA entrypoint for client-side routes
-	if reqPath == "settings" {
-		reqPath = "index.html"
-	}
-
 	// Check if the static file exists
 	f, err := filesystem.Open(staticBaseDir + "/" + reqPath)
 	if err != nil {

@@ -75,8 +75,10 @@ type Account struct {
 	userID string
 
 	loginMu    sync.Mutex
+	stateMu    sync.Mutex
 	lock       sync.Mutex
 	state      AccountState
+	removed    bool
 	lockGen    uint64
 	sessionGen uint64
 
@@ -233,18 +235,39 @@ func (a *Account) CachedPasswordRequired() (required bool, known bool) {
 	return *a.state.PasswordRequired, true
 }
 
-func (a *Account) saveStateHint(mutate func(st *AccountState)) {
-	a.lock.Lock()
-	mutate(&a.state)
-	snapshot := a.state
-	snapshot.KeyHandles = bytes.Clone(a.state.KeyHandles)
-	if a.state.PasswordRequired != nil {
-		req := *a.state.PasswordRequired
+func cloneAccountState(st *AccountState) AccountState {
+	snapshot := *st
+	snapshot.KeyHandles = bytes.Clone(st.KeyHandles)
+	if st.PasswordRequired != nil {
+		req := *st.PasswordRequired
 		snapshot.PasswordRequired = &req
 	}
+
+	return snapshot
+}
+
+func (a *Account) saveStateHint(mutate func(st *AccountState)) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+
+	a.lock.Lock()
+	if a.removed || a.state.PendingRemoval {
+		a.lock.Unlock()
+		return
+	}
+	mutate(&a.state)
+	snapshot := cloneAccountState(&a.state)
 	a.lock.Unlock()
 
 	_ = a.cfg.Accounts.Save(a.server, a.userID, &snapshot)
+}
+
+// PendingRemoval reports whether local account removal has started and still needs cleanup or has completed
+func (a *Account) PendingRemoval() bool {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+
+	return a.removed || a.state.PendingRemoval
 }
 
 // Unlock loads the device keys and unwraps the account keys, running a device login if no valid session with matching wrapper epoch is cached
@@ -252,12 +275,18 @@ func (a *Account) saveStateHint(mutate func(st *AccountState)) {
 // If a password is required and empty, it returns ErrPasswordRequired while keeping the fetched wrappers and loaded device keys cached for retry
 func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, error) {
 	a.lock.Lock()
+	if a.removed || a.state.PendingRemoval {
+		a.lock.Unlock()
+		return nil, ErrNoAccount
+	}
+
 	lockGen := a.lockGen
 	sessionGen := a.sessionGen
 	// Consume pendingDevice so a canceled or expired hardware prompt forces Keys.Load on the next retry
 	device := a.pendingDevice
 	a.pendingDevice = nil
 	handles := bytes.Clone(a.state.KeyHandles)
+
 	a.lock.Unlock()
 	defer clear(handles)
 
@@ -432,6 +461,10 @@ func (a *Account) clearSessionLocked() {
 // RemoveAccount deletes this device's credential from the server (if still present) and purges local keys, anchor pin, and account state
 // If login fails, local state is retained so the caller can retry or explicitly choose RemoveAccountLocal
 func (a *Account) RemoveAccount(ctx context.Context) error {
+	if a.PendingRemoval() {
+		return a.RemoveAccountLocal()
+	}
+
 	sessionGen := a.sessionGeneration()
 	device, err := a.deviceKeys()
 	if err != nil {
@@ -453,6 +486,9 @@ func (a *Account) RemoveAccount(ctx context.Context) error {
 
 // RemoveAccountLocal purges local session state, Secure Enclave keys, anchor pin, and stored account metadata without contacting the server
 func (a *Account) RemoveAccountLocal() error {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+
 	a.lock.Lock()
 	a.lockGen++
 	a.sessionGen++
@@ -460,24 +496,47 @@ func (a *Account) RemoveAccountLocal() error {
 	a.keys = nil
 	a.device = nil
 	a.pendingDevice = nil
-	handles := bytes.Clone(a.state.KeyHandles)
-	clear(a.state.KeyHandles)
 	a.clearSessionLocked()
+	if a.removed {
+		a.lock.Unlock()
+		return nil
+	}
+	a.state.PendingRemoval = true
+	handles := bytes.Clone(a.state.KeyHandles)
+	cleanupSnapshot := cloneAccountState(&a.state)
 	a.lock.Unlock()
 	defer clear(handles)
 
-	keyErr := a.cfg.Keys.Delete(handles)
+	if len(handles) > 0 {
+		keyErr := a.cfg.Keys.Delete(handles)
+		if keyErr != nil {
+			_ = a.cfg.Accounts.Save(a.server, a.userID, &cleanupSnapshot)
+			return fmt.Errorf("failed to delete device keys: %w", keyErr)
+		}
+
+		a.lock.Lock()
+		clear(a.state.KeyHandles)
+		a.state.KeyHandles = nil
+		cleanupSnapshot = cloneAccountState(&a.state)
+		a.lock.Unlock()
+	}
+
 	pinErr := a.cfg.Pins.DeletePin(a.server, a.userID)
+	if pinErr != nil {
+		_ = a.cfg.Accounts.Save(a.server, a.userID, &cleanupSnapshot)
+		return fmt.Errorf("failed to delete anchor pin: %w", pinErr)
+	}
+
 	acctErr := a.cfg.Accounts.Delete(a.server, a.userID)
 	if acctErr != nil {
 		return fmt.Errorf("failed to delete account state: %w", acctErr)
 	}
-	if pinErr != nil {
-		return fmt.Errorf("failed to delete anchor pin: %w", pinErr)
-	}
-	if keyErr != nil {
-		return fmt.Errorf("failed to delete device keys: %w", keyErr)
-	}
+
+	a.lock.Lock()
+	a.removed = true
+	clear(a.state.KeyHandles)
+	a.state.KeyHandles = nil
+	a.lock.Unlock()
 
 	return nil
 }
@@ -775,6 +834,10 @@ func (a *Account) withKeys(fn func(keys *cryptocore.UnlockedKeys) error) error {
 
 func (a *Account) deviceKeys() (devicekeys.DeviceKeys, error) {
 	a.lock.Lock()
+	if a.removed || a.state.PendingRemoval {
+		a.lock.Unlock()
+		return nil, ErrNoAccount
+	}
 	device := a.device
 	if device == nil {
 		device = a.pendingDevice
