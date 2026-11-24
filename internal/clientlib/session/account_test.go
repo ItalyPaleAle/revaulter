@@ -92,7 +92,7 @@ func newFakeAccount(t *testing.T, password string) (*fakeServer, *Account) {
 	}
 	err = cfg.Pins.SetPin(f.srv.URL, testUserID, fingerprint)
 	require.NoError(t, err)
-	err = cfg.Accounts.Save(f.srv.URL, testUserID, &AccountState{CredentialID: credentialID, KeyHandles: handles})
+	err = cfg.Accounts.Save(f.srv.URL, testUserID, &AccountState{CredentialID: credentialID, KeyHandles: handles, AttestationVerified: true})
 	require.NoError(t, err)
 
 	account, err := Open(cfg, f.srv.URL, testUserID)

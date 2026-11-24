@@ -441,7 +441,6 @@ func (j *Joining) WaitForCompletion(ctx context.Context) (*Account, error) {
 	j.join.Destroy()
 	acct := newAccount(j.cfg, j.client, p.UserID, state)
 	acct.pendingDevice = device
-	acct.verifyOwnAttestation = true
 	return acct, nil
 }
 

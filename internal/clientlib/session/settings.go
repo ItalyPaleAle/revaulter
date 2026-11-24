@@ -199,6 +199,7 @@ type PasswordChangeResult struct {
 // ChangePassword sets, rotates, or clears (when newPassword is empty) the account password
 // It re-wraps this device and only the caller-confirmed deviceCredentialIDs whose anchor v2 attestation verifies
 func (a *Account) ChangePassword(ctx context.Context, newPassword string, deviceCredentialIDs []string) (*PasswordChangeResult, error) {
+	sessionGen := a.sessionGeneration()
 	device, err := a.deviceKeys()
 	if err != nil {
 		return nil, err
@@ -358,6 +359,11 @@ func (a *Account) ChangePassword(ctx context.Context, newPassword string, device
 
 	refreshed, err := a.client.Session(ctx)
 	a.lock.Lock()
+	if a.sessionGen != sessionGen {
+		a.lock.Unlock()
+		return result, nil
+	}
+
 	a.wrappedPrimaryKey = own.WrappedPrimaryKey
 	a.wrappedAnchorKey = own.WrappedAnchorKey
 	a.stale = false

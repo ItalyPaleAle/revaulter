@@ -372,6 +372,29 @@ func (c *countingTransport) Stream(ctx context.Context, req *api.Request, onLine
 	return c.inner.Stream(ctx, req, onLine)
 }
 
+type pausedResponseTransport struct {
+	api.Transport
+
+	url     string
+	arrived chan struct{}
+	resume  chan struct{}
+}
+
+func (p *pausedResponseTransport) Do(ctx context.Context, req *api.Request) (*api.Response, error) {
+	res, err := p.Transport.Do(ctx, req)
+	if err != nil || req.URL != p.url {
+		return res, err
+	}
+
+	close(p.arrived)
+	select {
+	case <-p.resume:
+		return res, nil
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
 func TestClientLibAPI(t *testing.T) {
 	ct := newClientLibTest(t, "clientlib-api.db")
 	u := seedClientLibUser(t, ct.srv, "user-alice", "")
@@ -551,13 +574,23 @@ func TestClientLibSessionUnlock(t *testing.T) {
 		return ct.transport.Calls("/v2/auth/device/login/finish")
 	}
 
-	t.Run("first unlock logs in", func(t *testing.T) {
+	t.Run("first unlock after reopening verifies the device attestation", func(t *testing.T) {
+		var err error
+		account, err = session.Open(cfg, ct.server, u.userID)
+		require.NoError(t, err)
+
 		ct.transport.Reset()
 		res, err := account.Unlock(ctx, "")
 		require.NoError(t, err)
 		assert.True(t, res.LoggedIn)
 		assert.Equal(t, 1, loginCalls())
+		assert.Equal(t, 1, ct.transport.Calls("/v2/auth/credentials"))
 		assert.True(t, account.IsUnlocked())
+
+		state, err := cfg.Accounts.Load(ct.server, u.userID)
+		require.NoError(t, err)
+		require.NotNil(t, state)
+		assert.True(t, state.AttestationVerified)
 
 		required, known := account.PasswordRequired()
 		assert.True(t, known)
@@ -622,6 +655,7 @@ func TestClientLibSessionUnlock(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, res.LoggedIn)
 		assert.Equal(t, 1, loginCalls())
+		assert.Zero(t, ct.transport.Calls("/v2/auth/credentials"))
 	})
 
 	t.Run("fails when signed out and locked", func(t *testing.T) {
@@ -686,6 +720,86 @@ func TestClientLibSessionUnlock(t *testing.T) {
 		require.True(t, ok, "unexpected error: %v", err)
 		assert.Equal(t, []string{"request public key", "public key bundle signature"}, storedErr.Problems)
 	})
+}
+
+func TestClientLibSignOutDiscardsPendingResponses(t *testing.T) {
+	ct := newClientLibTest(t, "clientlib-sign-out.db")
+	u := seedClientLibUser(t, ct.srv, "user-alice", "")
+
+	tests := []struct {
+		name          string
+		path          string
+		startUnlocked bool
+		run           func(context.Context, *session.Account) error
+		wantErr       error
+	}{
+		{
+			name: "device login",
+			path: "/v2/auth/device/login/finish",
+			run: func(ctx context.Context, account *session.Account) error {
+				_, err := account.Unlock(ctx, "")
+				return err
+			},
+			wantErr: session.ErrSignedOut,
+		},
+		{
+			name:          "password change",
+			path:          "/v2/auth/update-wrapped-key",
+			startUnlocked: true,
+			run: func(ctx context.Context, account *session.Account) error {
+				_, err := account.ChangePassword(ctx, "new-password", nil)
+				return err
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := ct.sessionConfig()
+			transport := &pausedResponseTransport{
+				Transport: cfg.Transport,
+				url:       ct.server + test.path,
+				arrived:   make(chan struct{}),
+				resume:    make(chan struct{}),
+			}
+			cfg.Transport = transport
+			account := ct.pairFromPasskey(t, u, cfg, test.name)
+			if test.startUnlocked {
+				_, err := account.Unlock(t.Context(), "")
+				require.NoError(t, err)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- test.run(ctx, account)
+			}()
+
+			select {
+			case <-transport.arrived:
+			case err := <-done:
+				t.Fatalf("operation returned before its response was paused: %v", err)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for response")
+			}
+			account.SignOut(ctx)
+			close(transport.resume)
+
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, test.wantErr)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for operation")
+			}
+			assert.False(t, account.HasSession())
+			assert.False(t, account.IsUnlocked())
+			_, known := account.PasswordRequired()
+			assert.False(t, known)
+
+			_, err := account.ListRequests(ctx)
+			require.ErrorIs(t, err, session.ErrSignedOut)
+		})
+	}
 }
 
 func TestClientLibSessionPubkeyBundleMigration(t *testing.T) {

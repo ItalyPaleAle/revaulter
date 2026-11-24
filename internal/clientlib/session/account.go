@@ -74,13 +74,11 @@ type Account struct {
 	server string
 	userID string
 
-	loginMu sync.Mutex
-	lock    sync.Mutex
-	state   AccountState
-	lockGen uint64
-
-	// True for newly paired accounts until their stored v2 attestation has been verified on unlock
-	verifyOwnAttestation bool
+	loginMu    sync.Mutex
+	lock       sync.Mutex
+	state      AccountState
+	lockGen    uint64
+	sessionGen uint64
 
 	// Session state and wrapped keys, retained until SignOut
 	sessionExpiresAt       time.Time
@@ -173,6 +171,13 @@ func (a *Account) HasSession() bool {
 	return a.hasSessionLocked()
 }
 
+func (a *Account) sessionGeneration() uint64 {
+	a.lock.Lock()
+	defer a.lock.Unlock()
+
+	return a.sessionGen
+}
+
 func (a *Account) WrapperStale() bool {
 	a.lock.Lock()
 	defer a.lock.Unlock()
@@ -246,7 +251,8 @@ func (a *Account) saveStateHint(mutate func(st *AccountState)) {
 // If a password is required and empty, it returns ErrPasswordRequired while keeping the fetched wrappers and loaded device keys cached for retry
 func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, error) {
 	a.lock.Lock()
-	gen := a.lockGen
+	lockGen := a.lockGen
+	sessionGen := a.sessionGen
 	// Consume pendingDevice so a canceled or expired hardware prompt forces Keys.Load on the next retry
 	device := a.pendingDevice
 	a.pendingDevice = nil
@@ -262,7 +268,7 @@ func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, e
 		}
 	}
 
-	loggedIn, err := a.ensureSession(ctx, device)
+	loggedIn, err := a.ensureSession(ctx, device, sessionGen)
 	if err != nil {
 		return nil, err
 	}
@@ -271,14 +277,14 @@ func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, e
 	wrappedPrimaryKey := a.wrappedPrimaryKey
 	wrappedAnchorKey := a.wrappedAnchorKey
 	stale := a.stale
-	checkOwnAttestation := a.verifyOwnAttestation && !a.state.AttestationVerified
+	checkOwnAttestation := !a.state.AttestationVerified
 	a.lock.Unlock()
 
 	keys, required, err := a.unwrap(device, password, wrappedPrimaryKey, wrappedAnchorKey)
 	if err != nil {
 		if errors.Is(err, ErrPasswordRequired) || errors.Is(err, ErrWrongPassword) {
 			a.lock.Lock()
-			if a.lockGen == gen {
+			if a.lockGen == lockGen {
 				a.pendingDevice = device
 			}
 			a.lock.Unlock()
@@ -291,14 +297,8 @@ func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, e
 		keys.Destroy()
 		return nil, err
 	}
-	if checkOwnAttestation {
-		a.saveStateHint(func(st *AccountState) {
-			st.AttestationVerified = true
-		})
-	}
-
 	a.lock.Lock()
-	if a.lockGen != gen {
+	if a.lockGen != lockGen {
 		a.lock.Unlock()
 		keys.Destroy()
 		return nil, ErrLocked
@@ -308,10 +308,10 @@ func (a *Account) Unlock(ctx context.Context, password string) (*UnlockResult, e
 	a.device = device
 	a.pendingDevice = nil
 	a.unlockPasswordRequired = required
-	a.verifyOwnAttestation = false
 	a.lock.Unlock()
 
 	a.saveStateHint(func(st *AccountState) {
+		st.AttestationVerified = true
 		r := required
 		st.PasswordRequired = &r
 	})
@@ -397,6 +397,7 @@ func (a *Account) Lock() {
 func (a *Account) SignOut(ctx context.Context) {
 	a.lock.Lock()
 	a.lockGen++
+	a.sessionGen++
 	a.keys.Destroy()
 	a.keys = nil
 	a.device = nil
@@ -428,12 +429,13 @@ func (a *Account) clearSessionLocked() {
 
 // RemoveAccount deletes this device's credential from the server (if still present) and purges local keys, anchor pin, and account state
 func (a *Account) RemoveAccount(ctx context.Context) error {
+	sessionGen := a.sessionGeneration()
 	device, err := a.deviceKeys()
 	if err != nil {
 		return err
 	}
 
-	_, err = a.ensureSession(ctx, device)
+	_, err = a.ensureSession(ctx, device, sessionGen)
 	if err != nil && !errors.Is(err, ErrDeviceLoginFailed) {
 		return err
 	}
@@ -453,6 +455,7 @@ func (a *Account) RemoveAccount(ctx context.Context) error {
 func (a *Account) RemoveAccountLocal() error {
 	a.lock.Lock()
 	a.lockGen++
+	a.sessionGen++
 	a.keys.Destroy()
 	a.keys = nil
 	a.device = nil
@@ -511,8 +514,13 @@ func (a *Account) deleteOwnCredential(ctx context.Context, device devicekeys.Dev
 }
 
 // ensureSession reuses a valid session whose wrapper epoch still matches, or runs a fresh device login
-func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKeys) (bool, error) {
+func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKeys, sessionGen uint64) (bool, error) {
 	a.lock.Lock()
+	if a.sessionGen != sessionGen {
+		a.lock.Unlock()
+		return false, ErrSignedOut
+	}
+
 	valid := a.hasSessionLocked() && !a.needsWrapperRefresh
 	epoch := a.credentialEpoch
 	a.lock.Unlock()
@@ -522,6 +530,11 @@ func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKey
 		switch {
 		case err == nil && info.Authenticated && info.UserID == a.userID && info.CredentialWrappedKeyEpoch > 0 && info.CredentialWrappedKeyEpoch == epoch:
 			a.lock.Lock()
+			if a.sessionGen != sessionGen {
+				a.lock.Unlock()
+				return false, ErrSignedOut
+			}
+
 			a.stale = isStale(info.CredentialWrappedKeyEpoch, info.WrappedKeyEpoch)
 			a.lock.Unlock()
 			if info.DisplayName != "" {
@@ -535,7 +548,7 @@ func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKey
 		}
 	}
 
-	err := a.login(ctx, device, true)
+	err := a.login(ctx, device, true, sessionGen)
 	if err != nil {
 		return false, err
 	}
@@ -550,11 +563,16 @@ func (a *Account) hasSessionLocked() bool {
 		a.cfg.now().Add(sessionExpirySkew).Before(a.sessionExpiresAt)
 }
 
-func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, replaceWrappers bool) error {
+func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, replaceWrappers bool, sessionGen uint64) error {
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
 
 	a.lock.Lock()
+	if a.sessionGen != sessionGen {
+		a.lock.Unlock()
+		return ErrSignedOut
+	}
+
 	credID := a.state.CredentialID
 	a.lock.Unlock()
 
@@ -579,18 +597,26 @@ func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, repla
 	} else if err != nil {
 		return err
 	}
+
 	if !res.Authenticated || res.SessionToken == "" || res.UserID != a.userID {
 		return errors.New("invalid device login response")
 	}
+
 	if res.WrappedPrimaryKey == "" || res.WrappedAnchorKey == "" {
 		return errors.New("device login response is missing wrapped keys")
 	}
+
 	required, err := cryptocore.PasswordRequired(res.WrappedPrimaryKey)
 	if err != nil {
 		return fmt.Errorf("invalid wrapped primary key in login response: %w", err)
 	}
 
 	a.lock.Lock()
+	if a.sessionGen != sessionGen {
+		a.lock.Unlock()
+		return ErrSignedOut
+	}
+
 	a.client.SetSessionToken(res.SessionToken)
 	a.sessionExpiresAt = time.Unix(res.SessionExpiresAt, 0)
 	// Never overwrite verified wrappers while unlocked, so a server returning 401 mid-session cannot swap in unverified wrappers
@@ -603,6 +629,7 @@ func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, repla
 	} else if res.CredentialWrappedKeyEpoch != a.credentialEpoch {
 		a.needsWrapperRefresh = true
 	}
+
 	unlocked := a.keys != nil
 	a.lock.Unlock()
 
@@ -626,13 +653,14 @@ func (a *Account) withSession(ctx context.Context, call func() error) error {
 	valid := a.hasSessionLocked()
 	priorToken := a.client.SessionToken()
 	device := a.device
+	sessionGen := a.sessionGen
 	a.lock.Unlock()
 
 	if !valid {
 		if device == nil {
 			return ErrSignedOut
 		}
-		err := a.reloginIfNeeded(ctx, device, priorToken)
+		err := a.reloginIfNeeded(ctx, device, priorToken, sessionGen)
 		if err != nil {
 			return err
 		}
@@ -645,6 +673,11 @@ func (a *Account) withSession(ctx context.Context, call func() error) error {
 	}
 
 	a.lock.Lock()
+	if a.sessionGen != sessionGen {
+		a.lock.Unlock()
+		return fmt.Errorf("%w: %w", ErrSignedOut, err)
+	}
+
 	device = a.device
 	if device == nil {
 		a.clearSessionLocked()
@@ -653,7 +686,7 @@ func (a *Account) withSession(ctx context.Context, call func() error) error {
 	}
 	a.lock.Unlock()
 
-	rErr := a.reloginIfNeeded(ctx, device, priorToken)
+	rErr := a.reloginIfNeeded(ctx, device, priorToken, sessionGen)
 	if rErr != nil {
 		return rErr
 	}
@@ -682,19 +715,24 @@ func (a *Account) withSessionNoRelogin(call func() error) error {
 	return err
 }
 
-func (a *Account) reloginIfNeeded(ctx context.Context, device devicekeys.DeviceKeys, failedToken string) error {
+func (a *Account) reloginIfNeeded(ctx context.Context, device devicekeys.DeviceKeys, failedToken string, sessionGen uint64) error {
 	a.loginMu.Lock()
-	curToken := a.client.SessionToken()
 	a.lock.Lock()
+	curToken := a.client.SessionToken()
 	stillValid := a.hasSessionLocked()
+	sameSession := a.sessionGen == sessionGen
 	a.lock.Unlock()
 	a.loginMu.Unlock()
+
+	if !sameSession {
+		return ErrSignedOut
+	}
 
 	if stillValid && curToken != "" && curToken != failedToken {
 		return nil
 	}
 
-	return a.login(ctx, device, false)
+	return a.login(ctx, device, false, sessionGen)
 }
 
 // withKeys invokes fn under a.lock so Lock cannot zero the keys concurrently; fn must not perform network I/O
@@ -818,14 +856,17 @@ func (a *Account) pubkeyBundle(ctx context.Context, keys *cryptocore.UnlockedKey
 	if err != nil {
 		return nil, err
 	}
+
 	payload, err := keys.Anchor.PubkeyBundle(a.userID, requestKey)
 	if err != nil {
 		return nil, err
 	}
+
 	sig, err := keys.Anchor.SignPubkeyBundle(payload)
 	if err != nil {
 		return nil, err
 	}
+
 	err = a.client.SetPubkeyBundle(ctx, &api.SetPubkeyBundleRequest{
 		RequestEncXwingPubkey:        requestKey,
 		PubkeyBundleSignatureEs384:   sig.ES384,
@@ -882,6 +923,7 @@ func bundleSignatureValid(bundle *api.PubkeyBundle, anchor *cryptocore.Anchor) b
 	if err != nil {
 		return false
 	}
+
 	sigEs, sigMl, err := clientcore.DecodeHybridSignatures(bundle.PubkeyBundleSignatureEs384, bundle.PubkeyBundleSignatureMldsa87)
 	if err != nil {
 		return false
