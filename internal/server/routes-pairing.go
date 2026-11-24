@@ -272,10 +272,11 @@ func (s *Server) RouteV2PairingGet(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, protocolv2.PairingSessionResponse{
-		SessionID: p.SessionID,
-		Status:    p.ReportedStatus(time.Now()),
-		ExpiresAt: p.ExpiresAt.Unix(),
-		Hello:     p.Hello,
+		SessionID:         p.SessionID,
+		Status:            p.ReportedStatus(time.Now()),
+		ExpiresAt:         p.ExpiresAt.Unix(),
+		Hello:             p.Hello,
+		CompletedRecordID: p.CompletedRecordID,
 	})
 }
 

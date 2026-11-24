@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -393,6 +394,37 @@ func (p *pausedResponseTransport) Do(ctx context.Context, req *api.Request) (*ap
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)
 	}
+}
+
+type droppedResponseTransport struct {
+	api.Transport
+
+	lock sync.Mutex
+	urls map[string]bool
+}
+
+func (d *droppedResponseTransport) dropNext(url string) {
+	d.lock.Lock()
+	defer d.lock.Unlock()
+
+	d.urls[url] = true
+}
+
+func (d *droppedResponseTransport) Do(ctx context.Context, req *api.Request) (*api.Response, error) {
+	res, err := d.Transport.Do(ctx, req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		return res, err
+	}
+
+	d.lock.Lock()
+	drop := d.urls[req.URL]
+	delete(d.urls, req.URL)
+	d.lock.Unlock()
+	if drop {
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	return res, nil
 }
 
 func TestClientLibAPI(t *testing.T) {
@@ -936,9 +968,23 @@ func TestClientLibSessionCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, creds, 2)
 
-	// Verify a remotely deleted device cannot log in and still cleans up local state
 	tabletCfg := ct.sessionConfig()
 	tablet := ct.pairFromAccount(t, phone, "", tabletCfg, "Alice's iPad")
+
+	// An inactive account denies device login even while the device credential still exists
+	_, err = ct.srv.db.Exec(ctx, "UPDATE v2_users SET status = 'disabled' WHERE id = $1", u.userID)
+	require.NoError(t, err)
+	err = tablet.RemoveAccount(ctx)
+	require.ErrorIs(t, err, session.ErrDeviceLoginFailed)
+	_, err = ct.srv.db.Exec(ctx, "UPDATE v2_users SET status = 'active' WHERE id = $1", u.userID)
+	require.NoError(t, err)
+	tablet, err = session.Open(tabletCfg, ct.server, u.userID)
+	require.NoError(t, err)
+	_, err = tablet.Unlock(ctx, "")
+	require.NoError(t, err)
+	tablet.SignOut(ctx)
+
+	// A remotely deleted device needs an explicit local-only removal because its login also fails
 	creds, err = phone.ListCredentials(ctx)
 	require.NoError(t, err)
 	for _, c := range creds {
@@ -951,9 +997,81 @@ func TestClientLibSessionCredentials(t *testing.T) {
 	require.ErrorIs(t, err, session.ErrDeviceLoginFailed)
 
 	err = tablet.RemoveAccount(ctx)
+	require.ErrorIs(t, err, session.ErrDeviceLoginFailed)
+	_, err = session.Open(tabletCfg, ct.server, u.userID)
+	require.NoError(t, err)
+	err = tablet.RemoveAccountLocal()
 	require.NoError(t, err)
 	_, err = session.Open(tabletCfg, ct.server, u.userID)
 	require.ErrorIs(t, err, session.ErrNoAccount)
+}
+
+func TestClientLibPairingResponseLoss(t *testing.T) {
+	ct := newClientLibTest(t, "clientlib-pairing-response-loss.db")
+
+	tests := []struct {
+		name       string
+		dropStatus bool
+	}{
+		{name: "recover completion immediately"},
+		{name: "recover completion on retry", dropStatus: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			user := seedClientLibUser(t, ct.srv, "user-"+strings.ReplaceAll(test.name, " ", "-"), "")
+			transport := &droppedResponseTransport{Transport: ct.transport, urls: make(map[string]bool)}
+			cfg := ct.sessionConfig()
+			cfg.Transport = transport
+			phone := ct.pairFromPasskey(t, user, cfg, "Phone")
+			_, err := phone.Unlock(ctx, "")
+			require.NoError(t, err)
+			invite, err := phone.InviteDevice(ctx)
+			require.NoError(t, err)
+			device := ct.joinAsync(t, ct.sessionConfig(), invite.Payload(), "Tablet")
+
+			ct.transport.Reset()
+			transport.dropNext(ct.server + "/v2/auth/pairing/nonce")
+			_, err = invite.WaitForDevice(ctx)
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			invited, err := invite.WaitForDevice(ctx)
+			require.NoError(t, err)
+			require.Equal(t, device.code(t), invited.Code)
+			require.Equal(t, 2, ct.transport.Calls("/v2/auth/pairing/nonce"))
+
+			transport.dropNext(ct.server + "/v2/auth/pairing/complete")
+			if test.dropStatus {
+				payload, pErr := protocolv2.ParsePairingPayload(invite.Payload())
+				require.NoError(t, pErr)
+				transport.dropNext(ct.server + "/v2/auth/pairing/" + payload.SessionID)
+			}
+			result, err := invite.Confirm(ctx, "", "")
+			if test.dropStatus {
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				phone.Lock()
+				result, err = invite.Confirm(ctx, "", "")
+			}
+			require.NoError(t, err)
+			assert.Equal(t, invited.CredentialID, result.CredentialID)
+			assert.Equal(t, 1, ct.transport.Calls("/v2/auth/pairing/complete"))
+
+			joined := device.account(t)
+			assert.Equal(t, result.CredentialID, joined.CredentialID())
+			creds, err := phone.ListCredentials(ctx)
+			require.NoError(t, err)
+			require.Len(t, creds, 3)
+			cred, err := ct.srv.db.AuthStore().GetCredentialForUser(ctx, user.userID, result.CredentialID)
+			require.NoError(t, err)
+			require.NotNil(t, cred)
+			assert.Equal(t, cred.ID, result.ID)
+
+			events := auditByType(t, ct.srv, user.userID, db.AuditAuthPairingComplete)
+			require.Len(t, events, 2)
+			for _, event := range events {
+				assert.Equal(t, db.AuditOutcomeSuccess, event.Outcome)
+			}
+		})
+	}
 }
 
 func TestClientLibSessionSigningKeys(t *testing.T) {

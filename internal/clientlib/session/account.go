@@ -428,6 +428,7 @@ func (a *Account) clearSessionLocked() {
 }
 
 // RemoveAccount deletes this device's credential from the server (if still present) and purges local keys, anchor pin, and account state
+// If login fails, local state is retained so the caller can retry or explicitly choose RemoveAccountLocal
 func (a *Account) RemoveAccount(ctx context.Context) error {
 	sessionGen := a.sessionGeneration()
 	device, err := a.deviceKeys()
@@ -436,16 +437,13 @@ func (a *Account) RemoveAccount(ctx context.Context) error {
 	}
 
 	_, err = a.ensureSession(ctx, device, sessionGen)
-	if err != nil && !errors.Is(err, ErrDeviceLoginFailed) {
+	if err != nil {
 		return err
 	}
 
-	// Ignore login failure if the credential was already removed server-side
-	if err == nil {
-		err = a.deleteOwnCredential(ctx, device)
-		if err != nil {
-			return err
-		}
+	err = a.deleteOwnCredential(ctx, device)
+	if err != nil {
+		return err
 	}
 
 	return a.RemoveAccountLocal()

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -22,11 +23,12 @@ type Invite struct {
 	invite    *cryptocore.PairingInvite
 	expiresAt time.Time
 
-	lock        sync.Mutex
-	nonce       string
-	nonceMAC    string
-	code        string
-	noncePosted bool
+	lock           sync.Mutex
+	nonce          string
+	nonceMAC       string
+	code           string
+	noncePosted    bool
+	completionSent bool
 }
 
 // InvitedDevice describes a joining device awaiting confirmation
@@ -189,6 +191,21 @@ func (i *Invite) WaitForDevice(ctx context.Context) (*InvitedDevice, error) {
 // If displayName is empty, the name sent by the joining device is used
 func (i *Invite) Confirm(ctx context.Context, password string, displayName string) (*protocolv2.PairingCompleteResponse, error) {
 	a := i.account
+	hello := i.invite.Hello()
+
+	i.lock.Lock()
+	completionSent := i.completionSent
+	i.lock.Unlock()
+	if completionSent {
+		result, err := i.completedPairing(ctx, hello)
+		if err != nil {
+			return nil, err
+		}
+		if result != nil {
+			i.invite.Destroy()
+			return result, nil
+		}
+	}
 
 	required, verifiedEpoch, err := a.checkPassword(password)
 	if err != nil {
@@ -198,7 +215,6 @@ func (i *Invite) Confirm(ctx context.Context, password string, displayName strin
 		password = ""
 	}
 
-	hello := i.invite.Hello()
 	if hello == nil {
 		return nil, errors.New("no device has joined the pairing session")
 	}
@@ -232,16 +248,69 @@ func (i *Invite) Confirm(ctx context.Context, password string, displayName strin
 
 	var out *protocolv2.PairingCompleteResponse
 	err = a.withSession(ctx, func() error {
+		i.lock.Lock()
+		i.completionSent = true
+		i.lock.Unlock()
+
 		var rErr error
 		out, rErr = a.client.PairingComplete(ctx, req)
+		return rErr
+	})
+	if err != nil {
+		status := api.StatusCode(err)
+		if ctx.Err() != nil || (status != 0 && status != http.StatusConflict && status < http.StatusInternalServerError) {
+			return nil, err
+		}
+
+		// The completion may have committed even though we did not receive its response
+		out, _ = i.completedPairing(ctx, hello)
+		if out == nil {
+			return nil, err
+		}
+	}
+
+	i.invite.Destroy()
+	return out, nil
+}
+
+// completedPairing reads the result of a previous completion attempt or reports that the session still awaits confirmation
+func (i *Invite) completedPairing(ctx context.Context, hello *protocolv2.PairingHello) (*protocolv2.PairingCompleteResponse, error) {
+	a := i.account
+	sessionID := i.invite.Payload().SessionID
+
+	var status *protocolv2.PairingSessionResponse
+	err := a.withSession(ctx, func() error {
+		var rErr error
+		status, rErr = a.client.PairingGet(ctx, sessionID, "")
 		return rErr
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	i.invite.Destroy()
-	return out, nil
+	if status.SessionID != sessionID {
+		return nil, errors.New("pairing status returned a different session ID")
+	}
+
+	err = pairingStatusError(status.Status)
+	if err != nil {
+		return nil, err
+	}
+
+	switch status.Status {
+	case protocolv2.PairingStatusNonce:
+		return nil, nil
+	case protocolv2.PairingStatusCompleted:
+		if status.CompletedRecordID == "" || status.Hello == nil || hello == nil || *status.Hello != *hello {
+			return nil, errors.New("completed pairing does not match the accepted device")
+		}
+		return &protocolv2.PairingCompleteResponse{
+			ID:           status.CompletedRecordID,
+			CredentialID: hello.CredentialID,
+		}, nil
+	default:
+		return nil, fmt.Errorf("unexpected pairing status %q after confirming", status.Status)
+	}
 }
 
 // Cancel cancels the pairing session

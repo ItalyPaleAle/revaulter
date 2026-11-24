@@ -86,10 +86,11 @@ type PairingHelloRequest struct {
 // PairingSessionResponse is returned by GET /v2/auth/pairing/:id to the existing client
 // With knownStatus, it long-polls until the status changes, the session expires, or the client disconnects
 type PairingSessionResponse struct {
-	SessionID string        `json:"sessionId"`
-	Status    string        `json:"status"`
-	ExpiresAt int64         `json:"expiresAt"`
-	Hello     *PairingHello `json:"hello,omitempty"`
+	SessionID         string        `json:"sessionId"`
+	Status            string        `json:"status"`
+	ExpiresAt         int64         `json:"expiresAt"`
+	Hello             *PairingHello `json:"hello,omitempty"`
+	CompletedRecordID string        `json:"completedRecordId,omitempty"`
 }
 
 // PairingNonceRequest is the body of POST /v2/auth/pairing/nonce, sent by the existing client

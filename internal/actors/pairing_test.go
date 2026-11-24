@@ -97,13 +97,18 @@ func TestPairingActor(t *testing.T) {
 		_, err = pairing.Hello(t.Context(), p.SessionID, testPairingHello("device-other"), nil)
 		require.ErrorIs(t, err, ErrPairingSessionState)
 
-		// So is the nonce
+		// An exact nonce retry leaves the session and its change signal alone
 		got, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
 		require.NoError(t, err)
 		assert.Equal(t, protocolv2.PairingStatusNonce, got.Status)
 		assert.Equal(t, "nonce", got.Nonce)
 		assert.Equal(t, "nonce-mac", got.NonceMAC)
-		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce-2", "nonce-mac-2")
+		retried, err := pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+		require.NoError(t, err)
+		assert.Equal(t, got.ChangeSignal, retried.ChangeSignal)
+		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce-2", "nonce-mac")
+		require.ErrorIs(t, err, ErrPairingSessionState)
+		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac-2")
 		require.ErrorIs(t, err, ErrPairingSessionState)
 
 		// Completing adds the credential and closes the session

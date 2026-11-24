@@ -1288,6 +1288,8 @@ Returns `404 Not Found` if the session doesn't exist, or `409 Conflict` if a hel
 
 Get the session status and, once received, the device's hello. Pass `?knownStatus=<status>` (for example `?knownStatus=created`) to long-poll until the status changes.
 
+When the status is `completed`, the response includes `completedRecordId`, which is the server record ID of the paired credential. The credential ID is in `hello.credentialId`.
+
 **Response:** `200 OK`
 
 ```json
@@ -1302,6 +1304,8 @@ Get the session status and, once received, the device's hello. Pass `?knownStatu
 #### `POST /v2/auth/pairing/nonce`
 
 Submit the pairing nonce after verifying the device's hello.
+
+While the session is open, resubmitting the same nonce and MAC returns success. A different nonce or MAC returns `409 Conflict`.
 
 **Request body:**
 

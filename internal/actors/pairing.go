@@ -409,11 +409,21 @@ func (a *pairingActor) hello(ctx context.Context, in pairingHelloReq) (pairingRe
 	return pairingRes{Session: st}, nil
 }
 
-// nonce stores the existing client's nonce and MAC, once per session, after the hello
+// nonce stores the existing client's nonce and MAC after the hello and accepts identical retries while the session is open
 func (a *pairingActor) nonce(ctx context.Context, in pairingNonceReq) (pairingRes, error) {
-	st, code, err := a.load(ctx, in.SessionID, protocolv2.PairingStatusHello)
+	st, code, err := a.load(ctx, in.SessionID, "")
 	if err != nil || code != "" {
 		return pairingRes{Error: code}, err
+	}
+
+	if !st.IsOpen(time.Now()) {
+		return pairingRes{Error: pairingErrState}, nil
+	}
+	if st.Status != protocolv2.PairingStatusHello {
+		if st.Status == protocolv2.PairingStatusNonce && st.Nonce == in.Nonce && st.NonceMAC == in.NonceMAC {
+			return pairingRes{Session: st}, nil
+		}
+		return pairingRes{Error: pairingErrState}, nil
 	}
 
 	st.Nonce = in.Nonce

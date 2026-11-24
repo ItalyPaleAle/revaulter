@@ -220,6 +220,7 @@ func TestServerV2PairingFlow(t *testing.T) {
 	status, out = doV2JSON(t, pt.client, http.MethodGet, "/v2/auth/pairing/"+pt.sessionID, nil, withCookie(pt.cookie))
 	require.Equal(t, http.StatusOK, status, out)
 	assert.Equal(t, protocolv2.PairingStatusHello, out["status"])
+	assert.NotContains(t, out, "completedRecordId")
 	helloJSON, err := json.Marshal(out["hello"])
 	require.NoError(t, err)
 	var gotHello protocolv2.PairingHello
@@ -262,9 +263,15 @@ func TestServerV2PairingFlow(t *testing.T) {
 	recordID, _ := out["id"].(string)
 	require.NotEmpty(t, recordID)
 
+	status, out = doV2JSON(t, pt.client, http.MethodGet, "/v2/auth/pairing/"+pt.sessionID, nil, withCookie(pt.cookie))
+	require.Equal(t, http.StatusOK, status, out)
+	assert.Equal(t, protocolv2.PairingStatusCompleted, out["status"])
+	assert.Equal(t, recordID, out["completedRecordId"])
+
 	status, out = pt.deviceStatus(t, pt.sessionID)
 	require.Equal(t, http.StatusOK, status, out)
 	assert.Equal(t, protocolv2.PairingStatusCompleted, out["status"])
+	assert.NotContains(t, out, "completedRecordId")
 
 	// The device is stored at the current epoch, under the device's name
 	cred, err := pt.srv.db.AuthStore().GetCredentialForUser(t.Context(), pt.userID, pt.device.credentialID)
