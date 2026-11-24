@@ -13,6 +13,7 @@ import (
 )
 
 func TestNewCoreClientCredentials(t *testing.T) {
+	// #nosec G101 -- test JWT fixture
 	const token = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"
 	log := slog.New(slog.DiscardHandler)
 

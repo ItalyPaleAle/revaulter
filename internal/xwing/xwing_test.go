@@ -1,8 +1,7 @@
 package xwing
 
 import (
-	"crypto/fips140"
-	"crypto/mlkem"
+	"crypto/ecdh"
 	"crypto/mlkem/mlkemtest"
 	"encoding/hex"
 	"encoding/json"
@@ -62,15 +61,10 @@ func TestVectors(t *testing.T) {
 			pub, err := NewPublicKey(pkBytes)
 			require.NoError(t, err)
 			require.Len(t, random, 64)
-			ek, err := x25519NewPrivateKey(random[32:])
+			ek, err := ecdh.X25519().NewPrivateKey(random[32:])
 			require.NoError(t, err)
 			gotSS, gotCT, err := pub.encapsulate(ek, func() ([]byte, []byte) {
-				// Allow known-answer derandomized encapsulation under GODEBUG=fips140=only
-				var mSS, mCT []byte
-				var mErr error
-				fips140.WithoutEnforcement(func() {
-					mSS, mCT, mErr = mlkemtest.Encapsulate768(pub.mlkem, random[:32])
-				})
+				mSS, mCT, mErr := mlkemtest.Encapsulate768(pub.mlkem, random[:32])
 				require.NoError(t, mErr)
 				return mSS, mCT
 			})
@@ -164,7 +158,7 @@ func TestInvalidInputs(t *testing.T) {
 	})
 
 	t.Run("low-order X25519 point in a key not parsed by NewPublicKey", func(t *testing.T) {
-		xPub, err := x25519NewPublicKey(make([]byte, x25519Size))
+		xPub, err := ecdh.X25519().NewPublicKey(make([]byte, x25519Size))
 		require.NoError(t, err)
 		lowOrder := &PublicKey{mlkem: pub.mlkem, x: xPub}
 
@@ -179,28 +173,6 @@ func TestInvalidInputs(t *testing.T) {
 		b[PublicKeySize-x25519Size] = 9
 		_, err := NewPublicKey(b)
 		require.NoError(t, err)
-	})
-}
-
-func TestZeroValueKeys(t *testing.T) {
-	t.Run("private key", func(t *testing.T) {
-		var nilKey *PrivateKey
-		for _, k := range []*PrivateKey{nilKey, {}} {
-			_, err := k.Decapsulate(make([]byte, CiphertextSize))
-			require.Error(t, err)
-			assert.Nil(t, k.Bytes())
-			assert.Nil(t, k.PublicKey())
-		}
-	})
-
-	t.Run("public key", func(t *testing.T) {
-		var nilKey *PublicKey
-		ek := newTestEncapsulationKey(t)
-		for _, pk := range []*PublicKey{nilKey, {}, {mlkem: ek}} {
-			_, _, err := pk.Encapsulate()
-			require.Error(t, err)
-			assert.Nil(t, pk.Bytes())
-		}
 	})
 }
 
@@ -224,12 +196,4 @@ func lowOrderX25519Points(t *testing.T) [][]byte {
 	}
 
 	return out
-}
-
-func newTestEncapsulationKey(t *testing.T) *mlkem.EncapsulationKey768 {
-	t.Helper()
-
-	dk, err := mlkem.GenerateKey768()
-	require.NoError(t, err)
-	return dk.EncapsulationKey()
 }

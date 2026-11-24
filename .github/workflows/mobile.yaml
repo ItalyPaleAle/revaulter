@@ -1,0 +1,47 @@
+name: Mobile library
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - v3
+    paths:
+      - "client/lib/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/mobile.yaml"
+  pull_request:
+    branches:
+      - main
+      - v3
+    paths:
+      - "client/lib/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/mobile.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  xcframework:
+    name: XCFramework and Swift smoke test
+    # macOS 26 SDK is required for CryptoKit ML-KEM and ML-DSA
+    runs-on: macos-26
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: Build XCFramework and run Swift smoke tests
+        run: |
+          make test-mobile-swift

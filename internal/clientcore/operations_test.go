@@ -419,6 +419,7 @@ func TestClientOIDCToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// #nosec G101 -- test JWT fixture
 	const token = "eyJhbGciOiJFUzI1NiJ9.e30.c2ln"
 	client, err := NewClient(Config{
 		Server:       srv.URL,
@@ -437,6 +438,7 @@ func TestClientOIDCToken(t *testing.T) {
 }
 
 func TestNewClientCredentials(t *testing.T) {
+	// #nosec G101 -- test JWT fixture
 	const token = "eyJhbGciOiJFUzI1NiJ9.e30.c2ln"
 	provider := func(context.Context) string {
 		return token
@@ -813,16 +815,6 @@ func TestNormalizeRequest(t *testing.T) {
 			_, err := normalizeRequest(req)
 			require.Error(t, err)
 		})
-	}
-}
-
-func TestValidState(t *testing.T) {
-	require.True(t, validState("3f1c2a7e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"))
-	require.True(t, validState("s1"))
-	require.True(t, validState(strings.Repeat("a", maxStateLength)))
-
-	for _, state := range []string{"", "../pubkey", "a/b", "a?b=c", "a#b", "a%2Fb", "a b", strings.Repeat("a", maxStateLength+1)} {
-		require.False(t, validState(state), state)
 	}
 }
 

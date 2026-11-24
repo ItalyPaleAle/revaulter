@@ -66,7 +66,7 @@ func applyRateLimit(c *gin.Context, rl *actors.RateLimiter, key string) {
 	allowed, retryAfter := rl.Allow(c.Request.Context(), key)
 	if !allowed {
 		setRetryAfter(c, retryAfter)
-		AbortWithErrorJSON(c, NewResponseError(http.StatusTooManyRequests, "Too many requests; please retry later"))
+		AbortWithErrorJSON(c, NewResponseError(http.StatusTooManyRequests, "Too many requests, please retry later"))
 		return
 	}
 

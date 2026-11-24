@@ -188,8 +188,8 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 		log.InfoContext(c.Request.Context(), "Request canceled",
 			slog.String("state", req.State),
-			slog.String("user_id", userID),
-			slog.String("client_ip", c.ClientIP()),
+			slog.String("userId", userID),
+			slog.String("clientIp", c.ClientIP()),
 		)
 
 		// Respond
@@ -245,8 +245,8 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 	log.InfoContext(c.Request.Context(), "Request confirmed",
 		slog.String("state", req.State),
-		slog.Any("user_id", userID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.Any("userId", userID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Respond
@@ -261,7 +261,7 @@ func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state str
 	if err != nil {
 		log.WarnContext(c.Request.Context(), "Skipping auto-store of signing public key: invalid payload",
 			slog.String("state", state),
-			slog.Any("err", err),
+			slog.Any("error", err),
 		)
 		return
 	}
@@ -286,15 +286,15 @@ func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state str
 		// Log the error as warning but do not abort the request
 		log.WarnContext(c.Request.Context(), "Failed to auto-store signing public key",
 			slog.String("state", state),
-			slog.Any("err", err),
+			slog.Any("error", err),
 		)
 		return
 	}
 
 	log.InfoContext(c.Request.Context(), "Auto-stored signing public key",
 		slog.String("state", state),
-		slog.String("key_id", inserted.ID),
-		slog.String("key_label", rec.KeyLabel),
+		slog.String("keyId", inserted.ID),
+		slog.String("keyLabel", rec.KeyLabel),
 		slog.String("algorithm", rec.Algorithm),
 	)
 

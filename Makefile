@@ -45,6 +45,29 @@ client-lint:
 test-client:
 	(cd client/web && pnpm run test)
 
+# Build Revaulter.xcframework for iOS, iOS Simulator, and macOS
+# Requires macOS with Xcode, targets OS 26+
+MOBILE_XCFRAMEWORK ?= .bin/Revaulter.xcframework
+MOBILE_IOS_VERSION ?= 26.0
+MOBILE_MACOS_VERSION ?= 26.0
+.PHONY: mobile-xcframework
+mobile-xcframework:
+# Build the pinned gobind first because gomobile resolves it from PATH
+	go build -o .bin/tools/gobind golang.org/x/mobile/cmd/gobind
+	PATH="$(CURDIR)/.bin/tools:$$PATH" go tool gomobile bind -target=ios,iossimulator,macos -iosversion=$(MOBILE_IOS_VERSION) -macosversion=$(MOBILE_MACOS_VERSION) -trimpath -o $(MOBILE_XCFRAMEWORK) ./client/lib/mobile
+
+# Verify that gobind does not skip any exported symbol in client/lib/mobile
+.PHONY: check-mobile-bindings
+check-mobile-bindings:
+	./scripts/check-mobile-bindings.sh
+
+# SwiftPM binaryTarget paths must stay inside the package directory
+.PHONY: test-mobile-swift
+test-mobile-swift:
+	rm -rf client/lib/mobile/swift/Revaulter.xcframework
+	$(MAKE) mobile-xcframework MOBILE_XCFRAMEWORK=client/lib/mobile/swift/Revaulter.xcframework
+	(cd client/lib/mobile/swift && swift test)
+
 # Runs against chromium only
 # Set E2E_BROWSERS to "all", or to a comma-separated list of chromium, firefox and webkit, to run against other engines
 .PHONY: test-e2e

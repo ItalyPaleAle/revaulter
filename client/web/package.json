@@ -18,6 +18,7 @@
     "check": "biome check --write .",
     "svelte-check": "svelte-check",
     "test": "vitest run",
+    "generate:vectors": "REVAULTER_GENERATE_VECTORS=1 vitest run scripts/client-lib-vectors.gen.test.ts",
     "analyze": "cross-replace vite build --mode analyze"
   },
   "packageManager": "pnpm@12.11.0",

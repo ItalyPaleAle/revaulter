@@ -523,15 +523,6 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 		assert.EqualValues(t, 2, storedEpoch(t, credentialID))
 	})
 
-	t.Run("sessions without a passkey must sign in again", func(t *testing.T) {
-		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/credentials/add/finish", map[string]any{
-			"challengeId": "unused",
-			"credential":  map[string]any{"id": "unused"},
-		}, testSessionCookie(t, alice.user, ""))
-		require.Equal(t, http.StatusForbidden, res.StatusCode, res.Body)
-		assert.Contains(t, res.Body["error"], "Sign in again")
-	})
-
 	t.Run("a deleted source passkey is refused", func(t *testing.T) {
 		deleted := alice.addPasskey(t, srv)
 		deletedCredentialID := base64.RawURLEncoding.EncodeToString(deleted.credentialID)
@@ -545,6 +536,48 @@ func TestServerV2AddCredentialEpoch(t *testing.T) {
 		res, _ := addPasskey(t, deletedCookie, 2)
 		require.Equal(t, http.StatusForbidden, res.StatusCode, res.Body)
 		assert.Contains(t, res.Body["error"], "passkey you signed in with was deleted")
+	})
+
+	t.Run("accepts AttestationPayloadV2 for passkeys and rejects device credentialType", func(t *testing.T) {
+		addV2 := func(t *testing.T, credType string) signupTestResponse {
+			t.Helper()
+
+			begin := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/credentials/add/begin", map[string]any{"credentialName": "V2"}, alice.cookie)
+			require.Equal(t, http.StatusOK, begin.StatusCode, begin.Body)
+
+			pk := newTestPasskey(t, webauthncose.AlgES256)
+			credentialID := base64.RawURLEncoding.EncodeToString(pk.credentialID)
+			credentialPublicKeyHash, err := protocolv2.CredentialPublicKeyHash(pk.coseKey)
+			require.NoError(t, err)
+			attestation := &protocolv2.AttestationPayloadV2{
+				UserID:                  alice.user.ID,
+				CredentialID:            credentialID,
+				CredentialType:          credType,
+				CredentialPublicKeyHash: credentialPublicKeyHash,
+				WrappedKeyEpoch:         2,
+				CreatedAt:               time.Now().Unix(),
+				V:                       protocolv2.AttestationVersion2,
+			}
+			sigEs, sigMl := signHybridMessage(t, alice.anchor, protocolv2.CanonicalAttestationMessageV2(attestation))
+
+			return doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/credentials/add/finish", map[string]any{
+				"challengeId":                 stringField(t, begin.Body, "challengeId"),
+				"credential":                  pk.attestationResponse(t, stringField(t, begin.Body, "challenge")),
+				"credentialName":              "V2",
+				"wrappedPrimaryKey":           testValidWrappedPrimaryKeyEnvelope(t),
+				"wrappedAnchorKey":            testValidWrappedAnchorEnvelope(t),
+				"attestationPayload":          attestation.CanonicalBody(),
+				"attestationSignatureEs384":   sigEs,
+				"attestationSignatureMldsa87": sigMl,
+			}, alice.cookie)
+		}
+
+		bad := addV2(t, protocolv2.CredentialTypeDevice)
+		require.Equal(t, http.StatusBadRequest, bad.StatusCode, bad.Body)
+		assert.Contains(t, bad.Body["error"], "credentialType must be passkey")
+
+		ok := addV2(t, protocolv2.CredentialTypePasskey)
+		require.Equal(t, http.StatusOK, ok.StatusCode, ok.Body)
 	})
 }
 

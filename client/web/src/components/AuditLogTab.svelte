@@ -50,6 +50,11 @@ const eventTypeOptions = [
     'auth.credential_add_finish',
     'auth.credential_rename',
     'auth.credential_delete',
+    'auth.device_login_finish',
+    'auth.pairing_create',
+    'auth.pairing_hello',
+    'auth.pairing_complete',
+    'auth.pairing_cancel',
     'request.create',
     'request.confirm',
     'request.cancel',
@@ -154,6 +159,21 @@ function authMethodLabel(method: string): string {
     }
 }
 
+function credentialKindLabel(eventType: string): { title: string; copy: string } {
+    switch (eventType) {
+        case 'auth.device_login_finish':
+        case 'auth.pairing_hello':
+        case 'auth.pairing_complete':
+            return { title: 'Device', copy: 'device ID' }
+        case 'auth.credential_rename':
+        case 'auth.credential_delete':
+        case 'auth.wrapped_key_update':
+            return { title: 'Credential', copy: 'credential ID' }
+        default:
+            return { title: 'Passkey', copy: 'passkey ID' }
+    }
+}
+
 function resourceLabel(entry: V2AuditEvent): string {
     if (entry.requestState) {
         return `Request ${shortenId(entry.requestState)}`
@@ -162,7 +182,7 @@ function resourceLabel(entry: V2AuditEvent): string {
         return `Signing key ${shortenId(entry.signingKeyId)}`
     }
     if (entry.credentialId) {
-        return `Passkey ${shortenId(entry.credentialId)}`
+        return `${credentialKindLabel(entry.eventType).title} ${shortenId(entry.credentialId)}`
     }
     return 'Account'
 }
@@ -204,7 +224,7 @@ function resourceCopyTarget(entry: V2AuditEvent): { value: string; label: string
         return { value: entry.signingKeyId, label: 'signing key ID' }
     }
     if (entry.credentialId) {
-        return { value: entry.credentialId, label: 'passkey ID' }
+        return { value: entry.credentialId, label: credentialKindLabel(entry.eventType).copy }
     }
     return null
 }

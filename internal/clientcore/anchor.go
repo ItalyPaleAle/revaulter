@@ -153,7 +153,7 @@ func (c *Client) verifyWithTrustStore(resp *PubkeyResponse) error {
 			return fmt.Errorf("save trust store: %w", err)
 		}
 
-		c.log.Info("Saved the anchor pin to the trust store", slog.String("trust_store", path))
+		c.log.Info("Saved the anchor pin to the trust store", slog.String("trustStore", path))
 	}
 
 	return nil

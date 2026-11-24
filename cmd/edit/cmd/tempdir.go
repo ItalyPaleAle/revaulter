@@ -60,7 +60,7 @@ func newPrivateTempDir(log *slog.Logger, bases []string) (*privateTempDir, error
 		dir := &privateTempDir{path: path}
 		dir.lock, err = lockTempDir(path)
 		if err != nil {
-			log.Debug("Failed to lock the temporary directory, so if this session doesn't exit cleanly, the next one won't delete the directory", slog.String("dir", path), slog.Any("err", err))
+			log.Debug("Failed to lock the temporary directory, so if this session doesn't exit cleanly, the next one won't delete the directory", slog.String("dir", path), slog.Any("error", err))
 		}
 
 		return dir, nil
@@ -124,7 +124,7 @@ func removeStaleTempDirs(log *slog.Logger, bases []string) {
 
 			err = dir.remove()
 			if err != nil {
-				log.Warn("Failed to delete a temporary directory left behind by an earlier session, which may still contain decrypted contents", slog.String("dir", path), slog.Any("err", err))
+				log.Warn("Failed to delete a temporary directory left behind by an earlier session, which may still contain decrypted contents", slog.String("dir", path), slog.Any("error", err))
 				continue
 			}
 

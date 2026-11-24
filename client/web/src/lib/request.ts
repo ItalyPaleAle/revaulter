@@ -38,7 +38,7 @@ async function parseErrorMessage(response: globalThis.Response): Promise<string>
 
     switch (response.status) {
         case 429:
-            return 'Too many requests; please retry shortly'
+            return 'Too many requests, please retry shortly'
         default:
             return 'Invalid response status code'
     }

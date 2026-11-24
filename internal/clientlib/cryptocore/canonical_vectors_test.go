@@ -1,0 +1,187 @@
+package cryptocore
+
+import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"encoding/base64"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/italypaleale/revaulter/internal/protocolv2"
+	"github.com/italypaleale/revaulter/testdata"
+)
+
+func mustB64(t *testing.T, s string) []byte {
+	t.Helper()
+
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	require.NoError(t, err)
+	return b
+}
+
+// TestCanonicalKeyHierarchyVectors checks the derivations and wrappers against the bytes the web client produced
+func TestCanonicalKeyHierarchyVectors(t *testing.T) {
+	v, err := testdata.LoadCanonicalVectors()
+	require.NoError(t, err)
+
+	t.Run("wrappingKey", func(t *testing.T) {
+		require.NotEmpty(t, v.WrappingKey)
+		for _, tc := range v.WrappingKey {
+			t.Run(tc.Name, func(t *testing.T) {
+				key, err := DeriveWrappingKey(mustB64(t, tc.Secret), tc.UserID, tc.Password, tc.Argon2id)
+				require.NoError(t, err)
+				assert.Equal(t, tc.WrappingKey, base64.RawURLEncoding.EncodeToString(key))
+			})
+		}
+	})
+
+	t.Run("derivation", func(t *testing.T) {
+		require.NotEmpty(t, v.Derivation)
+		for _, tc := range v.Derivation {
+			t.Run(tc.Name, func(t *testing.T) {
+				primaryKey := mustB64(t, tc.PrimaryKey)
+
+				pub, err := RequestEncPublicKey(primaryKey, tc.UserID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.RequestEncXwingPublicKey, pub)
+
+				require.NotEmpty(t, tc.OperationKeys)
+				for _, op := range tc.OperationKeys {
+					key, err := DeriveOperationKey(primaryKey, tc.UserID, op.KeyLabel, op.Algorithm)
+					require.NoError(t, err)
+					assert.Equal(t, op.Key, base64.RawURLEncoding.EncodeToString(key), "%s %s", op.KeyLabel, op.Algorithm)
+				}
+
+				require.NotEmpty(t, tc.SigningKeys)
+				for _, sk := range tc.SigningKeys {
+					key, err := DeriveSigningKey(primaryKey, tc.UserID, sk.KeyLabel, sk.Algorithm)
+					require.NoError(t, err)
+
+					jwk, err := key.PublicJWK()
+					require.NoError(t, err)
+					assert.JSONEq(t, string(sk.JWK), string(jwk), "%s %s", sk.KeyLabel, sk.Algorithm)
+
+					thumbprint, err := key.Thumbprint()
+					require.NoError(t, err)
+					assert.Equal(t, sk.Thumbprint, thumbprint, "%s %s", sk.KeyLabel, sk.Algorithm)
+				}
+			})
+		}
+	})
+
+	t.Run("wrappedKeys", func(t *testing.T) {
+		require.NotEmpty(t, v.WrappedKeys)
+		for _, tc := range v.WrappedKeys {
+			t.Run(tc.Name, func(t *testing.T) {
+				unlocker, err := NewPRFUnlocker(mustB64(t, tc.PRFSecret))
+				require.NoError(t, err)
+
+				keys, err := UnlockKeys(unlocker, tc.UserID, tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.NoError(t, err)
+				assert.Equal(t, mustB64(t, tc.PrimaryKey), keys.PrimaryKey)
+
+				fingerprint, err := keys.Anchor.Fingerprint()
+				require.NoError(t, err)
+				assert.Equal(t, tc.AnchorFingerprint, fingerprint)
+
+				// Re-wrapping keeps the anchor secret the web client serialized
+				wrappingKey, err := DeriveWrappingKey(mustB64(t, tc.PRFSecret), tc.UserID, "", nil)
+				require.NoError(t, err)
+				rewrapped, err := WrapAnchor(keys.Anchor, wrappingKey, tc.UserID)
+				require.NoError(t, err)
+				reopened, err := UnwrapAnchor(rewrapped, wrappingKey, tc.UserID)
+				require.NoError(t, err)
+				assert.Equal(t, keys.Anchor.Secret(), reopened.Secret())
+
+				// The password is checked before anything is decrypted
+				if tc.Password != "" {
+					_, err = UnlockKeys(unlocker, tc.UserID, "", tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+					require.ErrorIs(t, err, ErrPasswordRequired)
+
+					_, err = UnlockKeys(unlocker, tc.UserID, tc.Password+"x", tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+					require.ErrorIs(t, err, ErrUnwrapFailed)
+				} else {
+					_, err = UnlockKeys(unlocker, tc.UserID, "password", tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+					require.ErrorIs(t, err, ErrPasswordNotUsed)
+				}
+
+				// The AAD binds the wrappers to the user
+				_, err = UnlockKeys(unlocker, tc.UserID+"x", tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.ErrorIs(t, err, ErrUnwrapFailed)
+			})
+		}
+	})
+
+	t.Run("requestEncKey", func(t *testing.T) {
+		require.NotEmpty(t, v.RequestEncKey)
+		for _, tc := range v.RequestEncKey {
+			t.Run(tc.Name, func(t *testing.T) {
+				key, err := DeriveRequestEncKey(mustB64(t, tc.PrimaryKey), tc.UserID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.Seed, base64.RawURLEncoding.EncodeToString(key.Bytes()))
+				assert.Equal(t, tc.PublicKey, base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()))
+			})
+		}
+	})
+
+	t.Run("requestEnvelope", func(t *testing.T) {
+		require.NotEmpty(t, v.RequestEnvelope)
+		for _, tc := range v.RequestEnvelope {
+			t.Run(tc.Name, func(t *testing.T) {
+				req := &Request{
+					UserID:    tc.UserID,
+					Operation: tc.Operation,
+					KeyLabel:  tc.KeyLabel,
+					Algorithm: tc.Algorithm,
+					EncryptedRequest: protocolv2.RequestEncEnvelope{
+						KemCiphertext: tc.KemCiphertext,
+						Nonce:         tc.Nonce,
+						Ciphertext:    tc.Ciphertext,
+					},
+				}
+				payload, err := decryptRequestPayload(req, tc.UserID, mustB64(t, tc.PrimaryKey))
+				require.NoError(t, err)
+
+				var expected requestPayload
+				err = json.Unmarshal([]byte(tc.Plaintext), &expected)
+				require.NoError(t, err)
+				assert.Equal(t, expected, *payload)
+			})
+		}
+	})
+
+	t.Run("signingKeyPossession", func(t *testing.T) {
+		require.NotEmpty(t, v.SigningKeyPossession)
+		for _, tc := range v.SigningKeyPossession {
+			t.Run(tc.Name, func(t *testing.T) {
+				key := signingKeyFromSecret(t, tc.Payload.Algorithm, mustB64(t, tc.SecretKey))
+
+				jwk, err := key.PublicJWK()
+				require.NoError(t, err)
+				assert.JSONEq(t, string(tc.JWK), string(jwk))
+
+				// ES256 signatures are deterministic, as in the web client, so all three match byte for byte
+				sig, err := key.SignPossession(&tc.Payload)
+				require.NoError(t, err)
+				assert.Equal(t, tc.Signature, base64.RawURLEncoding.EncodeToString(sig))
+			})
+		}
+	})
+}
+
+// signingKeyFromSecret builds a signing key from a vector's raw P-256 scalar or Ed25519 seed
+func signingKeyFromSecret(t *testing.T, algorithm string, secret []byte) *SigningKey {
+	t.Helper()
+
+	if algorithm == protocolv2.SigningAlgES256 {
+		key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), secret)
+		require.NoError(t, err)
+		return &SigningKey{Algorithm: algorithm, ecdsaKey: key}
+	}
+
+	return &SigningKey{Algorithm: algorithm, ed25519Key: ed25519.NewKeyFromSeed(secret)}
+}

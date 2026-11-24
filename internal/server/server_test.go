@@ -1080,12 +1080,12 @@ func seedV2User(t *testing.T, srv *Server, userID string, displayName string, cr
 }
 
 // testSessionCookie returns the cookie of a session for the user, who signed in with the passkey with the given ID
-// An empty credential ID stands for a session issued by an older version, which doesn't record it
 func testSessionCookie(t *testing.T, user *db.User, credentialID string) *http.Cookie {
 	t.Helper()
 
-	signed, err := newAuthSessionToken(user, credentialID, config.Get().SessionTimeout)
+	signed, err := newAuthSessionToken(user, credentialID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
 	require.NoError(t, err)
+	signed.Transport = sessionTransportCookie
 	token, err := signAuthSessionToken(signed)
 	require.NoError(t, err)
 
@@ -1142,6 +1142,22 @@ type testAnchorKeyPair struct {
 func seedV2AnchorForUser(t *testing.T, srv *Server, userID string) *testAnchorKeyPair {
 	t.Helper()
 
+	anchor := newTestAnchorKeyPair(t)
+
+	// Update the user record directly so tests can layer an anchor on top of seedV2SessionCookie without rerunning the full signup flow
+	_, err := srv.db.Exec(t.Context(),
+		`UPDATE v2_users SET anchor_es384_public_key = $1, anchor_mldsa87_public_key = $2 WHERE id = $3`,
+		anchor.Es384JWKBody, anchor.Mldsa87PubBase64, userID,
+	)
+	require.NoError(t, err)
+
+	return anchor
+}
+
+// newTestAnchorKeyPair generates a hybrid anchor pair without storing it
+func newTestAnchorKeyPair(t *testing.T) *testAnchorKeyPair {
+	t.Helper()
+
 	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
 	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
@@ -1153,13 +1169,6 @@ func seedV2AnchorForUser(t *testing.T, srv *Server, userID string) *testAnchorKe
 	require.NoError(t, err)
 	es384Body := es384JWK.CanonicalBody()
 	mlPubB64 := base64.RawURLEncoding.EncodeToString(mlPubBytes)
-
-	// Update the user record directly so tests can layer an anchor on top of seedV2SessionCookie without rerunning the full signup flow
-	_, err = srv.db.Exec(t.Context(),
-		`UPDATE v2_users SET anchor_es384_public_key = $1, anchor_mldsa87_public_key = $2 WHERE id = $3`,
-		es384Body, mlPubB64, userID,
-	)
-	require.NoError(t, err)
 
 	return &testAnchorKeyPair{
 		Es384Priv:        esPriv,

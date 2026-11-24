@@ -124,7 +124,7 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 
 	log.Info(
 		"Asking Revaulter to unwrap the file's encryption key",
-		slog.String("key_label", wk.KeyLabel),
+		slog.String("keyLabel", wk.KeyLabel),
 		slog.String("algorithm", wk.Algorithm),
 	)
 
@@ -170,15 +170,15 @@ func checkHeaderConflicts(log *slog.Logger, opts openOptions, info revaulterKeyI
 	if serverConflict {
 		log.Warn(
 			"The file was encrypted with a different server",
-			slog.String("file_server", info.Server),
+			slog.String("fileServer", info.Server),
 			slog.String("server", opts.Server),
 		)
 	}
 	if labelConflict {
 		log.Warn(
 			"Ignoring the requested key label because the file carries its own",
-			slog.String("file_key_label", info.KeyLabel),
-			slog.String("key_label", opts.KeyLabel),
+			slog.String("fileKeyLabel", info.KeyLabel),
+			slog.String("keyLabel", opts.KeyLabel),
 		)
 	}
 
@@ -198,8 +198,8 @@ func rotateFileKey(ctx context.Context, log *slog.Logger, wrapper keyWrapper, op
 
 	log.Info(
 		"Replacing the file's encryption key",
-		slog.String("file_key_label", header.Revaulter.KeyLabel),
-		slog.String("key_label", opts.KeyLabel),
+		slog.String("fileKeyLabel", header.Revaulter.KeyLabel),
+		slog.String("keyLabel", opts.KeyLabel),
 	)
 
 	return createFile(ctx, log, wrapper, opts)
@@ -218,7 +218,7 @@ func createFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts 
 
 	log.Info(
 		"Asking Revaulter to wrap a new encryption key for the file",
-		slog.String("key_label", opts.KeyLabel),
+		slog.String("keyLabel", opts.KeyLabel),
 		slog.String("algorithm", opts.Algorithm),
 	)
 

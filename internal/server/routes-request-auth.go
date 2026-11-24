@@ -118,8 +118,8 @@ func (s *Server) RouteV2AuthRequestAuthMethods(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "Request authentication methods changed",
-		slog.String("user_id", userID),
-		slog.Bool("request_key", methods.RequestKey),
+		slog.String("userId", userID),
+		slog.Bool("requestKey", methods.RequestKey),
 		slog.Bool("oidc", methods.OIDC),
 	)
 
@@ -219,8 +219,8 @@ func (s *Server) RouteV2AuthAddRequestOIDCIssuer(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "Trusted OIDC issuer added",
-		slog.String("user_id", userID),
-		slog.String("issuer_id", res.added.ID),
+		slog.String("userId", userID),
+		slog.String("issuerId", res.added.ID),
 		slog.String("issuer", res.added.Issuer),
 	)
 
@@ -294,8 +294,8 @@ func (s *Server) RouteV2AuthDeleteRequestOIDCIssuer(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "Trusted OIDC issuer deleted",
-		slog.String("user_id", userID),
-		slog.String("issuer_id", req.ID),
+		slog.String("userId", userID),
+		slog.String("issuerId", req.ID),
 	)
 
 	// Send response

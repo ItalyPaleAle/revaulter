@@ -103,12 +103,12 @@ func Parse(b []byte) (Manifest, error) {
 		}
 		m.Commit = headerLine
 	case 1:
-		parts := strings.SplitN(headerLine, "|", 2)
-		if parts[0] == "" || parts[1] == "" {
+		version, commit, ok := strings.Cut(headerLine, "|")
+		if !ok || version == "" || commit == "" {
 			return Manifest{}, errors.New("manifest header has empty version or commit")
 		}
-		m.Version = parts[0]
-		m.Commit = parts[1]
+		m.Version = version
+		m.Commit = commit
 	default:
 		return Manifest{}, fmt.Errorf("manifest header line has %d pipes, expected 0 or 1", pipes)
 	}

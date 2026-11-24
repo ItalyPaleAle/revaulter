@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 	"uuid"
 
 	location "github.com/gin-contrib/location/v2"
@@ -188,25 +189,50 @@ type v2AuthUpdateWrappedKeyRequest struct {
 	WrappedAnchorKey  string `json:"wrappedAnchorKey"`
 	AdvanceEpoch      bool   `json:"advanceEpoch"`
 	// Anchor signatures over the protocolv2.WrappedKeyUpdatePayload
-	SignatureEs384   string             `json:"signatureEs384"`
-	SignatureMldsa87 string             `json:"signatureMldsa87"`
-	Reauth           *v2ReauthAssertion `json:"reauth"`
+	SignatureEs384   string                         `json:"signatureEs384"`
+	SignatureMldsa87 string                         `json:"signatureMldsa87"`
+	Reauth           *v2ReauthAssertion             `json:"reauth"`
+	Devices          []v2AuthDeviceWrappedKeyUpdate `json:"devices"`
+	// Optional expected user wrapped-key epoch, rejected on concurrent rotation
+	ExpectedWrappedKeyEpoch *int64 `json:"expectedWrappedKeyEpoch,omitempty"`
 }
+
+// v2AuthDeviceWrappedKeyUpdate replaces the wrappers of one device credential
+// Its anchor-signed protocolv2.WrappedKeyUpdatePayload binds to the same passkey assertion as the rest of the update
+type v2AuthDeviceWrappedKeyUpdate struct {
+	CredentialID      string `json:"credentialId"`
+	WrappedPrimaryKey string `json:"wrappedPrimaryKey"`
+	WrappedAnchorKey  string `json:"wrappedAnchorKey"`
+	SignatureEs384    string `json:"signatureEs384"`
+	SignatureMldsa87  string `json:"signatureMldsa87"`
+}
+
+// maxDeviceWrappedKeyUpdates caps the devices one update-wrapped-key request can re-wrap
+const maxDeviceWrappedKeyUpdates = 100
 
 type v2AuthCredentialItem struct {
 	ID              string `json:"id"`
+	CredentialID    string `json:"credentialId"`
+	Type            string `json:"type"`
 	DisplayName     string `json:"displayName"`
 	WrappedKeyEpoch int64  `json:"wrappedKeyEpoch"`
 	WrappedKeyStale bool   `json:"wrappedKeyStale"`
 	CreatedAt       int64  `json:"createdAt"`
 	LastUsedAt      int64  `json:"lastUsedAt"`
+
+	// Set for devices only
+	PublicKeys                  *protocolv2.DevicePublicKeys `json:"publicKeys,omitempty"`
+	AttestationPayload          string                       `json:"attestationPayload,omitempty"`
+	AttestationSignatureEs384   string                       `json:"attestationSignatureEs384,omitempty"`
+	AttestationSignatureMldsa87 string                       `json:"attestationSignatureMldsa87,omitempty"`
 }
 
 type v2AddCredentialChallengePayload struct {
-	UserID          string                   `json:"userId"`
-	WebAuthnUserID  string                   `json:"webauthnUserId"`
-	DisplayName     string                   `json:"displayName"`
-	WebAuthnSession *webauthnlib.SessionData `json:"webauthnSession,omitempty"`
+	UserID              string                   `json:"userId"`
+	WebAuthnUserID      string                   `json:"webauthnUserId"`
+	DisplayName         string                   `json:"displayName"`
+	WebAuthnSession     *webauthnlib.SessionData `json:"webauthnSession,omitempty"`
+	UserWrappedKeyEpoch int64                    `json:"userWrappedKeyEpoch,omitempty"`
 }
 
 type v2AuthAddCredentialBeginRequest struct {
@@ -271,7 +297,9 @@ func (s *Server) checkSignupAllowed(ctx context.Context) error {
 
 // validateUserDisplayName enforces length and single-line printable-character limits on a trimmed display name
 func validateUserDisplayName(name string) error {
-	if len(name) > db.MaxDisplayNameLength {
+	if !utf8.ValidString(name) {
+		return NewResponseError(http.StatusBadRequest, "Display name is not valid UTF-8")
+	} else if len(name) > db.MaxDisplayNameLength {
 		return NewResponseErrorf(http.StatusBadRequest, "Display name must be at most %d bytes", db.MaxDisplayNameLength)
 	}
 
@@ -433,7 +461,7 @@ func (s *Server) RouteV2AuthRegisterFinish(c *gin.Context) {
 		logging.
 			LogFromContext(c.Request.Context()).
 			WarnContext(c.Request.Context(), "User registration failed",
-				slog.String("client_ip", c.ClientIP()),
+				slog.String("clientIp", c.ClientIP()),
 			)
 
 		// The success row is written only when the registration is stored, so record the failure separately
@@ -457,8 +485,8 @@ func (s *Server) RouteV2AuthRegisterFinish(c *gin.Context) {
 	logging.
 		LogFromContext(c.Request.Context()).
 		InfoContext(c.Request.Context(), "User registered",
-			slog.String("user_id", res.signup.UserID),
-			slog.String("client_ip", c.ClientIP()),
+			slog.String("userId", res.signup.UserID),
+			slog.String("clientIp", c.ClientIP()),
 		)
 
 	// Respond
@@ -526,7 +554,7 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 	res, err := s.loginFinish(c, req, &attempt)
 	if err != nil {
 		logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(), "Login failed",
-			slog.String("client_ip", c.ClientIP()),
+			slog.String("clientIp", c.ClientIP()),
 		)
 
 		// The success row is written only when the login is recorded, so record the failure separately
@@ -573,8 +601,8 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 			// A WebAuthn-authenticated client that exceeds the budget has a 429 returned
 			logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(),
 				"Refused wrapped-key delivery: per-user rate limit exceeded",
-				slog.String("user_id", res.user.ID),
-				slog.String("client_ip", c.ClientIP()),
+				slog.String("userId", res.user.ID),
+				slog.String("clientIp", c.ClientIP()),
 			)
 
 			setRetryAfter(c, retryAfter)
@@ -595,8 +623,8 @@ func (s *Server) RouteV2AuthLoginFinish(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), logMsg,
-		slog.String("user_id", res.sess.UserID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", res.sess.UserID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Send the response
@@ -659,7 +687,7 @@ func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
 	}
 
 	// Extract the attestation payload
-	attestPayload, err := protocolv2.ParseAttestationPayload(req.AttestationPayload)
+	attestPayload, err := parsePasskeyAttestationPayload(req.AttestationPayload)
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid attestationPayload: %v", err))
 		return
@@ -683,7 +711,7 @@ func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
 		bundleSigMl:     bundleSigMl,
 		attestSigEs:     attestSigEs,
 		attestSigMl:     attestSigMl,
-		attestPayload:   &attestPayload,
+		attestPayload:   attestPayload,
 	})
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -691,7 +719,7 @@ func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
 	}
 
 	// Create the new session token, where the user is ready
-	sess, err := newAuthSessionToken(res.user, res.credentialID, config.Get().SessionTimeout)
+	sess, err := newAuthSessionToken(res.user, res.credentialID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
@@ -891,19 +919,25 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 
 	info := sessionInfoFromUser(user, ttl)
 
+	// The credential the user signed in with must still be registered, with the same type
 	sessionCredentialID := c.GetString(contextKeyCredentialID)
-	if sessionCredentialID != "" {
-		var cred *db.AuthCredentialRecord
-		cred, err = s.db.AuthStore().GetCredentialByCredentialID(c.Request.Context(), sessionCredentialID, userID)
-		if err != nil {
-			AbortWithErrorJSON(c, err)
-			return
-		}
-
-		if cred != nil {
-			info.CredentialWrappedKeyEpoch = cred.WrappedKeyEpoch
-		}
+	if sessionCredentialID == "" {
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
 	}
+
+	cred, err := s.db.AuthStore().GetCredentialByCredentialID(c.Request.Context(), sessionCredentialID, userID)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	if cred == nil || cred.CredentialType != c.GetString(contextKeyCredentialType) {
+		AbortWithErrorJSON(c, noSessionResponseError)
+		return
+	}
+
+	info.CredentialWrappedKeyEpoch = cred.WrappedKeyEpoch
 
 	// Send response
 	c.JSON(http.StatusOK, v2AuthSessionResponse{
@@ -1078,8 +1112,8 @@ func (s *Server) RouteV2AuthLogout(c *gin.Context) {
 	userID := c.GetString(contextKeyUserID)
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "User logged out",
-		slog.String("user_id", userID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", userID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Save the event in the audit log
@@ -1187,19 +1221,45 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 		return
 	}
 
-	// The browser wraps the keys with the PRF output of the passkey the user signed in with, so only that passkey's wrappers can be replaced
+	// Clients re-wrap only for the credential they signed in with (the passkey's PRF output or the app's device keys), so only its wrappers can be replaced
 	sessionCredentialID := c.GetString(contextKeyCredentialID)
 	if sessionCredentialID == "" {
-		AbortWithErrorJSON(c, sessionMissingCredentialResponseError)
+		AbortWithErrorJSON(c, noSessionResponseError)
 		return
 	}
 	if req.CredentialID != sessionCredentialID {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Only the wrapped keys of the passkey you signed in with can be updated"))
+		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Only the wrapped keys of the credential you signed in with can be updated"))
+		return
+	}
+	sessionCred, err := s.db.AuthStore().GetCredentialForUser(c.Request.Context(), userID, sessionCredentialID)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+	if sessionCred == nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "The credential you signed in with is no longer registered"))
 		return
 	}
 
-	// Structurally validate both envelopes before persistence, so the update can't leave the passkey with wrappers the browser can't unwrap
-	err = validateWrappedPrimaryKeyEnvelope(req.WrappedPrimaryKey)
+	// Structurally validate both envelopes before persistence, so the update can't leave the credential with wrappers it can't unwrap
+	// Device sessions need a device envelope, and passkey sessions a passkey envelope
+	var primaryPasswordRequired bool
+	if sessionCred.CredentialType == protocolv2.CredentialTypeDevice {
+		var pEnv *protocolv2.WrappedPrimaryKeyEnvelope
+		pEnv, err = parseDeviceWrappedPrimaryKey(req.WrappedPrimaryKey)
+		if err == nil {
+			primaryPasswordRequired = pEnv.PasswordRequired
+		}
+	} else {
+		var pEnv *protocolv2.WrappedPrimaryKeyEnvelope
+		pEnv, err = protocolv2.ParseWrappedPrimaryKeyEnvelope(req.WrappedPrimaryKey)
+		if err == nil && pEnv.IsDevice() {
+			err = errors.New("not a passkey envelope")
+		}
+		if err == nil {
+			primaryPasswordRequired = pEnv.PasswordRequired
+		}
+	}
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid wrappedPrimaryKey: %v", err))
 		return
@@ -1216,20 +1276,44 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 		return
 	}
 
-	// Require a fresh assertion from the same passkey
+	deviceSigs, err := parseDeviceWrappedKeyUpdates(&req, primaryPasswordRequired)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	// Require a fresh confirmation from the credential the session signed in with
 	reauth, err := s.verifyReauth(c, userID, reauthActionUpdateWrappedKey, req.Reauth)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
 	}
 	if reauth.credentialID != req.CredentialID {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Confirm with the passkey you signed in with"))
+		if reauth.device {
+			AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Confirm with the device you signed in with"))
+		} else {
+			AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Confirm with the passkey you signed in with"))
+		}
 		return
 	}
 
 	// Verify the anchor signature over the new wrappers
 	// Only a browser that unwrapped the anchor can produce it, which a stolen session or a passkey without the password can't
-	err = verifyWrappedKeyUpdateSignature(reauth, &req, sigEs, sigMl)
+	err = verifyWrappedKeyUpdateSignature(reauth, req.CredentialID, req.WrappedPrimaryKey, req.WrappedAnchorKey, sigEs, sigMl)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+	for i, d := range req.Devices {
+		err = verifyWrappedKeyUpdateSignature(reauth, d.CredentialID, d.WrappedPrimaryKey, d.WrappedAnchorKey, deviceSigs[i].es384, deviceSigs[i].mldsa87)
+		if err != nil {
+			AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: %v", i, err))
+			return
+		}
+	}
+
+	// Check the actors before the transaction, so it doesn't hold the database lock while they run
+	err = s.checkNoCredentialCeremonies(c.Request.Context(), userID)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
@@ -1250,8 +1334,72 @@ func (s *Server) RouteV2AuthUpdateWrappedKey(c *gin.Context) {
 	})
 }
 
-// verifyWrappedKeyUpdateSignature checks the anchor signature over the new wrappers, which binds them to the passkey and to the challenge of the assertion that authorizes the update
-func verifyWrappedKeyUpdateSignature(reauth *reauthResult, req *v2AuthUpdateWrappedKeyRequest, sigEs []byte, sigMl []byte) error {
+type hybridSignatures struct {
+	es384   []byte
+	mldsa87 []byte
+}
+
+// parseDeviceWrappedKeyUpdates validates a request's device updates and returns their decoded signatures in order
+func parseDeviceWrappedKeyUpdates(req *v2AuthUpdateWrappedKeyRequest, primaryPasswordRequired bool) ([]hybridSignatures, error) {
+	if len(req.Devices) > maxDeviceWrappedKeyUpdates {
+		return nil, NewResponseErrorf(http.StatusBadRequest, "at most %d devices can be updated at once", maxDeviceWrappedKeyUpdates)
+	}
+
+	sigs := make([]hybridSignatures, len(req.Devices))
+	seen := make(map[string]struct{}, len(req.Devices))
+	for i, d := range req.Devices {
+		if d.CredentialID == "" {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: credentialId is required", i)
+		}
+
+		err := protocolv2.ValidateCanonicalText("credentialId", d.CredentialID, 256)
+		if err != nil {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: invalid credentialId", i)
+		}
+
+		_, dup := seen[d.CredentialID]
+		if dup || d.CredentialID == req.CredentialID {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: duplicate credentialId", i)
+		}
+		seen[d.CredentialID] = struct{}{}
+
+		// Devices unwrap with their Secure Enclave keys, so they need a device envelope with matching password protection
+		dEnv, err := parseDeviceWrappedPrimaryKey(d.WrappedPrimaryKey)
+		if err != nil {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: invalid wrappedPrimaryKey: %v", i, err)
+		}
+		if dEnv.PasswordRequired != primaryPasswordRequired {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: passwordRequired must match wrappedPrimaryKey", i)
+		}
+
+		err = validateWrappedAnchorEnvelope(d.WrappedAnchorKey)
+		if err != nil {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: invalid wrappedAnchorKey: %v", i, err)
+		}
+
+		sigs[i].es384, sigs[i].mldsa87, err = parseHybridSignatures(d.SignatureEs384, d.SignatureMldsa87)
+		if err != nil {
+			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: invalid signature: %v", i, err)
+		}
+	}
+
+	return sigs, nil
+}
+
+func parseDeviceWrappedPrimaryKey(wrapped string) (*protocolv2.WrappedPrimaryKeyEnvelope, error) {
+	env, err := protocolv2.ParseWrappedPrimaryKeyEnvelope(wrapped)
+	if err != nil {
+		return nil, err
+	}
+	if !env.IsDevice() {
+		return nil, errors.New("not a device envelope")
+	}
+
+	return env, nil
+}
+
+// verifyWrappedKeyUpdateSignature checks the anchor signature that binds a credential's new wrappers to the credential and to the authorizing challenge
+func verifyWrappedKeyUpdateSignature(reauth *reauthResult, credentialID string, wrappedPrimaryKey string, wrappedAnchorKey string, sigEs []byte, sigMl []byte) error {
 	anchorEs384Pub, mldsa87PubBytes, err := parseAnchorPubkeys(reauth.user.AnchorEs384PublicKey, reauth.user.AnchorMldsa87PublicKey)
 	if err != nil {
 		return NewResponseErrorf(http.StatusInternalServerError, "stored anchor public key is invalid: %v", err)
@@ -1260,15 +1408,36 @@ func verifyWrappedKeyUpdateSignature(reauth *reauthResult, req *v2AuthUpdateWrap
 	// Every field comes from values the server trusts, so the signature can't be replayed for another user, passkey, wrapper, or assertion
 	payload := &protocolv2.WrappedKeyUpdatePayload{
 		UserID:                reauth.user.ID,
-		CredentialID:          req.CredentialID,
-		WrappedPrimaryKeyHash: protocolv2.WrappedKeyHash(req.WrappedPrimaryKey),
-		WrappedAnchorKeyHash:  protocolv2.WrappedKeyHash(req.WrappedAnchorKey),
+		CredentialID:          credentialID,
+		WrappedPrimaryKeyHash: protocolv2.WrappedKeyHash(wrappedPrimaryKey),
+		WrappedAnchorKeyHash:  protocolv2.WrappedKeyHash(wrappedAnchorKey),
 		Challenge:             reauth.challenge,
 		V:                     protocolv2.WrappedKeyUpdateVersion,
 	}
 	err = protocolv2.VerifyHybridWrappedKeyUpdate(anchorEs384Pub, mldsa87PubBytes, payload, sigEs, sigMl)
 	if err != nil {
 		return NewResponseErrorf(http.StatusBadRequest, "signature verification failed: %v", err)
+	}
+
+	return nil
+}
+
+// checkNoCredentialCeremonies refuses a wrapped key update while a passkey is being added or a device is being paired
+func (s *Server) checkNoCredentialCeremonies(ctx context.Context, userID string) error {
+	pending, err := s.actors.HasPendingAddCredentialChallenge(ctx, userID)
+	if err != nil {
+		return NewResponseError(http.StatusInternalServerError, "Failed to check pending challenges")
+	}
+	if pending {
+		return NewResponseError(http.StatusConflict, "Cannot change password while a passkey registration is in progress")
+	}
+
+	pairing, err := s.actors.Pairing(userID).IsOpen(ctx)
+	if err != nil {
+		return NewResponseError(http.StatusInternalServerError, "Failed to check pending pairing sessions")
+	}
+	if pairing {
+		return NewResponseError(http.StatusConflict, "Cannot change password while a device is being paired")
 	}
 
 	return nil
@@ -1287,15 +1456,11 @@ func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthRes
 	if lockedUser == nil {
 		return NewResponseError(http.StatusNotFound, "User not found")
 	}
-
-	// Refuse the update while an add-credential WebAuthn ceremony is in flight for this user
-	// The in-flight ceremony will wrap the new credential's primary key with the current password, and letting the password change land in between would leave that new credential wrapped with the old password while the signed-in credential picks up the new one
-	pending, err := s.actors.HasPendingAddCredentialChallenge(ctx, userID)
-	if err != nil {
-		return NewResponseError(http.StatusInternalServerError, "Failed to check pending challenges")
+	if reauth.userWrappedKeyEpoch > 0 && lockedUser.WrappedKeyEpoch != reauth.userWrappedKeyEpoch {
+		return NewResponseError(http.StatusConflict, "The password changed while confirming, try again")
 	}
-	if pending {
-		return NewResponseError(http.StatusConflict, "Cannot change password while a passkey registration is in progress")
+	if req.ExpectedWrappedKeyEpoch != nil && lockedUser.WrappedKeyEpoch != *req.ExpectedWrappedKeyEpoch {
+		return NewResponseError(http.StatusConflict, "The password changed, refresh and try again")
 	}
 
 	err = reauth.record(ctx, tx)
@@ -1338,7 +1503,56 @@ func (s *Server) updateWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthRes
 		return err
 	}
 
+	for _, d := range req.Devices {
+		err = s.updateDeviceWrappedKey(c, tx, reauth, req.AdvanceEpoch, d)
+		if err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+// updateDeviceWrappedKey replaces one device's wrappers within the update's transaction
+func (s *Server) updateDeviceWrappedKey(c *gin.Context, tx *db.DbTx, reauth *reauthResult, advanceEpoch bool, d v2AuthDeviceWrappedKeyUpdate) error {
+	ctx := c.Request.Context()
+	as := tx.AuthStore()
+	userID := reauth.user.ID
+
+	cred, err := as.GetCredentialForUser(ctx, userID, d.CredentialID)
+	if err != nil {
+		return err
+	}
+
+	if cred == nil {
+		return NewResponseErrorf(http.StatusNotFound, "Credential %s not found", d.CredentialID)
+	}
+	if cred.CredentialType != protocolv2.CredentialTypeDevice {
+		return NewResponseErrorf(http.StatusBadRequest, "Credential %s is not a device", d.CredentialID)
+	}
+
+	err = as.UpdateCredentialWrappedKey(ctx, d.CredentialID, userID, d.WrappedPrimaryKey, d.WrappedAnchorKey)
+	switch {
+	case errors.Is(err, db.ErrCredentialNotFound):
+		return NewResponseErrorf(http.StatusNotFound, "Credential %s not found", d.CredentialID)
+	case errors.Is(err, db.ErrWrappedKeyTooLarge),
+		errors.Is(err, db.ErrWrappedKeyEmpty):
+		return NewResponseError(http.StatusBadRequest, err.Error())
+	case err != nil:
+		return fmt.Errorf("failed to update the wrapped key: %w", err)
+	}
+
+	return s.auditEventTx(c, tx, auditFields{
+		EventType:    db.AuditAuthWrappedKeyUpdate,
+		Outcome:      db.AuditOutcomeSuccess,
+		AuthMethod:   db.AuditAuthMethodSession,
+		ActorUserID:  userID,
+		TargetUserID: userID,
+		CredentialID: d.CredentialID,
+		Metadata: reauth.auditMetadata(map[string]any{
+			"advanceEpoch": advanceEpoch,
+		}),
+	})
 }
 
 // RouteV2AuthListCredentials is the handler for GET /v2/auth/credentials
@@ -1376,11 +1590,27 @@ func (s *Server) RouteV2AuthListCredentials(c *gin.Context) {
 	for i, rec := range records {
 		items[i] = v2AuthCredentialItem{
 			ID:              rec.ID,
+			CredentialID:    rec.CredentialID,
+			Type:            rec.CredentialType,
 			DisplayName:     rec.DisplayName,
 			WrappedKeyEpoch: rec.WrappedKeyEpoch,
 			WrappedKeyStale: rec.WrappedKeyEpoch > 0 && rec.WrappedKeyEpoch < user.WrappedKeyEpoch,
 			CreatedAt:       rec.CreatedAt,
 			LastUsedAt:      rec.LastUsedAt,
+		}
+
+		if rec.CredentialType == protocolv2.CredentialTypeDevice {
+			var pub protocolv2.DevicePublicKeys
+			err = json.Unmarshal([]byte(rec.PublicKey), &pub)
+			if err != nil {
+				AbortWithErrorJSON(c, NewResponseErrorf(http.StatusInternalServerError, "stored device public keys are invalid: %v", err))
+				return
+			}
+
+			items[i].PublicKeys = &pub
+			items[i].AttestationPayload = rec.AttestationPayload
+			items[i].AttestationSignatureEs384 = rec.AttestationSignatureEs384
+			items[i].AttestationSignatureMldsa87 = rec.AttestationSignatureMldsa87
 		}
 	}
 
@@ -1396,11 +1626,21 @@ func (s *Server) RouteV2AuthAddCredentialBegin(c *gin.Context) {
 		return
 	}
 
+	if c.GetString(contextKeyCredentialType) == protocolv2.CredentialTypeDevice {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Passkeys can only be registered from the web app"))
+		return
+	}
+
 	// Parse request body
 	var req v2AuthAddCredentialBeginRequest
 	err := c.ShouldBindJSON(&req)
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "Invalid request body"))
+		return
+	}
+	err = validateUserDisplayName(strings.TrimSpace(req.CredentialName))
+	if err != nil {
+		AbortWithErrorJSON(c, err)
 		return
 	}
 
@@ -1456,6 +1696,14 @@ func (s *Server) addCredentialBegin(ctx context.Context, userID string, req *v2A
 		return addCredentialBeginRes{}, NewResponseError(http.StatusForbidden, "User account is not active")
 	}
 
+	pairingOpen, err := s.actors.Pairing(userID).IsOpen(ctx)
+	if err != nil {
+		return addCredentialBeginRes{}, NewResponseError(http.StatusInternalServerError, "Failed to check pending pairing sessions")
+	}
+	if pairingOpen {
+		return addCredentialBeginRes{}, NewResponseError(http.StatusConflict, "Cannot add a passkey while a device is being paired")
+	}
+
 	// Load the existing user with their current credentials to populate excludeCredentials
 	userRecord, err := loadWebAuthnUser(ctx, as, storedUser)
 	if err != nil {
@@ -1473,10 +1721,11 @@ func (s *Server) addCredentialBegin(ctx context.Context, userID string, req *v2A
 	}
 
 	payload, err := json.Marshal(v2AddCredentialChallengePayload{
-		UserID:          userID,
-		WebAuthnUserID:  base64.RawURLEncoding.EncodeToString(userRecord.id),
-		DisplayName:     strings.TrimSpace(req.CredentialName),
-		WebAuthnSession: session,
+		UserID:              userID,
+		WebAuthnUserID:      base64.RawURLEncoding.EncodeToString(userRecord.id),
+		DisplayName:         strings.TrimSpace(req.CredentialName),
+		WebAuthnSession:     session,
+		UserWrappedKeyEpoch: storedUser.WrappedKeyEpoch,
 	})
 	if err != nil {
 		return addCredentialBeginRes{}, err
@@ -1504,6 +1753,11 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 		return
 	}
 
+	if c.GetString(contextKeyCredentialType) == protocolv2.CredentialTypeDevice {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusForbidden, "Passkeys can only be registered from the web app"))
+		return
+	}
+
 	// Parse and validate the request body
 	var req v2AuthAddCredentialFinishRequest
 	if c.ShouldBindJSON(&req) != nil {
@@ -1516,10 +1770,9 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	}
 	req.CredentialName = strings.TrimSpace(req.CredentialName)
 
-	// Require a session backed by a specific passkey
 	sessionCredentialID := c.GetString(contextKeyCredentialID)
 	if sessionCredentialID == "" {
-		AbortWithErrorJSON(c, sessionMissingCredentialResponseError)
+		AbortWithErrorJSON(c, noSessionResponseError)
 		return
 	}
 
@@ -1531,9 +1784,15 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	}
 
 	// Extract the attestation payload
-	attestPayload, err := protocolv2.ParseAttestationPayload(req.AttestationPayload)
+	attestPayload, err := parsePasskeyAttestationPayload(req.AttestationPayload)
 	if err != nil {
 		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid attestationPayload: %v", err))
+		return
+	}
+
+	err = validateUserDisplayName(strings.TrimSpace(req.CredentialName))
+	if err != nil {
+		AbortWithErrorJSON(c, err)
 		return
 	}
 
@@ -1579,7 +1838,7 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 			payload:             &payload,
 			attestSigEs:         attestSigEs,
 			attestSigMl:         attestSigMl,
-			attestPayload:       &attestPayload,
+			attestPayload:       attestPayload,
 		})
 	})
 	if err != nil {
@@ -1588,8 +1847,8 @@ func (s *Server) RouteV2AuthAddCredentialFinish(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "Credential added to user",
-		slog.String("user_id", userID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", userID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Send response
@@ -1605,7 +1864,7 @@ type addCredentialFinishVals struct {
 	payload             *v2AddCredentialChallengePayload
 	attestSigEs         []byte
 	attestSigMl         []byte
-	attestPayload       *protocolv2.AttestationPayload
+	attestPayload       parsedPasskeyAttestation
 }
 type addCredentialFinishRes struct{}
 
@@ -1638,6 +1897,9 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 	if storedUser.Status != "active" || !storedUser.Ready {
 		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "User account is not active")
 	}
+	if payload.UserWrappedKeyEpoch > 0 && storedUser.WrappedKeyEpoch != payload.UserWrappedKeyEpoch {
+		return addCredentialFinishRes{}, NewResponseError(http.StatusConflict, "The password changed while the passkey was being added, try again")
+	}
 
 	// Inherit the session passkey's epoch, since the browser wraps the new passkey's keys with that passkey's password
 	// The user lock above prevents a concurrent password change from updating the source passkey mid-transaction
@@ -1647,6 +1909,9 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 	}
 	if sourceCredential == nil {
 		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "The passkey you signed in with was deleted: sign in again to add a passkey")
+	}
+	if sourceCredential.CredentialType != protocolv2.CredentialTypePasskey {
+		return addCredentialFinishRes{}, NewResponseError(http.StatusForbidden, "Passkeys can only be registered from the web app")
 	}
 
 	// Load the user record with existing credentials for the verification
@@ -1693,29 +1958,20 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 
 	// Verify the hybrid attestation signature first, then compare every signed field against server-derived expected values
 	// Only persist after both checks pass
-	err = protocolv2.VerifyHybridAttestation(anchorEs384Pub, mldsa87PubBytes, vals.attestPayload, vals.attestSigEs, vals.attestSigMl)
+	err = vals.attestPayload.verifyAndCheck(
+		anchorEs384Pub,
+		mldsa87PubBytes,
+		vals.attestSigEs,
+		vals.attestSigMl,
+		time.Now(),
+		vals.userID,
+		credID,
+		expectedCredentialPublicKeyHash,
+		sourceCredential.WrappedKeyEpoch,
+		"attestationPayload wrappedKeyEpoch does not match the epoch of the passkey you signed in with",
+	)
 	if err != nil {
-		return addCredentialFinishRes{}, NewResponseErrorf(http.StatusBadRequest, "attestation signature verification failed: %v", err)
-	}
-
-	// Pin the signed createdAt to a ±2 minute window of server now so an old captured attestation cannot be replayed
-	err = vals.attestPayload.ValidateCreatedAt(time.Now(), attestationCreatedAtSkew)
-	if err != nil {
-		return addCredentialFinishRes{}, NewResponseErrorf(http.StatusBadRequest, "attestationPayload %v", err)
-	}
-
-	// Verify the challenge belongs to the authenticated user, and that the credential ID, publish key hash, and epoch match expectations
-	if vals.attestPayload.UserID != vals.userID {
-		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload userId does not match session")
-	}
-	if vals.attestPayload.CredentialID != credID {
-		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload credentialId does not match registered credential")
-	}
-	if vals.attestPayload.CredentialPublicKeyHash != expectedCredentialPublicKeyHash {
-		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload credentialPublicKeyHash does not match registered credential")
-	}
-	if vals.attestPayload.WrappedKeyEpoch != sourceCredential.WrappedKeyEpoch {
-		return addCredentialFinishRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload wrappedKeyEpoch does not match the epoch of the passkey you signed in with")
+		return addCredentialFinishRes{}, err
 	}
 
 	// Use the credential name from the finish request, falling back to the begin request
@@ -1737,9 +1993,12 @@ func (s *Server) addCredentialFinish(c *gin.Context, tx *db.DbTx, vals addCreden
 		AttestationSignatureMldsa87: vals.req.AttestationSignatureMldsa87,
 		WrappedKeyEpoch:             sourceCredential.WrappedKeyEpoch,
 	})
-	if errors.Is(err, db.ErrWrappedKeyEpochChanged) {
+	switch {
+	case errors.Is(err, db.ErrCredentialAlreadyExists):
+		return addCredentialFinishRes{}, NewResponseError(http.StatusConflict, "Credential is already registered")
+	case errors.Is(err, db.ErrWrappedKeyEpochChanged):
 		return addCredentialFinishRes{}, NewResponseError(http.StatusConflict, "The password changed while the passkey was being added, try again")
-	} else if err != nil {
+	case err != nil:
 		return addCredentialFinishRes{}, err
 	}
 
@@ -1777,6 +2036,12 @@ func (s *Server) RouteV2AuthRenameCredential(c *gin.Context) {
 	}
 	if req.ID == "" {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "id is required"))
+		return
+	}
+
+	err = validateUserDisplayName(strings.TrimSpace(req.DisplayName))
+	if err != nil {
+		AbortWithErrorJSON(c, err)
 		return
 	}
 
@@ -1873,6 +2138,9 @@ func (s *Server) RouteV2AuthDeleteCredential(c *gin.Context) {
 	case errors.Is(err, db.ErrLastCredential):
 		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "Cannot delete the last credential"))
 		return
+	case errors.Is(err, db.ErrLastPasskey):
+		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "An account must keep at least one passkey"))
+		return
 	case errors.Is(err, db.ErrCredentialNotFound):
 		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "Credential not found"))
 		return
@@ -1882,9 +2150,9 @@ func (s *Server) RouteV2AuthDeleteCredential(c *gin.Context) {
 	}
 
 	logging.LogFromContext(c.Request.Context()).InfoContext(c.Request.Context(), "Credential deleted",
-		slog.String("user_id", userID),
-		slog.String("credential_id", req.ID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", userID),
+		slog.String("credentialId", req.ID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Send response
@@ -2139,7 +2407,7 @@ func (s *Server) loginFinish(c *gin.Context, req v2AuthLoginFinishRequest, attem
 		}
 
 		// Return the session token object
-		sess, rErr := newAuthSessionToken(discoveredDBUser, credentialID, config.Get().SessionTimeout)
+		sess, rErr := newAuthSessionToken(discoveredDBUser, credentialID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
 		if rErr != nil {
 			return loginFinishRes{}, rErr
 		}
@@ -2226,6 +2494,106 @@ func requirePRFSupport(cred *webauthnlib.Credential) error {
 	return nil
 }
 
+type parsedPasskeyAttestation struct {
+	v1 *protocolv2.AttestationPayload
+	v2 *protocolv2.AttestationPayloadV2
+}
+
+func parsePasskeyAttestationPayload(raw string) (parsedPasskeyAttestation, error) {
+	v, err := protocolv2.AttestationPayloadVersion(raw)
+	if err != nil {
+		return parsedPasskeyAttestation{}, err
+	}
+
+	switch v {
+	case protocolv2.AttestationVersion1:
+		p, err := protocolv2.ParseAttestationPayload(raw)
+		if err != nil {
+			return parsedPasskeyAttestation{}, err
+		}
+		return parsedPasskeyAttestation{v1: &p}, nil
+	case protocolv2.AttestationVersion2:
+		p, err := protocolv2.ParseAttestationPayloadV2(raw)
+		if err != nil {
+			return parsedPasskeyAttestation{}, err
+		}
+		if p.CredentialType != protocolv2.CredentialTypePasskey {
+			return parsedPasskeyAttestation{}, errors.New("credentialType must be passkey")
+		}
+		return parsedPasskeyAttestation{v2: &p}, nil
+	default:
+		return parsedPasskeyAttestation{}, fmt.Errorf("unsupported attestation version %d", v)
+	}
+}
+
+func (a parsedPasskeyAttestation) verifyAndCheck(
+	anchorEs384Pub *ecdsa.PublicKey,
+	mldsa87PubBytes []byte,
+	sigEs []byte,
+	sigMl []byte,
+	now time.Time,
+	expectedUserID string,
+	expectedCredentialID string,
+	expectedPubKeyHash string,
+	expectedEpoch int64,
+	epochErrMsg string,
+) error {
+	var (
+		userID       string
+		credentialID string
+		pubKeyHash   string
+		epoch        int64
+		err          error
+	)
+
+	if a.v2 != nil {
+		err = protocolv2.VerifyHybridAttestationV2(anchorEs384Pub, mldsa87PubBytes, a.v2, sigEs, sigMl)
+		if err != nil {
+			return NewResponseErrorf(http.StatusBadRequest, "attestation signature verification failed: %v", err)
+		}
+
+		err = a.v2.ValidateCreatedAt(now, attestationCreatedAtSkew)
+		if err != nil {
+			return NewResponseErrorf(http.StatusBadRequest, "attestationPayload %v", err)
+		}
+
+		userID = a.v2.UserID
+		credentialID = a.v2.CredentialID
+		pubKeyHash = a.v2.CredentialPublicKeyHash
+		epoch = a.v2.WrappedKeyEpoch
+	} else {
+		err = protocolv2.VerifyHybridAttestation(anchorEs384Pub, mldsa87PubBytes, a.v1, sigEs, sigMl)
+		if err != nil {
+			return NewResponseErrorf(http.StatusBadRequest, "attestation signature verification failed: %v", err)
+		}
+
+		err = a.v1.ValidateCreatedAt(now, attestationCreatedAtSkew)
+		if err != nil {
+			return NewResponseErrorf(http.StatusBadRequest, "attestationPayload %v", err)
+		}
+
+		userID = a.v1.UserID
+		credentialID = a.v1.CredentialID
+		pubKeyHash = a.v1.CredentialPublicKeyHash
+		epoch = a.v1.WrappedKeyEpoch
+	}
+
+	if userID != expectedUserID {
+		return NewResponseError(http.StatusBadRequest, "attestationPayload userId does not match session")
+	}
+	if credentialID != expectedCredentialID {
+		return NewResponseError(http.StatusBadRequest, "attestationPayload credentialId does not match registered credential")
+	}
+	if pubKeyHash != expectedPubKeyHash {
+		return NewResponseError(http.StatusBadRequest, "attestationPayload credentialPublicKeyHash does not match registered credential")
+	}
+	if epoch != expectedEpoch {
+		return NewResponseError(http.StatusBadRequest, epochErrMsg)
+	}
+
+	return nil
+}
+
 type finalizeSetupVals struct {
 	userID          string
 	signupID        string
@@ -2236,7 +2604,7 @@ type finalizeSetupVals struct {
 	bundleSigMl     []byte
 	attestSigEs     []byte
 	attestSigMl     []byte
-	attestPayload   *protocolv2.AttestationPayload
+	attestPayload   parsedPasskeyAttestation
 }
 
 type finalizeSetupRes struct {
@@ -2286,28 +2654,20 @@ func (s *Server) finalizeSetup(c *gin.Context, vals finalizeSetupVals) (finalize
 
 	// Verify the hybrid attestation signature first, then compare every signed field against server-derived expected values
 	// Only persist after both checks pass
-	err = protocolv2.VerifyHybridAttestation(vals.anchorEs384Pub, vals.mldsa87PubBytes, vals.attestPayload, vals.attestSigEs, vals.attestSigMl)
+	err = vals.attestPayload.verifyAndCheck(
+		vals.anchorEs384Pub,
+		vals.mldsa87PubBytes,
+		vals.attestSigEs,
+		vals.attestSigMl,
+		time.Now(),
+		vals.userID,
+		expectedCredentialID,
+		expectedCredentialPublicKeyHash,
+		1,
+		"attestationPayload wrappedKeyEpoch must be 1 at signup",
+	)
 	if err != nil {
-		return finalizeSetupRes{}, NewResponseErrorf(http.StatusBadRequest, "attestation signature verification failed: %v", err)
-	}
-
-	// Pin the signed createdAt to a ±2 minute window of server now so an old captured attestation cannot be replayed
-	err = vals.attestPayload.ValidateCreatedAt(time.Now(), attestationCreatedAtSkew)
-	if err != nil {
-		return finalizeSetupRes{}, NewResponseErrorf(http.StatusBadRequest, "attestationPayload %v", err)
-	}
-
-	if vals.attestPayload.UserID != vals.userID {
-		return finalizeSetupRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload userId does not match session")
-	}
-	if vals.attestPayload.CredentialID != expectedCredentialID {
-		return finalizeSetupRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload credentialId does not match registered credential")
-	}
-	if vals.attestPayload.CredentialPublicKeyHash != expectedCredentialPublicKeyHash {
-		return finalizeSetupRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload credentialPublicKeyHash does not match registered credential")
-	}
-	if vals.attestPayload.WrappedKeyEpoch != 1 {
-		return finalizeSetupRes{}, NewResponseError(http.StatusBadRequest, "attestationPayload wrappedKeyEpoch must be 1 at signup")
+		return finalizeSetupRes{}, err
 	}
 
 	// Create the user in the database, with all the material generated at signup and the audit log entry
@@ -2410,11 +2770,11 @@ func (s *Server) validateAuthenticatorSignCount(c *gin.Context, userRecord *v2We
 		if storedCount > 0 && newCount <= storedCount {
 			logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(),
 				"Possible cloned authenticator: sign count did not increase",
-				slog.String("user_id", userRecord.userID),
-				slog.String("credential_id", credIDEncoded),
-				slog.Uint64("stored_sign_count", uint64(storedCount)),
-				slog.Uint64("new_sign_count", uint64(newCount)),
-				slog.String("client_ip", c.ClientIP()),
+				slog.String("userId", userRecord.userID),
+				slog.String("credentialId", credIDEncoded),
+				slog.Uint64("storedSignCount", uint64(storedCount)),
+				slog.Uint64("newSignCount", uint64(newCount)),
+				slog.String("clientIp", c.ClientIP()),
 			)
 			return NewResponseError(http.StatusForbidden, "Authenticator sign count anomaly detected — possible credential cloning")
 		}
@@ -2425,9 +2785,9 @@ func (s *Server) validateAuthenticatorSignCount(c *gin.Context, userRecord *v2We
 	// This should be unreachable because FinishDiscoverableLogin already matched a stored credential
 	logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(),
 		"Authenticator credential not found in user's stored credentials",
-		slog.String("user_id", userRecord.userID),
-		slog.String("credential_id", credIDEncoded),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", userRecord.userID),
+		slog.String("credentialId", credIDEncoded),
+		slog.String("clientIp", c.ClientIP()),
 	)
 	return NewResponseError(http.StatusForbidden, "Authenticator credential not recognized")
 }
@@ -2442,8 +2802,8 @@ func logWebAuthnError(ctx context.Context, ceremony string, err error) {
 	pErr, ok := errors.AsType[*protocol.Error](err)
 	if ok {
 		attrs = append(attrs,
-			slog.String("webauthn_error_type", pErr.Type),
-			slog.String("webauthn_error_details", pErr.Details),
+			slog.String("webauthnErrorType", pErr.Type),
+			slog.String("webauthnErrorDetails", pErr.Details),
 		)
 	}
 
@@ -2562,6 +2922,11 @@ func loadWebAuthnUser(ctx context.Context, as *db.AuthStore, user *db.User) (*v2
 
 	creds := make([]webauthnlib.Credential, 0, len(records))
 	for _, rec := range records {
+		// Skip devices
+		if rec.CredentialType != protocolv2.CredentialTypePasskey {
+			continue
+		}
+
 		cred, ok := decodeStoredCredential(ctx, user.ID, rec.CredentialID, rec.PublicKey, rec.SignCount)
 		if ok {
 			creds = append(creds, cred)
@@ -2636,9 +3001,9 @@ func decodeStoredCredential(ctx context.Context, userID string, credentialID str
 	if signCount < 0 || signCount > math.MaxUint32 {
 		logging.LogFromContext(ctx).WarnContext(ctx,
 			"Credential sign count out of uint32 range - skipping credential",
-			slog.String("user_id", userID),
-			slog.String("credential_id", credentialID),
-			slog.Int64("sign_count", signCount),
+			slog.String("userId", userID),
+			slog.String("credentialId", credentialID),
+			slog.Int64("signCount", signCount),
 		)
 		return cred, false
 	}

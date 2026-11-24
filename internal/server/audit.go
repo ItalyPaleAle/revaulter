@@ -41,7 +41,7 @@ func (s *Server) auditEvent(c *gin.Context, f auditFields) {
 		logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(),
 			"failed to write audit event",
 			slog.Any("error", err),
-			slog.String("event_type", string(f.EventType)),
+			slog.String("eventType", string(f.EventType)),
 		)
 
 		return

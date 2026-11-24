@@ -4,7 +4,6 @@ package xwing
 
 import (
 	"crypto/ecdh"
-	"crypto/fips140"
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha3"
@@ -30,8 +29,6 @@ const label = `\./` + `/^\`
 // lowOrderCheckKey is an arbitrary X25519 scalar used to reject low-order public keys via ECDH
 var lowOrderCheckKey = [x25519Size]byte{1}
 
-var errUninitialized = errors.New("the X-Wing key is not initialized")
-
 // PrivateKey is an X-Wing decapsulation key
 type PrivateKey struct {
 	seed  []byte
@@ -44,37 +41,6 @@ type PrivateKey struct {
 type PublicKey struct {
 	mlkem *mlkem.EncapsulationKey768
 	x     *ecdh.PublicKey
-}
-
-// FIPS 140-3 doesn't approve X25519, but SP 800-56Cr2 allows combining it with an approved algorithm such as ML-KEM
-// Like crypto/hpke, every X25519 operation is wrapped in fips140.WithoutEnforcement, so the package works with GODEBUG=fips140=only
-
-func x25519NewPrivateKey(b []byte) (k *ecdh.PrivateKey, err error) {
-	fips140.WithoutEnforcement(func() {
-		k, err = ecdh.X25519().NewPrivateKey(b)
-	})
-	return k, err
-}
-
-func x25519NewPublicKey(b []byte) (k *ecdh.PublicKey, err error) {
-	fips140.WithoutEnforcement(func() {
-		k, err = ecdh.X25519().NewPublicKey(b)
-	})
-	return k, err
-}
-
-func x25519GenerateKey() (k *ecdh.PrivateKey, err error) {
-	fips140.WithoutEnforcement(func() {
-		k, err = ecdh.X25519().GenerateKey(rand.Reader)
-	})
-	return k, err
-}
-
-func x25519ECDH(priv *ecdh.PrivateKey, pub *ecdh.PublicKey) (ss []byte, err error) {
-	fips140.WithoutEnforcement(func() {
-		ss, err = priv.ECDH(pub)
-	})
-	return ss, err
 }
 
 func GenerateKey() (*PrivateKey, error) {
@@ -104,7 +70,7 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ML-KEM-768 key: %w", err)
 	}
-	xPriv, err := x25519NewPrivateKey(expanded[mlkem.SeedSize:])
+	xPriv, err := ecdh.X25519().NewPrivateKey(expanded[mlkem.SeedSize:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to create X25519 key: %w", err)
 	}
@@ -122,27 +88,15 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 
 // Bytes returns the seed of the private key
 func (k *PrivateKey) Bytes() []byte {
-	if k == nil {
-		return nil
-	}
-
 	return append([]byte(nil), k.seed...)
 }
 
 func (k *PrivateKey) PublicKey() *PublicKey {
-	if k == nil {
-		return nil
-	}
-
 	return k.pub
 }
 
 // Decapsulate returns the shared secret encapsulated in the ciphertext
 func (k *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
-	if k == nil || k.mlkem == nil || k.x == nil || !k.pub.initialized() {
-		return nil, errUninitialized
-	}
-
 	if len(ciphertext) != CiphertextSize {
 		return nil, fmt.Errorf("invalid X-Wing ciphertext size %d, expected %d", len(ciphertext), CiphertextSize)
 	}
@@ -155,13 +109,13 @@ func (k *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ML-KEM-768 decapsulation failed: %w", err)
 	}
 
-	peer, err := x25519NewPublicKey(ctX)
+	peer, err := ecdh.X25519().NewPublicKey(ctX)
 	if err != nil {
 		return nil, fmt.Errorf("invalid X25519 ciphertext: %w", err)
 	}
 
 	// Reject low-order ct_X (matching crypto/hpke and @noble/post-quantum), which depends only on public ct_X
-	ssX, err := x25519ECDH(k.x, peer)
+	ssX, err := k.x.ECDH(peer)
 	if err != nil {
 		return nil, fmt.Errorf("X25519 failed: %w", err)
 	}
@@ -179,18 +133,18 @@ func NewPublicKey(b []byte) (*PublicKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid ML-KEM-768 public key: %w", err)
 	}
-	xPub, err := x25519NewPublicKey(b[mlkem.EncapsulationKeySize768:])
+	xPub, err := ecdh.X25519().NewPublicKey(b[mlkem.EncapsulationKeySize768:])
 	if err != nil {
 		return nil, fmt.Errorf("invalid X25519 public key: %w", err)
 	}
 
 	// NewPublicKey on X25519 only checks length, so run a trial ECDH to reject low-order points
-	checker, err := x25519NewPrivateKey(lowOrderCheckKey[:])
+	checker, err := ecdh.X25519().NewPrivateKey(lowOrderCheckKey[:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to create X25519 key: %w", err)
 	}
 
-	_, err = x25519ECDH(checker, xPub)
+	_, err = checker.ECDH(xPub)
 	if err != nil {
 		return nil, errors.New("invalid X25519 public key: it's a low-order point")
 	}
@@ -201,16 +155,8 @@ func NewPublicKey(b []byte) (*PublicKey, error) {
 	}, nil
 }
 
-func (pk *PublicKey) initialized() bool {
-	return pk != nil && pk.mlkem != nil && pk.x != nil
-}
-
-// Bytes returns the encoded public key, or nil if uninitialized
+// Bytes returns the encoded public key
 func (pk *PublicKey) Bytes() []byte {
-	if !pk.initialized() {
-		return nil
-	}
-
 	out := make([]byte, 0, PublicKeySize)
 	out = append(out, pk.mlkem.Bytes()...)
 	out = append(out, pk.x.Bytes()...)
@@ -219,11 +165,7 @@ func (pk *PublicKey) Bytes() []byte {
 
 // Encapsulate generates a shared secret and its ciphertext for pk
 func (pk *PublicKey) Encapsulate() (sharedSecret []byte, ciphertext []byte, err error) {
-	if !pk.initialized() {
-		return nil, nil, errUninitialized
-	}
-
-	ek, err := x25519GenerateKey()
+	ek, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate X25519 key: %w", err)
 	}
@@ -238,7 +180,7 @@ func (pk *PublicKey) encapsulate(ek *ecdh.PrivateKey, encapsulateMlkem func() (s
 	ctX := ek.PublicKey().Bytes()
 
 	// NewPublicKey rejects low-order points already, so this only fails for keys built some other way
-	ssX, err := x25519ECDH(ek, pk.x)
+	ssX, err := ek.ECDH(pk.x)
 	if err != nil {
 		return nil, nil, errors.New("X25519 failed: the public key may be a low-order point")
 	}

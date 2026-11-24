@@ -106,7 +106,7 @@ linters:
       - legacy
       - std-error-handling
     paths:
-      - client
+      - ^client/web
       - third_party$
       - builtin$
       - examples$
@@ -119,7 +119,7 @@ formatters:
   exclusions:
     generated: lax
     paths:
-      - client
+      - ^client/web
       - third_party$
       - builtin$
       - examples$

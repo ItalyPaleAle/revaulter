@@ -2,6 +2,7 @@ package protocolv2
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/sha512"
 	"errors"
@@ -58,17 +59,21 @@ func (p AttestationPayload) CanonicalBody() string {
 // The signed `CreatedAt` is one of the few non-replay defenses we have: an attacker who captured a signed attestation could otherwise re-submit it later under the same `(userId, credentialId, hash, epoch)` and have the verifier accept the canonical bytes
 // In practice, attacks of this kind are unlikely, but this offers an extra layer of protection
 func (p AttestationPayload) ValidateCreatedAt(now time.Time, skew time.Duration) error {
+	return validateAttestationCreatedAt(p.CreatedAt, now, skew)
+}
+
+func validateAttestationCreatedAt(createdAt int64, now time.Time, skew time.Duration) error {
 	if skew <= 0 {
 		return errors.New("skew must be positive")
 	}
-	if p.CreatedAt <= 0 {
-		return fmt.Errorf("createdAt is missing or non-positive: %d", p.CreatedAt)
+	if createdAt <= 0 {
+		return fmt.Errorf("createdAt is missing or non-positive: %d", createdAt)
 	}
 
-	created := time.Unix(p.CreatedAt, 0)
+	created := time.Unix(createdAt, 0)
 	delta := now.Sub(created)
 	if delta < -skew || delta > skew {
-		return fmt.Errorf("createdAt %d is outside the ±%s acceptance window of server time", p.CreatedAt, skew)
+		return fmt.Errorf("createdAt %d is outside the ±%s acceptance window of server time; check that your device's clock is accurate", createdAt, skew)
 	}
 
 	return nil
@@ -84,6 +89,103 @@ func ParseAttestationPayload(body string) (AttestationPayload, error) {
 	}
 
 	return p, nil
+}
+
+// Attestation payload versions
+// V1 has no `v` line or credential type, and is always for a passkey
+// V2 adds both, and is used for every new credential
+const (
+	AttestationVersion1 int64 = 1
+	AttestationVersion2 int64 = 2
+)
+
+// AttestationPayloadV2 is the v2 canonical payload that the anchor signs when a new credential is enrolled
+// CredentialPublicKeyHash is the COSE key hash for passkeys, and DevicePublicKeys.Hash for devices
+// The order is critical: client and server must produce identical bytes
+type AttestationPayloadV2 struct {
+	UserID                  string `key:"userId"`
+	CredentialID            string `key:"credentialId"`
+	CredentialType          string `key:"credentialType"`
+	CredentialPublicKeyHash string `key:"credentialPublicKeyHash"`
+	WrappedKeyEpoch         int64  `key:"wrappedKeyEpoch"`
+	CreatedAt               int64  `key:"createdAt"`
+	V                       int64  `key:"v"`
+}
+
+// CanonicalBody encodes the v2 attestation payload as ordered key=value lines separated by '\n', with no trailing newline
+func (p AttestationPayloadV2) CanonicalBody() string {
+	return canonicalBodyFromTaggedFields(p)
+}
+
+// ValidateCreatedAt is AttestationPayload.ValidateCreatedAt for v2 payloads
+func (p AttestationPayloadV2) ValidateCreatedAt(now time.Time, skew time.Duration) error {
+	return validateAttestationCreatedAt(p.CreatedAt, now, skew)
+}
+
+// ParseAttestationPayloadV2 parses a canonical body string back into an AttestationPayloadV2
+// The input must list every expected key in the documented order, exactly once, with `v=2` and a known credential type
+func ParseAttestationPayloadV2(body string) (AttestationPayloadV2, error) {
+	var p AttestationPayloadV2
+	err := parseTaggedFields(body, &p)
+	if err != nil {
+		return p, err
+	}
+
+	if p.V != AttestationVersion2 {
+		return p, fmt.Errorf("unsupported attestation version %d", p.V)
+	}
+	if !IsValidCredentialType(p.CredentialType) {
+		return p, fmt.Errorf("unsupported credential type %q", p.CredentialType)
+	}
+
+	return p, nil
+}
+
+// AttestationPayloadVersion returns n for a canonical attestation body ending in `v=<n>`, or 1 without that line
+// Strict parsing of keys and order keeps the formats from being confused
+func AttestationPayloadVersion(body string) (int64, error) {
+	idx := strings.LastIndexByte(body, '\n')
+	last := body[idx+1:]
+
+	value, ok := strings.CutPrefix(last, "v=")
+	if !ok {
+		return AttestationVersion1, nil
+	}
+
+	v, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid attestation version: %w", err)
+	}
+	if strconv.FormatInt(v, 10) != value {
+		return 0, errors.New("invalid attestation version: non-canonical integer")
+	}
+
+	return v, nil
+}
+
+// CanonicalAttestationMessageV2 returns the domain-separated message that both anchor legs sign for a v2 credential attestation
+// It shares v1's prefix, since strict parsing of keys and order keeps the two bodies apart
+func CanonicalAttestationMessageV2(payload *AttestationPayloadV2) []byte {
+	return prefixedMessage(CredAttestPrefix, payload.CanonicalBody())
+}
+
+// VerifyHybridAttestationV2 verifies that both legs of the hybrid signature cover the canonical v2 attestation message
+// SECURITY: As with VerifyHybridAttestation, callers must independently trust the anchor public keys and cross-check every payload field
+func VerifyHybridAttestationV2(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *AttestationPayloadV2, sigEs384, sigMldsa87 []byte) error {
+	if payload.V != AttestationVersion2 {
+		return fmt.Errorf("unsupported attestation version %d", payload.V)
+	}
+	if !IsValidCredentialType(payload.CredentialType) {
+		return fmt.Errorf("unsupported credential type %q", payload.CredentialType)
+	}
+
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
+	msg := CanonicalAttestationMessageV2(payload)
+	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }
 
 // PubkeyBundlePayload is the canonical payload signed by the anchor to bind the user's request public key and anchor public keys
@@ -104,6 +206,11 @@ type PubkeyBundlePayload struct {
 // This is the body that (with the domain-separation prefix) is signed by both anchor legs
 func (p PubkeyBundlePayload) CanonicalBody() string {
 	return canonicalBodyFromTaggedFields(p)
+}
+
+// CheckTaggedFieldValues rejects string fields containing CR or LF so values cannot inject extra key=value lines
+func CheckTaggedFieldValues(payload any) error {
+	return checkTaggedFieldValues(payload)
 }
 
 // checkTaggedFieldValues rejects string fields containing CR or LF so values cannot inject extra key=value lines
@@ -176,12 +283,13 @@ func parseTaggedFields(body string, out any) error {
 
 	v = v.Elem()
 	t := v.Type()
-	lines := strings.Split(body, "\n")
-	if len(lines) != t.NumField() {
-		return fmt.Errorf("expected %d lines, got %d", t.NumField(), len(lines))
-	}
+	numFields := t.NumField()
+	i := 0
+	for line := range strings.SplitSeq(body, "\n") {
+		if i >= numFields {
+			return fmt.Errorf("expected %d lines", numFields)
+		}
 
-	for i, line := range lines {
 		fieldType := t.Field(i)
 		expectedKey := fieldType.Tag.Get("key")
 		if expectedKey == "" {
@@ -205,10 +313,17 @@ func parseTaggedFields(body string, out any) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", expectedKey, err)
 			}
+			if strconv.FormatInt(n, 10) != value {
+				return fmt.Errorf("%s: non-canonical integer", expectedKey)
+			}
 			fieldValue.SetInt(n)
 		default:
 			panic(fmt.Sprintf("protocolv2: field %s has unsupported kind %s", fieldType.Name, fieldValue.Kind()))
 		}
+		i++
+	}
+	if i != numFields {
+		return fmt.Errorf("expected %d lines, got %d", numFields, i)
 	}
 
 	return nil
@@ -294,6 +409,9 @@ func verifyES384(pub *ecdsa.PublicKey, msg, sig []byte) error {
 	if pub == nil {
 		return errors.New("public key is nil")
 	}
+	if pub.Curve != elliptic.P384() {
+		return errors.New("public key is not on P-384")
+	}
 
 	if len(sig) != ES384SignatureSize {
 		return fmt.Errorf("signature has wrong length %d, expected %d", len(sig), ES384SignatureSize)
@@ -348,6 +466,9 @@ func UnmarshalMLDSA87PublicKey(b []byte) (*mldsa.PublicKey, error) {
 func AnchorFingerprint(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte) (string, error) {
 	if es384Pub == nil {
 		return "", errors.New("ES384 public key is nil")
+	}
+	if es384Pub.Curve != elliptic.P384() {
+		return "", errors.New("ES384 public key is not on P-384")
 	}
 	if len(mldsa87PubBytes) != MLDSA87PublicKeySize {
 		return "", fmt.Errorf("ML-DSA-87 public key must be %d bytes, got %d", MLDSA87PublicKeySize, len(mldsa87PubBytes))

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/chacha20poly1305"
 
@@ -36,8 +37,10 @@ const (
 	RequestKey = "request-key-abc"
 	// OIDCToken is the OIDC token the server accepts, together with UserID in the X-Revaulter-User header
 	// The server only compares it, so it doesn't need a valid signature
+	// #nosec G101 -- test JWT fixture
 	OIDCToken = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl"
 	// RenewedOIDCToken is a second OIDC token, which tests can pass to SetOIDCToken to simulate the renewal of OIDCToken
+	// #nosec G101 -- test JWT fixture
 	RenewedOIDCToken = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJyZW5ld2VkIn0.c2lnbmF0dXJl"
 	// UserID is the ID of the simulated user
 	UserID = "user-1"
@@ -299,13 +302,22 @@ func (f *Server) handleSigningPubkey(w http.ResponseWriter, r *http.Request) {
 	switch algorithm {
 	case protocolv2.SigningAlgES256:
 		ecdhPub, err := f.es256Key.PublicKey.ECDH()
-		require.NoError(f.t, err)
+		if !assert.NoError(f.t, err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		signingJWK, err := protocolv2.ECP256SigningJWKFromECDH(ecdhPub)
-		require.NoError(f.t, err)
+		if !assert.NoError(f.t, err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jwk = signingJWK
 	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgEd25519ph:
 		signingJWK, err := protocolv2.Ed25519SigningJWKFromPublicKey(f.Ed25519PublicKey())
-		require.NoError(f.t, err)
+		if !assert.NoError(f.t, err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		jwk = signingJWK
 	default:
 		http.Error(w, "unsupported algorithm", http.StatusBadRequest)
@@ -313,7 +325,10 @@ func (f *Server) handleSigningPubkey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	jwkJSON, err := json.Marshal(jwk)
-	require.NoError(f.t, err)
+	if !assert.NoError(f.t, err) {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	writeJSON(w, map[string]any{
 		"id":        "key-1",

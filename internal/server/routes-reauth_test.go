@@ -12,9 +12,12 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	webauthnlib "github.com/go-webauthn/webauthn/webauthn"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
@@ -201,17 +204,6 @@ func TestServerV2ReauthBegin(t *testing.T) {
 		require.Len(t, allowed, 1)
 		desc, _ := allowed[0].(map[string]any)
 		assert.Equal(t, alice.credentialID, desc["id"])
-	})
-
-	t.Run("sessions without a credential must sign in again to update wrapped keys", func(t *testing.T) {
-		oldCookie := testSessionCookie(t, alice.user, "")
-		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/reauth/begin", map[string]any{"action": reauthActionUpdateWrappedKey}, oldCookie)
-		require.Equal(t, http.StatusForbidden, res.StatusCode, res.Body)
-		assert.Contains(t, res.Body["error"], "Sign in again")
-
-		// Other actions don't need the credential
-		res = doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/reauth/begin", map[string]any{"action": reauthActionAllowedIPs}, oldCookie)
-		require.Equal(t, http.StatusOK, res.StatusCode, res.Body)
 	})
 
 	t.Run("rejects invalid actions", func(t *testing.T) {
@@ -481,13 +473,6 @@ func TestServerV2UpdateWrappedKey(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, res.StatusCode, res.Body)
 	})
 
-	t.Run("sessions without a credential must sign in again", func(t *testing.T) {
-		body := alice.wrappedKeyUpdateBody(t, client)
-		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/update-wrapped-key", body, testSessionCookie(t, alice.user, ""))
-		require.Equal(t, http.StatusForbidden, res.StatusCode, res.Body)
-		assert.Contains(t, res.Body["error"], "Sign in again")
-	})
-
 	t.Run("the signature must cover the wrappers that are sent", func(t *testing.T) {
 		body := alice.wrappedKeyUpdateBody(t, client)
 		body["wrappedPrimaryKey"] = testValidWrappedPrimaryKeyEnvelope(t)
@@ -596,29 +581,94 @@ func TestServerV2UpdateWrappedKeyRejectsInvalidWrappers(t *testing.T) {
 	assert.EqualValues(t, 1, user.WrappedKeyEpoch)
 }
 
-// TestServerV2SessionRecordsCredential checks that signing in records the passkey in the session, which the wrapped key update relies on
-func TestServerV2SessionRecordsCredential(t *testing.T) {
+// TestServerV2SessionCredentialClaims checks that session tokens always record the credential the user signed in with and how the token is sent, which the wrapped key update and reauth rely on
+func TestServerV2SessionCredentialClaims(t *testing.T) {
 	setTestConfig(t, "v2-session-credential.db")
 
-	sess := &authSessionToken{
-		UserID:       "user-1",
-		DisplayName:  "User",
-		Ready:        true,
-		CredentialID: "cred-1",
-		ExpiresAt:    time.Now().Add(time.Hour),
+	newSession := func() *authSessionToken {
+		return &authSessionToken{
+			UserID:         "user-1",
+			DisplayName:    "User",
+			Ready:          true,
+			CredentialID:   "cred-1",
+			CredentialType: protocolv2.CredentialTypePasskey,
+			Transport:      sessionTransportCookie,
+			ExpiresAt:      time.Now().Add(time.Hour),
+		}
 	}
-	token, err := signAuthSessionToken(sess)
-	require.NoError(t, err)
 
-	parsed, err := parseAuthSessionToken(token)
-	require.NoError(t, err)
-	assert.Equal(t, "cred-1", parsed.CredentialID)
+	t.Run("claims are preserved", func(t *testing.T) {
+		token, err := signAuthSessionToken(newSession())
+		require.NoError(t, err)
 
-	// Sessions issued by older versions don't have the claim
-	sess.CredentialID = ""
-	token, err = signAuthSessionToken(sess)
-	require.NoError(t, err)
-	parsed, err = parseAuthSessionToken(token)
-	require.NoError(t, err)
-	assert.Empty(t, parsed.CredentialID)
+		parsed, err := parseAuthSessionToken(token)
+		require.NoError(t, err)
+		assert.Equal(t, "cred-1", parsed.CredentialID)
+		assert.Equal(t, protocolv2.CredentialTypePasskey, parsed.CredentialType)
+		assert.Equal(t, sessionTransportCookie, parsed.Transport)
+	})
+
+	t.Run("incomplete sessions are not signed", func(t *testing.T) {
+		tests := map[string]func(sess *authSessionToken){
+			"missing credential ID":   func(sess *authSessionToken) { sess.CredentialID = "" },
+			"missing credential type": func(sess *authSessionToken) { sess.CredentialType = "" },
+			"unknown credential type": func(sess *authSessionToken) { sess.CredentialType = "password" },
+			"missing transport":       func(sess *authSessionToken) { sess.Transport = "" },
+			"unknown transport":       func(sess *authSessionToken) { sess.Transport = "query" },
+		}
+		for name, change := range tests {
+			t.Run(name, func(t *testing.T) {
+				sess := newSession()
+				change(sess)
+				_, err := signAuthSessionToken(sess)
+				require.Error(t, err)
+			})
+		}
+	})
+
+	// Tokens issued before v3 don't have these claims, so their users have to sign in again
+	t.Run("tokens without the credential claims are rejected", func(t *testing.T) {
+		tests := map[string]struct {
+			omit    string
+			wantErr bool
+		}{
+			"all claims":              {omit: "", wantErr: false},
+			"missing credential ID":   {omit: sessionClaimCredentialID, wantErr: true},
+			"missing credential type": {omit: sessionClaimCredentialType, wantErr: true},
+			"missing transport":       {omit: sessionClaimTransport, wantErr: true},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				claims := map[string]any{
+					sessionClaimUserID:         "user-1",
+					sessionClaimDisplayName:    "User",
+					sessionClaimReady:          true,
+					sessionClaimCredentialID:   "cred-1",
+					sessionClaimCredentialType: protocolv2.CredentialTypePasskey,
+					sessionClaimTransport:      sessionTransportCookie,
+				}
+				delete(claims, tc.omit)
+
+				now := time.Now().UTC()
+				builder := jwt.NewBuilder().
+					Subject("user-1").
+					IssuedAt(now).
+					Expiration(now.Add(time.Hour))
+				for k, v := range claims {
+					builder = builder.Claim(k, v)
+				}
+				tok, err := builder.Build()
+				require.NoError(t, err)
+				signed, err := jwt.Sign(tok, jwt.WithKey(jwa.HS256(), config.Get().TokenSigningKey()))
+				require.NoError(t, err)
+
+				_, err = parseAuthSessionToken(string(signed))
+				if tc.wantErr {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	})
 }

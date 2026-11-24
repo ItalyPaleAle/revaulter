@@ -3,9 +3,10 @@
         "Shared test vectors for every byte string that the Go and TypeScript implementations must construct identically.",
         "Covers anchor-signed messages, AEAD AAD, JWK thumbprints, key labels, verification codes, X-Wing request keys, and request/response envelopes.",
         "A mismatch between the two implementations means signatures produced by the browser will not verify in Go (or vice versa), so both test suites read this file and assert against it:",
-        "  - Go:         internal/protocolv2/canonical_vectors_test.go and internal/clientcore/canonical_vectors_test.go",
+        "  - Go:         internal/protocolv2/canonical_vectors_test.go, internal/clientcore/canonical_vectors_test.go, and internal/clientlib/cryptocore/canonical_vectors_test.go",
         "  - TypeScript: client/web/src/lib/canonical-vectors.test.ts",
-        "If a value here changes, the wire format changed, and every already-issued signature over the old bytes stops verifying."
+        "If a value here changes, the wire format changed, and every already-issued signature over the old bytes stops verifying.",
+        "The wrappingKey, derivation, and wrappedKeys sections come from the web client's key hierarchy code, through client/web/scripts/client-lib-vectors.gen.test.ts (pnpm run generate:vectors)."
     ],
     "es384JwkCanonicalBody": [
         {
@@ -399,5 +400,394 @@
             "emoji": null
         }
     ],
-    "verificationCodeEmojis": "🐶 🐱 🐰 🦊 🐻 🐼 🐨 🦁 🐮 🐷 🐸 🐵 🐧 🐢 🐙 🦋 🍎 🍋 🍌 🍉 🍇 🍓 🍒 🍍 🥕 🌽 🍄 🍕 🍔 🍩 🧀 🥐 🌵 🌲 🌻 🌹 🍀 🍁 🌙 ⭐ 🌈 🔥 💧 ⚡ 🌍 ⛄ 🌊 🌋 🎈 🎁 🔑 🔔 🎸 🥁 📚 🔨 ⚓ 🚗 🚲 🚀 ⛵ 🏠 ⏰ 💡"
+    "verificationCodeEmojis": "🐶 🐱 🐰 🦊 🐻 🐼 🐨 🦁 🐮 🐷 🐸 🐵 🐧 🐢 🐙 🦋 🍎 🍋 🍌 🍉 🍇 🍓 🍒 🍍 🥕 🌽 🍄 🍕 🍔 🍩 🧀 🥐 🌵 🌲 🌻 🌹 🍀 🍁 🌙 ⭐ 🌈 🔥 💧 ⚡ 🌍 ⛄ 🌊 🌋 🎈 🎁 🔑 🔔 🎸 🥁 📚 🔨 ⚓ 🚗 🚲 🚀 ⛵ 🏠 ⏰ 💡",
+    "devicePublicKeys": [
+        {
+            "name": "device public keys",
+            "keys": {
+                "signP256": "c2lnbi1wMjU2LXZlYw",
+                "kaP256": "a2EtcDI1Ni12ZWM",
+                "signMldsa65": "bWxkc2E2NS12ZWM",
+                "kemMlkem768": "bWxrZW03NjgtdmVj"
+            },
+            "canonicalBody": "signP256=c2lnbi1wMjU2LXZlYw\nkaP256=a2EtcDI1Ni12ZWM\nsignMldsa65=bWxkc2E2NS12ZWM\nkemMlkem768=bWxrZW03NjgtdmVj\nv=1",
+            "hash": "SwJU7fdQdsx4QFaL6iJZTZ941uUB8C1MK4IFa2tqN4U"
+        }
+    ],
+    "attestationV2": [
+        {
+            "name": "passkey attestation v2",
+            "payload": {
+                "userId": "user-vec-1",
+                "credentialId": "cred-vec-2",
+                "credentialType": "passkey",
+                "credentialPublicKeyHash": "aGFzaC12ZWMtMw",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 2
+            },
+            "canonicalBody": "userId=user-vec-1\ncredentialId=cred-vec-2\ncredentialType=passkey\ncredentialPublicKeyHash=aGFzaC12ZWMtMw\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=2",
+            "message": "revaulter/v2/cred-attest\nuserId=user-vec-1\ncredentialId=cred-vec-2\ncredentialType=passkey\ncredentialPublicKeyHash=aGFzaC12ZWMtMw\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=2"
+        },
+        {
+            "name": "device attestation v2",
+            "payload": {
+                "userId": "user-vec-1",
+                "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+                "credentialType": "device",
+                "credentialPublicKeyHash": "SwJU7fdQdsx4QFaL6iJZTZ941uUB8C1MK4IFa2tqN4U",
+                "wrappedKeyEpoch": 3,
+                "createdAt": 1761300000,
+                "v": 2
+            },
+            "canonicalBody": "userId=user-vec-1\ncredentialId=AAECAwQFBgcICQoLDA0ODw\ncredentialType=device\ncredentialPublicKeyHash=SwJU7fdQdsx4QFaL6iJZTZ941uUB8C1MK4IFa2tqN4U\nwrappedKeyEpoch=3\ncreatedAt=1761300000\nv=2",
+            "message": "revaulter/v2/cred-attest\nuserId=user-vec-1\ncredentialId=AAECAwQFBgcICQoLDA0ODw\ncredentialType=device\ncredentialPublicKeyHash=SwJU7fdQdsx4QFaL6iJZTZ941uUB8C1MK4IFa2tqN4U\nwrappedKeyEpoch=3\ncreatedAt=1761300000\nv=2"
+        }
+    ],
+    "deviceLogin": [
+        {
+            "name": "device login",
+            "payload": {
+                "challenge": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+                "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+                "userId": "user-vec-1",
+                "v": 1
+            },
+            "canonicalBody": "challenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1",
+            "message": "revaulter/v2/device-login\nchallenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1"
+        }
+    ],
+    "deviceReauth": [
+        {
+            "name": "device reauth, update wrapped key",
+            "payload": {
+                "action": "update-wrapped-key",
+                "challenge": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+                "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+                "userId": "user-vec-1",
+                "v": 1
+            },
+            "canonicalBody": "action=update-wrapped-key\nchallenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1",
+            "message": "revaulter/v2/device-reauth\naction=update-wrapped-key\nchallenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1"
+        },
+        {
+            "name": "device reauth, delete credential",
+            "payload": {
+                "action": "delete-credential",
+                "challenge": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+                "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+                "userId": "user-vec-1",
+                "v": 1
+            },
+            "canonicalBody": "action=delete-credential\nchallenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1",
+            "message": "revaulter/v2/device-reauth\naction=delete-credential\nchallenge=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1"
+        }
+    ],
+    "deviceUnlockInfo": [
+        {
+            "name": "device unlock info",
+            "userId": "user-vec-1",
+            "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+            "info": "revaulter/v2/deviceUnlock\ncredentialId=AAECAwQFBgcICQoLDA0ODw\nuserId=user-vec-1\nv=1"
+        },
+        {
+            "name": "another user and credential",
+            "userId": "f3c0c2a4-1d6e-4c55-9a3e-0b8f2c1d7e90",
+            "credentialId": "_w8PDw8PDw8PDw8PDw8PDw",
+            "info": "revaulter/v2/deviceUnlock\ncredentialId=_w8PDw8PDw8PDw8PDw8PDw\nuserId=f3c0c2a4-1d6e-4c55-9a3e-0b8f2c1d7e90\nv=1"
+        }
+    ],
+    "pairingPayload": [
+        {
+            "name": "pairing payload",
+            "payload": {
+                "server": "https://vault.example.com",
+                "userId": "user-vec-1",
+                "sessionId": "oKGio6SlpqeoqaqrrK2urw",
+                "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+                "anchorFingerprint": "220a412a5d135da21fbe7b6b95c53f9ccfe9778e253f3f07995ea6c02d4c3009",
+                "v": 1
+            },
+            "canonicalBody": "server=https://vault.example.com\nuserId=user-vec-1\nsessionId=oKGio6SlpqeoqaqrrK2urw\nsecret=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8\nanchorFingerprint=220a412a5d135da21fbe7b6b95c53f9ccfe9778e253f3f07995ea6c02d4c3009\nv=1",
+            "text": "revaulter-pair:c2VydmVyPWh0dHBzOi8vdmF1bHQuZXhhbXBsZS5jb20KdXNlcklkPXVzZXItdmVjLTEKc2Vzc2lvbklkPW9LR2lvNlNscHFlb3FhcXJySzJ1cncKc2VjcmV0PUFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDgKYW5jaG9yRmluZ2VycHJpbnQ9MjIwYTQxMmE1ZDEzNWRhMjFmYmU3YjZiOTVjNTNmOWNjZmU5Nzc4ZTI1M2YzZjA3OTk1ZWE2YzAyZDRjMzAwOQp2PTE",
+            "link": "revaulter://pair/c2VydmVyPWh0dHBzOi8vdmF1bHQuZXhhbXBsZS5jb20KdXNlcklkPXVzZXItdmVjLTEKc2Vzc2lvbklkPW9LR2lvNlNscHFlb3FhcXJySzJ1cncKc2VjcmV0PUFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDgKYW5jaG9yRmluZ2VycHJpbnQ9MjIwYTQxMmE1ZDEzNWRhMjFmYmU3YjZiOTVjNTNmOWNjZmU5Nzc4ZTI1M2YzZjA3OTk1ZWE2YzAyZDRjMzAwOQp2PTE"
+        }
+    ],
+    "pairingMacKey": [
+        {
+            "name": "pairing mac key",
+            "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "sessionId": "oKGio6SlpqeoqaqrrK2urw",
+            "info": "revaulter/v2/pair/mac\nsessionId=oKGio6SlpqeoqaqrrK2urw\nv=1",
+            "macKey": "Km7KiAKK0IOA8qWw6vZOrZpmVPFEEJ97gjxRZztIZEs"
+        }
+    ],
+    "pairingTranscript": [
+        {
+            "name": "pairing hello transcript",
+            "transcript": {
+                "server": "https://vault.example.com",
+                "userId": "user-vec-1",
+                "sessionId": "oKGio6SlpqeoqaqrrK2urw",
+                "anchorFingerprint": "220a412a5d135da21fbe7b6b95c53f9ccfe9778e253f3f07995ea6c02d4c3009",
+                "credentialId": "AAECAwQFBgcICQoLDA0ODw",
+                "deviceName": "iPhone 17 Pro",
+                "signP256": "c2lnbi1wMjU2LXZlYw",
+                "kaP256": "a2EtcDI1Ni12ZWM",
+                "signMldsa65": "bWxkc2E2NS12ZWM",
+                "kemMlkem768": "bWxrZW03NjgtdmVj",
+                "v": 1
+            },
+            "message": "revaulter/v2/pair/hello\nserver=https://vault.example.com\nuserId=user-vec-1\nsessionId=oKGio6SlpqeoqaqrrK2urw\nanchorFingerprint=220a412a5d135da21fbe7b6b95c53f9ccfe9778e253f3f07995ea6c02d4c3009\ncredentialId=AAECAwQFBgcICQoLDA0ODw\ndeviceName=iPhone 17 Pro\nsignP256=c2lnbi1wMjU2LXZlYw\nkaP256=a2EtcDI1Ni12ZWM\nsignMldsa65=bWxkc2E2NS12ZWM\nkemMlkem768=bWxrZW03NjgtdmVj\nv=1",
+            "macKey": "Km7KiAKK0IOA8qWw6vZOrZpmVPFEEJ97gjxRZztIZEs",
+            "mac": "2xLiIu20xc1rdB8BeIGR5pG5JG6vsD87YWsd2FspjnE"
+        }
+    ],
+    "pairingNonce": [
+        {
+            "name": "pairing nonce and code",
+            "payload": {
+                "helloMac": "2xLiIu20xc1rdB8BeIGR5pG5JG6vsD87YWsd2FspjnE",
+                "nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+                "v": 1
+            },
+            "message": "revaulter/v2/pair/nonce\nhelloMac=2xLiIu20xc1rdB8BeIGR5pG5JG6vsD87YWsd2FspjnE\nnonce=YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8\nv=1",
+            "macKey": "Km7KiAKK0IOA8qWw6vZOrZpmVPFEEJ97gjxRZztIZEs",
+            "mac": "kTZA9fa43ixyt-6yabJMX4IXYzAKq2y7iRRm9qatXxk",
+            "code": "310299"
+        }
+    ],
+    "wrappingKey": [
+        {
+            "name": "without a password",
+            "userId": "vector-user-1",
+            "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "password": "",
+            "wrappingKey": "lk5lFzxysl7KBDy1xRDbuCHPtoUoXu-ZQOxV3ZRQJ_U"
+        },
+        {
+            "name": "with a password",
+            "userId": "vector-user-1",
+            "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "password": "correct horse battery staple",
+            "argon2id": {
+                "m": 8,
+                "t": 1,
+                "p": 1,
+                "salt": "EBESExQVFhcYGRobHB0eHw"
+            },
+            "wrappingKey": "mWWVfs3Nmz5Ab-XedlzsfWt2eAzI4plgw7PW19f8rN0"
+        },
+        {
+            "name": "with a non-ASCII password and parallel lanes",
+            "userId": "vector-user-2",
+            "secret": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+            "password": "pässwörd 🔑",
+            "argon2id": {
+                "m": 16,
+                "t": 2,
+                "p": 2,
+                "salt": "ICEiIyQlJicoKSorLC0uLw"
+            },
+            "wrappingKey": "wohngjW1-x9-X_KK0lwQdT3mG6tz2bb5LYYdS6zDELA"
+        }
+    ],
+    "derivation": [
+        {
+            "name": "first user",
+            "userId": "vector-user-1",
+            "primaryKey": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+            "requestEncXwingPublicKey": "TrxldfpVeNqVMbvNYrZ0ivpWRedH52g_I-VGcXqrHSMRrod9l2VA0TsUKSdI6zOBB5Ah8IEKZkqZ5dNfxkis9KaREjrMIDxp1wazCCM6THAd8-IjQsfNw5N_FtjEJoOq4zwA5tMfx8hCfeh3FmdM9cdloWEDn4iWWIFXN0R34Hpa_KQKm0y1tjZM1ve4o2clhQoKp4O5e2F-FxkZj9Ee-MKrfMKjrgQu2FR-uux5kazEZfUnyNVI0OwoQehVShJVVSiP2pNF63aLxqpJxOWSWReKabtB3so6iVyTDpaZcISQBTEpEWGHAEa3dJS4f9Ez4Tp1DzZenkWHBrHM6TJYOKpVZMIaNyBRSwYULnW9rBt56yi2MgIV2GcxcLaWfPHEo7Nfj2Rc7bJLg_SyptKHNPhEEAIpWvRS97dqXEc8bsVqxZtBL6gaqDFrGVGKK0V0Zjkd7sAdYMI3_eJSHopt9NU3SxuLB7ATZlgDnvI5smiC-NOdAuSaqRU4__hik3Nv9_B3VJss4NcgSnvHAXbJ-pCa_zDDZoWjM7CYDDxD6uU_OPdhs6KJSzwY4ElzZCtRxac5cuh6HonFk3pNtbUFpzRCk9cvBNRKq0WlCtkF74tf0Zc3TYeOg7p6NsoFLQCne-UxRvACl-ZpG6EOhZRw-VnIp1qsRUASEEK0UhJmLwjEu1Nu3jwN4pIgffLGzqsg_VmxrgsmufdZarROgnJw4KUJjpLCNyjBPqB49eMvHuih0ampCsNCOOd26nCNEWccm8MkrzERCfKsylagFltnD1wqs2zM76VFQIdigxAhPldQwZcQlOEOhwaZttQgzqiAGGuejcV6Icq8btFG-iw50gGfoqCzz0VCFSHJYiuReSMUTllHr2lPZWppMsjOSuvHZmwCH2N9YgGnJlUmqdivLpmzRiAse0yfwhG2iwCV6IYgg7F9nPyubzRTnSurnwkgv3Rc8lGPQmA1zkN02cMoAOWo1zY_gvwQO_YLXFUj2nVuTqAy4mYs-9eOYhtGCVucvpQ-YmMC5vQWfCwtJoNrnLh3CFYTSPF-OYFXM7V5vNcq7FMunEGiPTFbO3oQqKUptniatfLPQISKXUcWDWgQ0elUHAM4NIBbr6XPPjgi3ZFHUlIMrTnD4bui4WQ0ocMCvZIJMvpwHDuiEJmU-4XOVaCN0nBKiKWinOu9Uyi800lQnUCHfpE0K1peLDkHBCCDeCmNWCKt4_dkoQgOT6lcrvRYtRFRoDUO1KI7mVc9nFm255oxMBmcv4vNQZULR7I4nYcWKujGI3zLDoxCFbuEBHNUwAw_ugi-xEo1uANtKarIRwoQI9TC05OLRadH4UeWfGYbtJIke_jNT4ZMS9S_pdciFLWX4VDGWEtuP6x_GhORWRKikBjLjUy0b5StlhRWrzwcP6mxfPsICBpDEPG1cNQ57KwHXdPMDUsm7Lq-2_JVulNaJ9UIS7JiJ0RGeUFwbQcQoJM0lElnQxNAEVh3yQPItEHDuYFczUrGKewWBgQvlxxA0mIaJyZlR0QAuUMyCBW-5aIkSOEjt1tDsfdBwDf_tNtMdI0MiYQ9tiWI17X9-7uOCAT48t87RFHPN9IcWQGF-pDgsZPhsd6BaoqDEQ",
+            "operationKeys": [
+                {
+                    "keyLabel": "default",
+                    "algorithm": "A256GCM",
+                    "key": "EjEczOUspefN5cRItYqHqZu1N53_1B5iACO_kT9x6oU"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "aes-256-gcm",
+                    "key": "EjEczOUspefN5cRItYqHqZu1N53_1B5iACO_kT9x6oU"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "C20P",
+                    "key": "-ebDczEFmCwct2D8ifgCY0LkYIMfmpeqKmxjDOuddPg"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "XC20P",
+                    "key": "t-_ct0E132l69RT7FgxDrw4hmNhcoPBh8CrdmgJ66yI"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "xchacha20-poly1305",
+                    "key": "t-_ct0E132l69RT7FgxDrw4hmNhcoPBh8CrdmgJ66yI"
+                },
+                {
+                    "keyLabel": "backups.2026",
+                    "algorithm": "XC20P",
+                    "key": "v_l0sz00Nv-0m_lSstGciJ0AQXKi_532LQXFauQ6Gf4"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "unknown-alg",
+                    "key": "zCvxlE4x_qhup7i-U3-gfxOyMyVL2GDeOtwy917yWjc"
+                }
+            ],
+            "signingKeys": [
+                {
+                    "keyLabel": "default",
+                    "algorithm": "ES256",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "x": "sqslw2fq9KJEZZAVbeF1t2dyN4IwmoHyUqRYuFJe8pg",
+                        "y": "1D3klvn3J02PFXhpTJlRZye0tG8vi_gdUSckv30eYGI"
+                    },
+                    "thumbprint": "-oJxEebyknmVsXuDRXN6aEepmjCJHmYIPhxReP-dQ0o"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "Ed25519",
+                    "jwk": {
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "x": "JisgOviW9tVqtx7qLBktL6lAvSoIq6O3V7SMANDU2fk"
+                    },
+                    "thumbprint": "jVwVe0h5Kr9E6uT28rPzcApe6fYU_JR--IMHgCT_pBQ"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "Ed25519ph",
+                    "jwk": {
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "x": "mNlCV06aeu_65kQVqOVhPMCffNgmYXfvE7HUpQ3MgWg"
+                    },
+                    "thumbprint": "y47iqlFFN7UJ1-1pCVokEXnZ3tIt-AgLTzoVcmxPt0A"
+                },
+                {
+                    "keyLabel": "release+ci",
+                    "algorithm": "ES256",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "x": "I-Ql0Z5Mk4z6zYp94lJVU-mFySMfrn1b8TGbKm4prTM",
+                        "y": "rfY8E67yGBc4ha5nqbd5n9jCA3Uz_dVyL4bSeKawktM"
+                    },
+                    "thumbprint": "E2XRdWWArspTaGbAZ1KX4FE9ya7B3TxNvfpNNhOfYgM"
+                }
+            ]
+        },
+        {
+            "name": "second user",
+            "userId": "vector-user-2",
+            "primaryKey": "VVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3Q",
+            "requestEncXwingPublicKey": "OUcnRvM8p7yB84kEB_iFdVR6IrWS4YBt3Ze-kgoBcpwBZBKXTAaio7AwOOI-aCDKzcBp1vLF1oq1HTmOZby8oAuSsCo5MbRsZrcayMCTbVmTemouwCV16gpKndfPE3pws1IRWcywCQSPtsVqSmonBNAv8ohyIxh0bCEr6jF_Q0C1twhcMMB4hiMJqhaoPYEQP0a9yJZFOhFS5op3hmh42WELqAgeMUhwe6Ws0-W7Q4RUytO6ycmzkMxbZMQqsOvEDlymywxiBzyIOlHChSN3-eS2nzSX_nYMuQwEKlh5g3qFQVI_gJdZuMFDubgKj8hjejwJ1laKOeqMn3o6I5x_fECrfZAbXpAVxyQDAJRMH4VaQrZgttaxdlRPN3KG1sZK4ESv9XK01bXAhwvPvOg6rXG8_Jeo2eMbNXGCFgwSdjaD6HR6qQBEfkecM1isQcI0_dy8USCOunxYfmPKsnu26_MQRdg_tOeNr4yJtgRKmpgnr2gxr5nFAHpuNhRQ-wHA4zoUbuEiVvO71gtwswC-ouIcbbk2W_COH9I85flMydNnv1mmgqlSrXRNKLhCdIRFMLAf78XD1BStEQawuQcyv-c2eHYUUsmfyzGZ9Bg53MVKGqiHHJMl2BlvEbMP9eiqNKOKxgBPBio9hwIn1ntXbGYBKBMP4ualWNs4SwBkS9YffhpUAlpc5jAJBgNS8Kp_EhPM3yoeMsxlTPSsR_cxr_dVUMa74FdhodIIK-KdEpZNvTVWfGsko4CbLvB6yEcKCvsgtVo0eMtzzjUt5mlnUtSv33GtRTKG6sNnbla7EFIJCDwHFWJwpChaJlFZc2JedLU-Yxy-n6teW-Rw5QyIjvdvUdZipwAeuwBsh0aVgCugz2JMoJK3GxlrbVVZXcIVkxN7yvKL6eMhg9IBx3Vc9GBNrUxSbwurQ5SDMNYNLsOq_Rs4mgQ5BEVgiuhpLoknukvIQdVbwBdPTTRDj_Vp85UGd0kPG2i_iGAb5KgVPqiFRNlsx4a1YmXEDznGESFmrBfBc3d_eZOG3jAlMqlY3JA3thpiUllNtqhPgnGLRHE-fvFbaqFod8MUpGdO4MBtxoV-rtga38i5KdFUmoCVpayPRTeEPJK9I7vJSgURJCsa91iBy7tgPYNZhZYv_9pZGBG1ZkOgiapH4uYCtTEfdTBluLLM9kYB3ccrHEMDZbyyLgVGVhc9KdljjUp4zzwBP4vLqMABQsih5hODf4JA34uNKnJo4bydnkV112mattc1h3ugIgtNqqESRiIec7mKDjYsmmonR3A47NKsRhgi9evOAOQ-coEKCcEHZnJEXHF-zXSdqZG73cBSc9oJHalDDQlRG8cN09GEPEyvOtN2-TcRbmRhBwYLNPZ24tOJVTEn15AsOYefW5avuIdp9dxcb5ayReYONFcAjfWD3rCeOLZbHTW-vRNF27iaWot1h_EQlTSg9PtaF-Cn33ayAVW3zpnIkcQNMZa1bAlpexxOH-K-5GKxPyeVIBAy1LUdTQpYlmajGDWDVbtLHiSo2rxgfKVkoMPYDAiblgXxM4AHT4yVxbAUcEPMC8LuJszOA4vWbidROgb6GcLqaKOKil6nyuwTdX1cXyLqIcFnXOc5Vg",
+            "operationKeys": [
+                {
+                    "keyLabel": "default",
+                    "algorithm": "A256GCM",
+                    "key": "i2elpt26kSN7Uv4REXMQemDEstP2LJCBTfIHAu8uDX4"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "aes-256-gcm",
+                    "key": "i2elpt26kSN7Uv4REXMQemDEstP2LJCBTfIHAu8uDX4"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "C20P",
+                    "key": "crXkBjv7Ns008yi6HHQQUuyhXGNtJ_nnd1hjBTXIaEQ"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "XC20P",
+                    "key": "_eTruB253NclYRV9s8hT0sndPx5gS1WcUM4X2bgYcTg"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "xchacha20-poly1305",
+                    "key": "_eTruB253NclYRV9s8hT0sndPx5gS1WcUM4X2bgYcTg"
+                },
+                {
+                    "keyLabel": "backups.2026",
+                    "algorithm": "XC20P",
+                    "key": "2mcNQNTSBhg57ribnOYkGWN_TgrPiUby9aXoQ8pPJr8"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "unknown-alg",
+                    "key": "5wQB6Oxwf0uPyBuKeOGVt_tCLkdMdPBVRNFBJU89T3g"
+                }
+            ],
+            "signingKeys": [
+                {
+                    "keyLabel": "default",
+                    "algorithm": "ES256",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "x": "cUT8hqV_G8v_gJHCARzi63n5U3e3yVRr8T820bJbAZg",
+                        "y": "f-a-8wjQdYUS5d8poJjI5jbXAI1niuRnWdwrbHy2B2s"
+                    },
+                    "thumbprint": "Gpt7oyw07WDa46HvCmBRC_9XJo3PRUDjIRI9hV2P18w"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "Ed25519",
+                    "jwk": {
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "x": "UIdDw51JZgKhj51De-h2tpA6yeGYjRE3PgMcPOeEJZ0"
+                    },
+                    "thumbprint": "StYKXwMp5xRwxPXdsBCTVm5ZiNvaDuReJdu1JXzT4PE"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "Ed25519ph",
+                    "jwk": {
+                        "kty": "OKP",
+                        "crv": "Ed25519",
+                        "x": "tcf_9jRn4O0rLAe3A2St3mB48k0-xWWtFYAv1OMm6a8"
+                    },
+                    "thumbprint": "YbMFgPOGvrLeoSoOpRLg0nAiMqv-TL3ZBbM34iWh8KE"
+                },
+                {
+                    "keyLabel": "release+ci",
+                    "algorithm": "ES256",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-256",
+                        "x": "QiTC7-lA02z9425EZ8q4PIGZMho_1hJedAsmglit0e0",
+                        "y": "nVzqEKomuJ1JNLuNAQnWqs9kUEERBRr_eUMo5XMf_Iw"
+                    },
+                    "thumbprint": "D3pbSb8X1cETUU9vxMBjCB1aslbXtk5yLCwVD-A2PXw"
+                }
+            ]
+        }
+    ],
+    "wrappedKeys": [
+        {
+            "name": "without a password",
+            "userId": "vector-user-1",
+            "prfSecret": "m_n_0bEIhl9zskZPM6qYRiN1ILNqbecaqyLgfncQdiA",
+            "password": "",
+            "primaryKey": "aEOsUiYzwy7FvsDHz5jBwomQX8aBWTb9WYRrsewHnfE",
+            "anchorFingerprint": "aee0cff337cf3fc43a387b0ba34aead17f192dc871b31ca16bb62e0aeffe650e",
+            "wrappedPrimaryKey": "eyJ2IjoxLCJwYXNzd29yZFJlcXVpcmVkIjpmYWxzZSwibm9uY2UiOiJ2ckFKb2JyaGdmdEtUc19VIiwiY2lwaGVydGV4dCI6InJFYUhDeV80M3h3TUxCR0pMdnNMS2VxZWt4dDFVV3NEbkNha3U5NEJ2OHV6TUFuNlM5X0VqSTRNaDJQR25WWEQifQ",
+            "wrappedAnchorKey": "Y2lwaGVydGV4dD11SG1ENzhXOXRqRU1JNllSN2dack8zUjVJOFhwRVRqdlo0enJZLWhaRWdKZWFjTkZDZEExd01XTHJYRENBcUh5aWctdVUxYXNPZjR5eWVnSTg4X0s0UUpGc1d3dU5UcDBIakptUTFRNjA5V0Q2LWVncUxxREpGTWUwa21zQmxta3lqY2NBN3JLT0VOQ1ZIQUdIOGUzMzBsaS1qeUtiR0ZDTDI4WnNuYWpZUWNsOXZ2eFJtcDRRSFM1aXFaRTBIUm55THh6NmpPYjFULUJVU1BEYThoR2lHdVBBLVNUcU5WRzJ6dWlXTGQ4NzhzRy1TYjdVZWlubWNNREJGb2IydWpPOWE1ODg1OUE1aUdmZjkyTXJqdXo2NmVGS3pMZWo3bFZoaDlJZUN6dmVhLVpKYnhCMzB6U1lIR1B2TDNHaFkzWlluTVRTYU5JVGJpVGpfTUs0OXN0SkE1ekxac2g2dkRKS3lNZFUtZkoteDAKbm9uY2U9c01HOFVOWl8ydGV0TndHcAp2PTE"
+        },
+        {
+            "name": "with a password",
+            "userId": "vector-user-2",
+            "prfSecret": "CpQUvJQspSet9wOEOsOf-UZFc7JISBllqvanIZsZ-8g",
+            "password": "pässwörd 🔑",
+            "primaryKey": "7BpVYnVjD5tlL6n0SWZKDufNASeXivR-M69HxaQ2Gco",
+            "anchorFingerprint": "afe16a076f98083edd9486f4b9a5ea6088524a71943f2ea884b3210e32bb3377",
+            "wrappedPrimaryKey": "eyJ2IjoxLCJwYXNzd29yZFJlcXVpcmVkIjp0cnVlLCJub25jZSI6IlZVc2JYTGxoRWVDekZYaW8iLCJjaXBoZXJ0ZXh0IjoiVVN3d0JsckxfaXNQSFhLUnBSSGtVbm1FZC1NLV9pYklIUHFzS1ZiZ0ZKVGMtYTRlY0E0enpUVjdSWldkLThzZiIsImFyZ29uMmlkIjp7Im0iOjgsInQiOjEsInAiOjEsInNhbHQiOiJJNXpiTFVxWWVwV0FUS2FuVVpBd2RnIn19",
+            "wrappedAnchorKey": "Y2lwaGVydGV4dD15UkM5c3NjVDluZ1liN2FOMUUzckNfcGxSTlJGNDdkSHZSRHhaSUM4QUxTY0stLXpUbElIWGJob0dHaGF3SFFQUm5rdC10MElCY1lsSWpmUGpNamlZX2dZaUhMeXZ3b0U4aElhaWJIQU15QnJXRzFldzFfekgzM2N6LWJ2VUhXcFM1WXR5bVo1QXdUMTNjQ2FvV3pLbWNGVFN1cV9JWlg0elVIcHpDTUVyZnBHNWs4dE1RRXcwNm8tLXhPQlpnUm9HbkV1ZC1iVGR4Y2l1MVJ0U0xBREp2ZVptQlJ5RHFrN2I0bjZDR19ITWl3TnQxM08yTjlyRjBzRTYwMDFIQ0xSNERrQmtCU3RCUG5mZ3ROOWNtZWd3MGdiOEtPT0xVOUMyaWl4ODZLV1E5UktMaWhaRWJCOU4wamRRbjV5UEFsSUlJdmxGNU9Mck5PLXlIUjhPLW16TzRiMjhtcW1zSDk2cVljRWZxeUgzakkKbm9uY2U9VFF5TWI2Ql9yLVRsOEZ3cgp2PTE"
+        }
+    ]
 }

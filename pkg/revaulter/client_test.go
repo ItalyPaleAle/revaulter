@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
-	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -521,7 +520,7 @@ func TestOperationRespectsContext(t *testing.T) {
 		Timeout:   time.Minute,
 	})
 	require.Error(t, err)
-	require.True(t, errors.Is(err, context.Canceled), "expected a context error, got: %v", err)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // bigFromBytes converts a big-endian byte slice into a big.Int, for checking raw r||s signatures

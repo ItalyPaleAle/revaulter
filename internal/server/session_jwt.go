@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -22,8 +23,14 @@ const (
 	sessionClaimDisplayName = "displayName"
 	sessionClaimReady       = "ready"
 	sessionClaimSignupID    = "signupId"
-	// #nosec G101 -- This is the name of a claim, not a credential
+	// #nosec G101 -- not a credential
 	sessionClaimCredentialID = "credentialId"
+	// #nosec G101 -- not a credential
+	sessionClaimCredentialType = "credentialType"
+	sessionClaimTransport      = "transport"
+
+	sessionTransportCookie = "cookie"
+	sessionTransportBearer = "bearer"
 
 	// sessionClockSkew is the tolerance applied when validating session tokens' timestamps
 	sessionClockSkew = 2 * time.Minute
@@ -37,55 +44,67 @@ type authSessionToken struct {
 	// ID of the signup, for users that haven't finalized their signup yet
 	// These users aren't in the database until then, and the revaulter.signup actor with this ID holds their registration
 	SignupID string
-	// ID of the passkey the user signed in with
-	// Sessions issued by older versions don't have it
+	// ID of the passkey or device the user signed in with
 	CredentialID string
+	// Type of the credential the user signed in with, a protocolv2.CredentialType* constant
+	CredentialType string
+	// How the client sends the session token, sessionTransportCookie or sessionTransportBearer
+	Transport string
 }
 
-// newAuthSessionToken returns a session token for a user, who signed in with the passkey with the given ID
-func newAuthSessionToken(user *db.User, credentialID string, ttl time.Duration) (*authSessionToken, error) {
+// newAuthSessionToken returns a session token for a user, who signed in with the credential with the given ID and type
+// The caller sets the transport before signing the token
+func newAuthSessionToken(user *db.User, credentialID string, credentialType string, ttl time.Duration) (*authSessionToken, error) {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
 
 	return &authSessionToken{
-		UserID:       user.ID,
-		DisplayName:  user.DisplayName,
-		Ready:        user.Ready,
-		CredentialID: credentialID,
-		ExpiresAt:    time.Now().UTC().Add(ttl),
+		UserID:         user.ID,
+		DisplayName:    user.DisplayName,
+		Ready:          user.Ready,
+		CredentialID:   credentialID,
+		CredentialType: credentialType,
+		ExpiresAt:      time.Now().UTC().Add(ttl),
 	}, nil
 }
 
 // newSignupSessionToken returns a session token for a user that hasn't finalized their signup yet, who signed in with the passkey with the given ID
+// The caller sets the transport before signing the token
 func newSignupSessionToken(signup *actors.Signup, credentialID string, ttl time.Duration) *authSessionToken {
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
 
 	return &authSessionToken{
-		UserID:       signup.UserID,
-		DisplayName:  signup.DisplayName,
-		Ready:        false,
-		SignupID:     signup.WebAuthnUserID,
-		CredentialID: credentialID,
-		ExpiresAt:    time.Now().UTC().Add(ttl),
+		UserID:         signup.UserID,
+		DisplayName:    signup.DisplayName,
+		Ready:          false,
+		SignupID:       signup.WebAuthnUserID,
+		CredentialID:   credentialID,
+		CredentialType: protocolv2.CredentialTypePasskey,
+		ExpiresAt:      time.Now().UTC().Add(ttl),
 	}
 }
 
 func signAuthSessionToken(sess *authSessionToken) (string, error) {
+	err := sess.validateCredential()
+	if err != nil {
+		return "", err
+	}
+
 	builder := jwt.NewBuilder().
 		Subject(sess.UserID).
 		IssuedAt(time.Now().UTC()).
 		Expiration(sess.ExpiresAt).
 		Claim(sessionClaimUserID, sess.UserID).
 		Claim(sessionClaimDisplayName, sess.DisplayName).
-		Claim(sessionClaimReady, sess.Ready)
+		Claim(sessionClaimReady, sess.Ready).
+		Claim(sessionClaimCredentialID, sess.CredentialID).
+		Claim(sessionClaimCredentialType, sess.CredentialType).
+		Claim(sessionClaimTransport, sess.Transport)
 	if sess.SignupID != "" {
 		builder = builder.Claim(sessionClaimSignupID, sess.SignupID)
-	}
-	if sess.CredentialID != "" {
-		builder = builder.Claim(sessionClaimCredentialID, sess.CredentialID)
 	}
 	tok, err := builder.Build()
 	if err != nil {
@@ -134,13 +153,19 @@ func parseAuthSessionToken(token string) (*authSessionToken, error) {
 		}
 	}
 
-	// Sessions issued by older versions don't have the credential ID
-	var credentialID string
-	if parsed.Has(sessionClaimCredentialID) {
-		credentialID, err = jwt.Get[string](parsed, sessionClaimCredentialID)
-		if err != nil {
-			return nil, err
-		}
+	credentialID, err := jwt.Get[string](parsed, sessionClaimCredentialID)
+	if err != nil {
+		return nil, err
+	}
+
+	credentialType, err := jwt.Get[string](parsed, sessionClaimCredentialType)
+	if err != nil {
+		return nil, err
+	}
+
+	transport, err := jwt.Get[string](parsed, sessionClaimTransport)
+	if err != nil {
+		return nil, err
 	}
 
 	expiresAt, ok := parsed.Expiration()
@@ -148,20 +173,53 @@ func parseAuthSessionToken(token string) (*authSessionToken, error) {
 		return nil, errors.New("session token missing expiration")
 	}
 
-	return &authSessionToken{
-		UserID:       userID,
-		DisplayName:  displayName,
-		Ready:        ready,
-		SignupID:     signupID,
-		CredentialID: credentialID,
-		ExpiresAt:    expiresAt,
-	}, nil
+	sess := &authSessionToken{
+		UserID:         userID,
+		DisplayName:    displayName,
+		Ready:          ready,
+		SignupID:       signupID,
+		CredentialID:   credentialID,
+		CredentialType: credentialType,
+		Transport:      transport,
+		ExpiresAt:      expiresAt,
+	}
+	err = sess.validateCredential()
+	if err != nil {
+		return nil, err
+	}
+
+	return sess, nil
+}
+
+// validateCredential checks that the session records the credential the user signed in with, and how the token is sent
+func (sess *authSessionToken) validateCredential() error {
+	if sess.CredentialID == "" {
+		return errors.New("session token missing credential ID")
+	}
+
+	switch sess.CredentialType {
+	case protocolv2.CredentialTypePasskey, protocolv2.CredentialTypeDevice:
+		// All good
+	default:
+		return fmt.Errorf("session token has invalid credential type %q", sess.CredentialType)
+	}
+
+	switch sess.Transport {
+	case sessionTransportCookie, sessionTransportBearer:
+		// All good
+	default:
+		return fmt.Errorf("session token has invalid transport %q", sess.Transport)
+	}
+
+	return nil
 }
 
 func (s *Server) setSessionCookie(c *gin.Context, sess *authSessionToken) error {
 	if sess == nil {
 		return errors.New("session is nil")
 	}
+
+	sess.Transport = sessionTransportCookie
 
 	ttl := max(time.Until(sess.ExpiresAt), time.Second)
 	token, err := signAuthSessionToken(sess)
@@ -235,7 +293,7 @@ func computeAnchorFingerprint(user *db.User) string {
 	jwk, err := protocolv2.ParseECP384PublicJWKCanonicalBody(user.AnchorEs384PublicKey)
 	if err != nil {
 		slog.Warn("Failed to parse anchor ES384 JWK for fingerprint",
-			slog.String("user_id", user.ID),
+			slog.String("userId", user.ID),
 			slog.Any("error", err),
 		)
 		return ""

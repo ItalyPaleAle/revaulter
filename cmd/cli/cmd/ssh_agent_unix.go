@@ -165,7 +165,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 
 	log.Info("SSH agent listening",
 		slog.String("socket", f.SocketPath),
-		slog.String("key_label", f.KeyLabel),
+		slog.String("keyLabel", f.KeyLabel),
 		slog.String("comment", f.Comment),
 	)
 	fmt.Fprintf(os.Stderr, "export SSH_AUTH_SOCK=%s\n", shellQuote(f.SocketPath))
@@ -180,12 +180,12 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 				}
 
 				if isRetriableAcceptError(lErr) {
-					log.Warn("Retriable SSH agent accept error", slog.Any("err", lErr))
+					log.Warn("Retriable SSH agent accept error", slog.Any("error", lErr))
 					time.Sleep(100 * time.Millisecond)
 					continue
 				}
 
-				log.Error("SSH agent accept error", slog.Any("err", lErr))
+				log.Error("SSH agent accept error", slog.Any("error", lErr))
 				return
 			}
 
@@ -194,7 +194,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 				// ServeAgent always returns a non-nil error, including io.EOF when the client disconnects normally
 				rErr := agent.ServeAgent(a, conn)
 				if !errors.Is(rErr, net.ErrClosed) {
-					log.Debug("SSH agent connection closed", slog.Any("err", rErr))
+					log.Debug("SSH agent connection closed", slog.Any("error", rErr))
 				}
 			}()
 		}
@@ -336,7 +336,7 @@ func (a *revaulterSSHAgent) List() ([]*agent.Key, error) {
 	advertised, err := a.fetchSigningPubkey(ctx)
 	if err != nil {
 		// ServeAgent only reports a generic failure to the SSH client, so without this the reason is invisible to the operator
-		a.log.Error("Failed to list the signing key", slog.Any("err", err))
+		a.log.Error("Failed to list the signing key", slog.Any("error", err))
 		return nil, err
 	}
 
@@ -352,7 +352,7 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	// Sign only SSH logins and git signatures, so a forwarded agent can't get a signature over anything else, such as a release digest or a JWT
 	note, err := sshAgentSignNote(data, key, a.flags.Note)
 	if err != nil {
-		a.log.Error("Refusing to sign", slog.Any("err", err))
+		a.log.Error("Refusing to sign", slog.Any("error", err))
 		return nil, err
 	}
 
@@ -362,7 +362,7 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	advertised, err := a.validateSigningKey(ctx, key)
 	if err != nil {
 		// As in List, the SSH client only ever sees a generic failure
-		a.log.Error("Refusing to sign", slog.Any("err", err))
+		a.log.Error("Refusing to sign", slog.Any("error", err))
 		return nil, err
 	}
 
@@ -392,7 +392,7 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
 			a.log.Info("Waiting for browser confirmation",
 				slog.String("state", state),
-				slog.String("verification_code", cliutil.FormatVerificationCode(code)),
+				slog.String("verificationCode", cliutil.FormatVerificationCode(code)),
 			)
 		},
 	})
@@ -410,12 +410,12 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	// Comparing it against the advertised key catches a server that served one key to List() and relayed a signature from another
 	if signResp.SigningKeyID == "" {
 		err = errors.New("sign response does not report a signing key id - the server is running a version that is too old for this version of revaulter-cli")
-		a.log.Error("Refusing to return the signature", slog.Any("err", err))
+		a.log.Error("Refusing to return the signature", slog.Any("error", err))
 		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(signResp.SigningKeyID), []byte(advertised.KeyID)) != 1 {
 		err = fmt.Errorf("the browser signed with key %q but the server advertised key %q", signResp.SigningKeyID, advertised.KeyID)
-		a.log.Error("Refusing to return the signature", slog.Any("err", err))
+		a.log.Error("Refusing to return the signature", slog.Any("error", err))
 		return nil, err
 	}
 

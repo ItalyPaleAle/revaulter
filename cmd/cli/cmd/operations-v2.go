@@ -63,7 +63,7 @@ func (o *v2OperationCmd) Run(cmd *cobra.Command, args []string) error {
 	log.Info("Submitting request to server",
 		slog.String("server", o.flags.GetServer()),
 		slog.String("operation", o.Operation),
-		slog.String("key_label", o.flags.GetKeyLabel()),
+		slog.String("keyLabel", o.flags.GetKeyLabel()),
 		slog.String("algorithm", o.flags.GetAlgorithm()),
 	)
 

@@ -9,11 +9,17 @@ import {
     computeSigningKeyThumbprint,
     decryptRequestPayload,
     decryptTransportEnvelope,
+    deriveOperationKeyBytes,
     deriveRequestEncXwingKeyPair,
+    deriveSigningKeyPair,
+    deriveWrappingKey,
+    parseWrappedPrimaryKeyEnvelope,
     signSigningKeyPossession,
+    unwrapPrimaryKey,
 } from '$lib/crypto'
 import {
     anchorEs384JwkToString,
+    anchorFingerprint,
     attestationPayloadCanonicalBody,
     canonicalAttestationMessage,
     canonicalPubkeyBundleMessage,
@@ -22,6 +28,7 @@ import {
     canonicalWrappedKeyUpdateMessage,
     pubkeyBundlePayloadCanonicalBody,
     signingKeyPublicationPayloadCanonicalBody,
+    unwrapAnchorKey,
     wrappedKeyHash,
     wrappedKeyUpdatePayloadCanonicalBody,
 } from '$lib/crypto-anchor'
@@ -34,7 +41,7 @@ import { parseVerificationCode } from '$lib/verification-code'
 /**
  * Shared Go/TypeScript test vectors for every byte string both implementations must construct identically.
  *
- * The Go suites in internal/protocolv2/canonical_vectors_test.go and internal/clientcore/canonical_vectors_test.go read the same
+ * The Go suites in internal/protocolv2/canonical_vectors_test.go and internal/clientlib/cryptocore/canonical_vectors_test.go read the same
  * file, so a change to either implementation that is not mirrored in the other fails both test suites instead of
  * silently producing signatures or AEAD tags the other side cannot verify.
  *
@@ -258,5 +265,97 @@ describe('shared canonical vectors', () => {
             )
             expect(got).toEqual(emojis)
         })
+    })
+
+    describe('wrappingKey', () => {
+        it('has vectors', () => {
+            expect(vectors.wrappingKey.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.wrappingKey) {
+            it(tc.name, async () => {
+                const { wrappingKeyBytes } = await deriveWrappingKey({
+                    prfSecret: base64UrlToBytes(tc.secret),
+                    userId: tc.userId,
+                    password: tc.password || undefined,
+                    argon2idSalt: tc.argon2id ? base64UrlToBytes(tc.argon2id.salt) : undefined,
+                    argon2idCost: tc.argon2id,
+                })
+                expect(bytesToBase64Url(wrappingKeyBytes)).toBe(tc.wrappingKey)
+            })
+        }
+    })
+
+    describe('derivation', () => {
+        it('has vectors', () => {
+            expect(vectors.derivation.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.derivation) {
+            it(tc.name, async () => {
+                const primaryKey = base64UrlToBytes(tc.primaryKey)
+
+                const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: tc.userId, primaryKey })
+                expect(publicKeyB64).toBe(tc.requestEncXwingPublicKey)
+
+                for (const op of tc.operationKeys) {
+                    const key = await deriveOperationKeyBytes({
+                        userId: tc.userId,
+                        keyLabel: op.keyLabel,
+                        algorithm: op.algorithm,
+                        primaryKey,
+                    })
+                    expect(bytesToBase64Url(key)).toBe(op.key)
+                }
+
+                for (const sk of tc.signingKeys) {
+                    const { publicJwk } = await deriveSigningKeyPair({
+                        userId: tc.userId,
+                        keyLabel: sk.keyLabel,
+                        algorithm: sk.algorithm,
+                        primaryKey,
+                    })
+                    expect(publicJwk).toEqual(sk.jwk)
+                    expect(await computeSigningKeyThumbprint(publicJwk)).toBe(sk.thumbprint)
+                }
+            })
+        }
+    })
+
+    describe('wrappedKeys', () => {
+        it('has vectors', () => {
+            expect(vectors.wrappedKeys.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.wrappedKeys) {
+            it(tc.name, async () => {
+                const envelope = parseWrappedPrimaryKeyEnvelope(tc.wrappedPrimaryKey)
+                expect(envelope.passwordRequired).toBe(tc.password !== '')
+
+                const { wrappingKeyBytes } = await deriveWrappingKey({
+                    prfSecret: base64UrlToBytes(tc.prfSecret),
+                    userId: tc.userId,
+                    password: tc.password || undefined,
+                    argon2idSalt: envelope.argon2id ? base64UrlToBytes(envelope.argon2id.salt) : undefined,
+                    argon2idCost: envelope.argon2id,
+                })
+
+                const primaryKey = await unwrapPrimaryKey({
+                    wrapped: tc.wrappedPrimaryKey,
+                    wrappingKeyBytes,
+                    userId: tc.userId,
+                })
+                expect(bytesToBase64Url(primaryKey)).toBe(tc.primaryKey)
+
+                const anchor = await unwrapAnchorKey({
+                    wrapped: tc.wrappedAnchorKey,
+                    wrappingKeyBytes,
+                    userId: tc.userId,
+                })
+                expect(await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey)).toBe(
+                    tc.anchorFingerprint
+                )
+            })
+        }
     })
 })

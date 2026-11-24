@@ -24,11 +24,11 @@ Events are written through one of two paths:
 | `created_at` | INTEGER (Unix seconds) | no | When the audit row was written |
 | `event_type` | TEXT | no | `<area>.<verb>`: see the list below |
 | `outcome` | TEXT | no | `success` \| `failure` \| `denied` |
-| `auth_method` | TEXT | no | `session` \| `request_key` \| `request_oidc` (a JWT from a trusted OIDC issuer) \| `system` \| `none` (set on rows from handlers that run before any authentication is established, e.g. `auth.login_finish` failures) |
+| `auth_method` | TEXT | no | `session` \| `request_key` \| `request_oidc` (a JWT from a trusted OIDC issuer) \| `system` \| `none` (set on rows from handlers that run before any authentication is established, e.g. `auth.login_finish` failures and `auth.pairing_hello`) |
 | `actor_user_id` | TEXT | yes | The user who performed the action, NULL for unauthenticated failures and pure system events |
-| `target_user_id` | TEXT | yes | The user the action affects (often equal to `actor_user_id`). For a failed `auth.login_finish`, the user whose passkey was used (`actor_user_id` is NULL) |
+| `target_user_id` | TEXT | yes | The user the action affects (often equal to `actor_user_id`). For a failed `auth.login_finish` or `auth.device_login_finish`, the user whose passkey or device was used (`actor_user_id` is NULL) |
 | `signing_key_id` | TEXT | yes | Set for `signing_key.*` events |
-| `credential_id` | TEXT | yes | Set for `auth.credential_*` events and `auth.login_finish` |
+| `credential_id` | TEXT | yes | Set for `auth.credential_*`, `auth.wrapped_key_update`, `auth.login_finish`, `auth.device_login_finish`, `auth.pairing_hello`, and `auth.pairing_complete` events |
 | `request_state` | TEXT | yes | The v2 protocol request `state` for `request.*` events |
 | `http_request_id` | TEXT | yes | Correlates the audit row with the HTTP access log |
 | `client_ip` | TEXT | yes | NULL for system events |
@@ -56,10 +56,15 @@ Event types are named `<area>.<verb>`, with both parts in `snake_case`. Revaulte
 | `auth.request_oidc_issuer_delete` | User removes a trusted OIDC issuer. Metadata: same as `auth.request_oidc_issuer_add` |
 | `auth.allowed_ips_change` | User updates the list of allowed IPs. Metadata: `{oldCount, newCount}` |
 | `auth.display_name_change` | User updates their display name |
-| `auth.wrapped_key_update` | The wrapped primary key and anchor key change. Metadata: `{advanceEpoch}` (true when the change is a password change) |
+| `auth.wrapped_key_update` | A credential's wrapped primary key and anchor key change (one row per updated credential). Metadata: `{advanceEpoch}` (true when the change is a password change) |
 | `auth.credential_add_finish` | New passkey registered |
-| `auth.credential_rename` | Passkey renamed |
-| `auth.credential_delete` | Passkey deleted |
+| `auth.credential_rename` | Passkey or device renamed |
+| `auth.credential_delete` | Passkey or device deleted |
+| `auth.device_login_finish` | A device login attempt finishes: `outcome=success` when accepted, `outcome=failure` when rejected. If the attempt used one of a user's devices, `target_user_id` is set to that user and metadata `{deviceVerified}` is `true` when both signatures verified but a later check failed |
+| `auth.pairing_create` | User starts pairing a new device. Metadata: `{pairingSessionId}` on success |
+| `auth.pairing_hello` | New device sends its pairing hello (`auth_method=none`, `actor_user_id` is NULL, `target_user_id` is the user who started pairing). Metadata: `{pairingSessionId}` |
+| `auth.pairing_complete` | User completes pairing and registers the device. Metadata: `{pairingSessionId}` |
+| `auth.pairing_cancel` | User cancels pairing. Metadata: `{pairingSessionId}` |
 
 ### Requests
 

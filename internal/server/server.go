@@ -53,6 +53,9 @@ var (
 	// Rate limit for unauthenticated public signing key fetch
 	// 120 req/m
 	publicKeyRateLimitRPM = 120
+	// Rate limit for the new device's unauthenticated pairing status long-poll, per client IP
+	// 180 req/m
+	pairingPollRateLimitRPM = 120
 	// Rate limit for wrapped primary key delivery, per user
 	// 4 logins per 10 minutes
 	wrappedKeyRateLimit       = 4
@@ -310,6 +313,13 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	pairingPollRateLimiter, err := s.newRateLimitMiddleware(
+		"revaulter-pairing-poll",
+		actors.WithRate(pairingPollRateLimitRPM, time.Minute),
+	)
+	if err != nil {
+		return err
+	}
 
 	// v2 routes (WebAuthn + browser crypto flow)
 	v2RouteGroup := s.appRouter.Group("/v2")
@@ -353,6 +363,8 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2AuthGroup.POST("/register/finish", authRateLimiter, s.RouteV2AuthRegisterFinish)
 	v2AuthGroup.POST("/login/begin", authRateLimiter, s.RouteV2AuthLoginBegin)
 	v2AuthGroup.POST("/login/finish", authRateLimiter, s.RouteV2AuthLoginFinish)
+	v2AuthGroup.POST("/device/login/begin", authRateLimiter, s.MiddlewareMaxBodySize(maxDeviceLoginBodySize), s.RouteV2AuthDeviceLoginBegin)
+	v2AuthGroup.POST("/device/login/finish", authRateLimiter, s.MiddlewareMaxBodySize(maxDeviceLoginBodySize), s.RouteV2AuthDeviceLoginFinish)
 	v2AuthGroup.GET("/session", sessionReadyMw, userRateLimiter, s.RouteV2AuthSession)
 	v2AuthGroup.GET("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthPubkeyBundle)
 	v2AuthGroup.POST("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthSetPubkeyBundle)
@@ -371,6 +383,15 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2AuthGroup.POST("/credentials/rename", sessionReadyMw, userRateLimiter, s.RouteV2AuthRenameCredential)
 	v2AuthGroup.POST("/credentials/delete", sessionReadyMw, userRateLimiter, s.RouteV2AuthDeleteCredential)
 	v2AuthGroup.POST("/logout", sessionMw, userRateLimiter, s.RouteV2AuthLogout)
+	v2AuthGroup.POST("/pairing/create", sessionReadyMw, userRateLimiter, s.RouteV2PairingCreate)
+	v2AuthGroup.POST("/pairing/hello", authRateLimiter, s.MiddlewareMaxBodySize(maxPairingHelloBodySize), s.RouteV2PairingHello)
+	v2AuthGroup.GET("/pairing/:id", sessionReadyMw, userRateLimiter, s.RouteV2PairingGet)
+	v2AuthGroup.POST("/pairing/nonce", sessionReadyMw, userRateLimiter, s.RouteV2PairingNonce)
+	v2AuthGroup.POST("/pairing/complete", sessionReadyMw, userRateLimiter, s.RouteV2PairingComplete)
+	v2AuthGroup.POST("/pairing/cancel", sessionReadyMw, userRateLimiter, s.RouteV2PairingCancel)
+
+	// The new device's unauthenticated status long-poll has its own rate-limit
+	v2AuthGroup.POST("/pairing/device-status", pairingPollRateLimiter, s.MiddlewareMaxBodySize(maxPairingDeviceStatusBodySize), s.RouteV2PairingDeviceStatus)
 
 	// Add test routes if any
 	for _, addRoutes := range testRoutes {
@@ -479,6 +500,7 @@ func (s *Server) startAppServer(ctx context.Context) error {
 	// WriteTimeout is intentionally left unset because long-polling and NDJSON streaming routes legitimately hold the response open for minutes
 	s.appSrv = &http.Server{
 		Addr:              net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)),
+		BaseContext:       func(_ net.Listener) context.Context { return ctx },
 		MaxHeaderBytes:    1 << 20,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

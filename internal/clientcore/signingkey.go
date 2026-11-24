@@ -8,7 +8,6 @@ import (
 	"crypto/elliptic"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"net/http"
 	"net/url"
 
@@ -135,12 +134,12 @@ func parseSigningPubkeyResponse(resp *SigningPubkeyResponse) (*SigningKey, error
 		}
 
 		// Convert raw uncompressed point (04 || x || y) to *ecdsa.PublicKey
-		raw := ecdhPub.Bytes()
-		key.PublicKey = &ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(raw[1:33]),
-			Y:     new(big.Int).SetBytes(raw[33:65]),
+		ecdsaPub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), ecdhPub.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("parse ES256 public key: %w", err)
 		}
+
+		key.PublicKey = ecdsaPub
 
 	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgEd25519ph:
 		jwk, err := protocolv2.ParseEd25519SigningJWK(resp.JWK)

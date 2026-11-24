@@ -92,7 +92,7 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 	defer func() {
 		rErr := dir.remove()
 		if rErr != nil {
-			s.log.Warn("Failed to delete the temporary directory, which may still contain the decrypted contents", slog.String("dir", dir.path), slog.Any("err", rErr))
+			s.log.Warn("Failed to delete the temporary directory, which may still contain the decrypted contents", slog.String("dir", dir.path), slog.Any("error", rErr))
 		}
 	}()
 
@@ -191,7 +191,7 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 			sErr := s.saveIfChanged()
 			if sErr != nil {
 				// A failed save must not take the editor down: the user may still be able to fix the problem and save again
-				s.log.Error("Failed to save the file", slog.Any("err", sErr))
+				s.log.Error("Failed to save the file", slog.Any("error", sErr))
 			}
 		}
 	}

@@ -308,9 +308,9 @@ The server stores the anchor public keys.
 The anchor signs:
 
 - The public key bundle: the account's static X-Wing request public key, together with the anchor public keys
-- An attestation for each passkey, covering the credential ID and a hash of the credential's public key
+- An attestation for each passkey and device, covering the credential ID and a hash of the credential's public key
 - Signing key publications, which tie a published signing key ID to the account
-- Updates of a passkey's wrapped keys, such as after a password change, covering hashes of the new wrapped blobs
+- Updates of a credential's wrapped keys, such as after a password change, covering hashes of the new wrapped blobs
 
 Each signed message starts with a fixed prefix (`revaulter/v2/pubkey-bundle\n`, `revaulter/v2/cred-attest\n`, `revaulter/v2/signing-key-publication\n`, or `revaulter/v2/wrapped-key-update\n`), so a signature made for one purpose can't be used for another.
 
@@ -459,10 +459,10 @@ The optional password also goes into each wrapper's key, so the password is effe
 
 Behavior when the password is set, changed, or removed:
 
-- Only the wrapper of the credential used to make the change is updated
-- Other credentials keep their existing wrapper, so they keep unlocking with the password they had before, or with no password
-- To update another credential, sign in with it, unlock it with its current password, and change the password again from that session
-- A credential added while signed in is wrapped with the current session passkey's password and inherits its epoch, so a credential added from a stale passkey is also marked stale
+- The wrapper of the credential used to make the change is updated, along with any paired devices verified against the user's anchor
+- Other passkeys keep their existing wrapper (wrapping for a passkey requires its PRF secret), so they keep unlocking with their previous password, or no password
+- To update another passkey, sign in with it, unlock it with its current password, and change the password again from that session
+- A credential added while signed in is wrapped with the current session credential's password and inherits its epoch, so a credential added from a stale passkey is also marked stale
 
 > ⚠️ **Warning:** Changing the password doesn't revoke the old password on other passkeys. Anyone who has one of those passkeys and knows its old password can still unlock the primary key. If a password may have leaked, change it while signed in with each passkey, and delete any passkey you can't update.
 >
@@ -484,6 +484,161 @@ flowchart TD
 ```
 
 This means you don't need every passkey at hand to change the password, at the cost of the old password staying valid on passkeys that haven't been updated.
+
+## Device credentials
+
+Native apps can't use passkeys because every Revaulter server has its own domain.
+
+Instead, each app install gets a device credential. On iOS/macOS, that's four keys created in the Secure Enclave, which can't be exported.
+
+| Key | Algorithm | Used to |
+| --- | --- | --- |
+| `signP256` | ECDSA P-256 | Sign in and confirm sensitive actions |
+| `signMldsa65` | ML-DSA-65 | Sign in and confirm sensitive actions |
+| `kaP256` | ECDH P-256 | Unwrap keys (classical half of MLKEM768-P256) |
+| `kemMlkem768` | ML-KEM-768 | Unwrap keys (post-quantum half of MLKEM768-P256) |
+
+Like a passkey, each device stores its own wrapped copies of the `primaryKey` and anchor key, protected by the same optional password.
+
+Devices are added only by [pairing](#pairing). An account must always keep at least one passkey.
+
+The anchor attestation of a device covers this hash of its public keys:
+
+```text
+credentialPublicKeyHash = base64url(SHA-256(
+  "revaulter/v2/device-public-keys\n" ||
+  "signP256={signP256}\nkaP256={kaP256}\nsignMldsa65={signMldsa65}\nkemMlkem768={kemMlkem768}\nv=1"
+))
+```
+
+### Device wrapper
+
+Because the Secure Enclave on iOS and macOS does not support WebAuthn PRF or X25519, device wrappers use the `MLKEM768-P256` hybrid KEM (`draft-ietf-hpke-pq`, `draft-irtf-cfrg-hybrid-kems`). Wrapping uses only the device's public keys, while unwrapping requires both private keys inside the Secure Enclave.
+
+```text
+pk           = kemMlkem768 || kaP256
+(kemCt, ss)  = MLKEM768-P256.Encapsulate(pk)
+
+deviceSecret = HKDF-SHA-256(
+  IKM  = ss
+  salt = empty
+  info = "revaulter/v2/deviceUnlock\n"
+       + "credentialId={credentialId}\n"
+       + "userId={userId}\nv=1"
+  len  = 32 bytes
+)
+```
+
+`kemCt` is the ML-KEM-768 ciphertext concatenated with the ephemeral P-256 public key (1,153 bytes). To decapsulate, the device runs ML-KEM-768 and P-256 ECDH (using the 32-byte x-coordinate of the shared point) in the Secure Enclave and combines both secrets with the `MLKEM768-P256` SHA3-256 combiner.
+
+`deviceSecret` replaces `prfSecret` in [wrapping key derivation](#wrapping-key-derivation), and the stored envelope includes `kemCt`:
+
+```json
+{
+  "v": 1,
+  "kind": "device",
+  "passwordRequired": false,
+  "kemCt": "<base64url, 1153 bytes>",
+  "nonce": "<base64url, 12 bytes>",
+  "ciphertext": "<base64url, 48 bytes>"
+}
+```
+
+- Unwrapping requires both the P-256 and ML-KEM-768 shared secrets
+- The KEM combiner binds the ciphertext and P-256 public key, and HKDF `info` binds `credentialId` and `userId`, preventing cross-credential replay
+- Because wrapping uses only public keys, password changes can re-wrap all paired devices in the same `POST /v2/auth/update-wrapped-key` request
+- Clients only wrap keys for device public keys verified via an anchor attestation or a pairing MAC, so the server cannot substitute its own keys
+
+### Device login
+
+To sign in, a device signs a single-use 32-byte server challenge (valid for 60 seconds) with both signing keys:
+
+```text
+message = "revaulter/v2/device-login\n"
+        + "challenge={base64url(challenge)}\n"
+        + "credentialId={credentialId}\n"
+        + "userId={userId}\nv=1"
+```
+
+The P-256 signature is raw `r || s` over SHA-256 of the message, and the ML-DSA-65 signature uses an empty context. Both signatures must verify.
+
+Device sessions confirm sensitive actions with the same two keys instead of a passkey assertion, signing a single-use 60-second server challenge bound to the action:
+
+```text
+message = "revaulter/v2/device-reauth\n"
+        + "action={action}\n"
+        + "challenge={base64url(challenge)}\n"
+        + "credentialId={credentialId}\n"
+        + "userId={userId}\nv=1"
+```
+
+The app reuses the biometric context from unlocking, avoiding a second prompt while preventing a stolen session token from authorizing sensitive actions on its own.
+
+## Pairing
+
+To add a new device, an already signed-in client pairs with it through the server. The signed-in client displays an out-of-band payload containing a random 32-byte `secret` that is never sent to the server:
+
+```text
+payload = "revaulter-pair:" + base64url(
+  "server={server}\nuserId={userId}\nsessionId={sessionId}\nsecret={secret}\nanchorFingerprint={fingerprint}\nv=1"
+)
+link    = "revaulter://pair/" + base64url(...)
+
+macKey = HKDF-SHA-256(IKM = secret, salt = empty, info = "revaulter/v2/pair/mac\nsessionId={sessionId}\nv=1", len = 32)
+```
+
+The new device pins `anchorFingerprint` from the payload instead of trusting the server on first connection.
+
+```mermaid
+sequenceDiagram
+    participant E as Signed-in client
+    participant S as Server
+    participant D as New device
+
+    E->>S: start pairing session
+    E-->>D: payload (QR code, link, or text)
+    Note over D: pin anchor, generate device keys
+    D->>S: hello (public keys, signatures, MAC)
+    S-->>E: hello
+    Note over E: verify MAC and signatures
+    E->>S: nonce and MAC
+    S-->>D: nonce and MAC
+    Note over E,D: derive and compare 6-digit code
+    Note over E: wrap primaryKey and anchor key, sign attestation
+    E->>S: complete
+    D->>S: device login
+```
+
+Both device signatures and the hello MAC cover the same transcript, binding the device's keys to the pairing session:
+
+```text
+transcript = "revaulter/v2/pair/hello\n"
+           + "server={server}\nuserId={userId}\nsessionId={sessionId}\nanchorFingerprint={fingerprint}\n"
+           + "credentialId={credentialId}\ndeviceName={deviceName}\n"
+           + "signP256={signP256}\nkaP256={kaP256}\nsignMldsa65={signMldsa65}\nkemMlkem768={kemMlkem768}\nv=1"
+
+helloMac = HMAC-SHA-256(macKey, transcript)
+```
+
+The server verifies the signatures, and the signed-in client verifies both the signatures and `helloMac`. The signed-in client then generates a random 32-byte nonce, and both sides derive a 6-digit verification code:
+
+```text
+nonceBody = "helloMac={base64url(helloMac)}\nnonce={base64url(nonce)}\nv=1"
+nonceMac  = HMAC-SHA-256(macKey, "revaulter/v2/pair/nonce\n" || nonceBody)
+code      = first 4 bytes of HMAC-SHA-256(macKey, "revaulter/v2/pair/code\n" || nonceBody), big-endian, mod 10^6
+```
+
+Choosing the nonce after receiving `helloMac` commits the device's keys first, so an attacker who captures the payload cannot grind keys to match the code.
+
+After the user confirms the codes match, the signed-in client wraps the `primaryKey` and anchor key for the device and signs its anchor attestation:
+
+```text
+"revaulter/v2/cred-attest\n"
++ "userId={userId}\ncredentialId={credentialId}\ncredentialType=device\n"
++ "credentialPublicKeyHash={credentialPublicKeyHash}\nwrappedKeyEpoch={epoch}\ncreatedAt={unix seconds}\nv=2"
+```
+
+The server verifies the attestation against the anchor and the hello before storing the device. Like a new passkey, the device is wrapped with the current credential's password and inherits its `wrappedKeyEpoch`. The server never sees `secret`, the verification code, the password, or any unwrapped key.
 
 ## Request encryption path
 
@@ -591,15 +746,20 @@ Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byt
 | Request payload AEAD | AES-256-GCM |
 | Response transport key agreement | X-Wing (ML-KEM-768 and X25519) |
 | Response transport AEAD | AES-256-GCM |
+| Device key encapsulation | MLKEM768-P256 (ML-KEM-768 and ECDH P-256, Secure Enclave) |
+| Device login and confirmation | ECDSA P-256 and ML-DSA-65 (Secure Enclave), both required |
+| Pairing authentication | HMAC-SHA-256 (derived from the pairing secret via HKDF-SHA-256) |
 
 ## Security properties and consequences
 
 - The server cannot perform user cryptographic operations because it never has the unwrapped `primaryKey`
 - The server can't substitute its own request keys for an account's, because clients check that the public key bundle is signed by the anchor they pinned
 - The server can create forged requests, but it can't know the requester's verification code, so approve a request only when its code matches the one shown by the requester
-- A session cookie alone can't change who can send requests or delete a passkey's keys: replacing wrapped keys, deleting passkeys, changing the allowed IPs, regenerating the request key, changing the request authentication methods, and adding or removing a trusted OIDC issuer all require a fresh passkey assertion with user verification
+- A session cookie or token alone can't change who can send requests or delete credentials: replacing wrapped keys, deleting credentials, changing allowed IPs, regenerating the request key, changing request authentication methods, and adding or removing a trusted OIDC issuer all require a fresh passkey assertion with user verification (or device signatures in a device session)
 - Registering a passkey and signing in require user verification (a PIN or biometric), so a stolen security key isn't enough to sign in
 - A passkey change or password change normally requires only re-wrapping, not re-encrypting application data
 - A successful unwrap authenticates the wrapper contents, the passkey-derived PRF input, and the optional password in one step
 - Wrapping keys, static request keys, transport keys, and operation keys each use their own HKDF `info` string, so they are independent of each other
 - The user ID and request metadata are part of the AAD or the HKDF `info`, so keys and ciphertexts can't be reused across contexts
+- Device key unwrapping requires both the P-256 and ML-KEM-768 shared secrets, and device authentication requires both P-256 and ML-DSA-65 signatures
+- The server can't register a rogue device because clients only wrap keys for device keys authenticated by a pairing MAC or an anchor attestation

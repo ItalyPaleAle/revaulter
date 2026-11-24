@@ -22,8 +22,9 @@ const (
 
 	// Set by the session middleware for users that haven't finalized their signup yet, to the ID of the signup
 	contextKeySignupID = "SignupID"
-	// Set by the session middleware to the ID of the passkey the user signed in with, when the session records it
-	contextKeyCredentialID = "CredentialID" // #nosec G101 -- This is the name of a context key, not a credential
+	// Set by the session middleware to the ID and type of the passkey or device the user signed in with
+	contextKeyCredentialID   = "CredentialID"   // #nosec G101 -- not a credential
+	contextKeyCredentialType = "CredentialType" // #nosec G101 -- not a credential
 
 	// Set by the request middlewares to the method the credential was authenticated with, as a db.AuditAuthMethod
 	contextKeyRequestAuthMethod = "RequestAuthMethod"
@@ -44,9 +45,16 @@ func (s *Server) sessionCookieFor(c *gin.Context) (name, path string) {
 
 func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Try bearer token first, then fall back to cookie
+		// Try bearer token when Authorization is sent
+		var usedTransport string
 		token := getBearerToken(c)
-		if token == "" {
+		switch {
+		case token != "":
+			usedTransport = sessionTransportBearer
+		case c.GetHeader("Authorization") != "":
+			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User is not authenticated"))
+			return
+		default:
 			cookieName, _ := s.sessionCookieFor(c)
 			var err error
 			token, err = c.Cookie(cookieName)
@@ -54,6 +62,8 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 				AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User is not authenticated"))
 				return
 			}
+
+			usedTransport = sessionTransportCookie
 		}
 
 		// Parse the session token and validate it
@@ -62,6 +72,11 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 			if err != nil {
 				_ = c.Error(fmt.Errorf("session token parse error: %w", err))
 			}
+			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User session is invalid or expired"))
+			return
+		}
+
+		if sess.Transport != usedTransport {
 			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User session is invalid or expired"))
 			return
 		}
@@ -79,9 +94,8 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 		if sess.SignupID != "" {
 			c.Set(contextKeySignupID, sess.SignupID)
 		}
-		if sess.CredentialID != "" {
-			c.Set(contextKeyCredentialID, sess.CredentialID)
-		}
+		c.Set(contextKeyCredentialID, sess.CredentialID)
+		c.Set(contextKeyCredentialType, sess.CredentialType)
 	}
 }
 

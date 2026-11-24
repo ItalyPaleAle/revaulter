@@ -9,13 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"golang.org/x/net/http2"
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
@@ -258,18 +255,27 @@ func NewHTTPClient(log *slog.Logger, server string, insecure bool, noH2C bool, u
 		userAgent = DefaultUserAgent
 	}
 
-	transport := &http2.Transport{
-		IdleConnTimeout:  90 * time.Second,
-		WriteByteTimeout: 30 * time.Second,
+	// TLS connections use HTTP/2 only
+	// Plain HTTP connections use h2c with prior knowledge, or HTTP/1.1 when h2c is disabled
+	protocols := &http.Protocols{}
+	switch {
+	case serverURL.Scheme == "http" && !noH2C:
+		protocols.SetUnencryptedHTTP2(true)
+	case serverURL.Scheme == "http":
+		protocols.SetHTTP1(true)
+	default:
+		protocols.SetHTTP2(true)
 	}
-	if serverURL.Scheme == "http" && !noH2C {
-		if log != nil {
-			log.Warn("Server URL uses the 'http://' scheme: traffic is unencrypted and integrity checks can be bypassed by a network attacker")
-		}
-		transport.AllowHTTP = true
-		transport.DialTLSContext = func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-			return net.Dial(network, addr)
-		}
+
+	transport := &http.Transport{
+		IdleConnTimeout: 90 * time.Second,
+		HTTP2: &http.HTTP2Config{
+			WriteByteTimeout: 30 * time.Second,
+		},
+		Protocols: protocols,
+	}
+	if serverURL.Scheme == "http" && log != nil {
+		log.Warn("Server URL uses the 'http://' scheme: traffic is unencrypted and integrity checks can be bypassed by a network attacker")
 	}
 	if insecure {
 		if log != nil {

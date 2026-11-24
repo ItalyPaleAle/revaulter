@@ -171,8 +171,8 @@ func (c *trustCmd) pinFingerprint(ctx context.Context, log *slog.Logger, verify 
 
 		log.Info("Anchor pinned",
 			slog.String("server", c.Server),
-			slog.String("user_id", c.UserID),
-			slog.String("trust_store", path),
+			slog.String("userId", c.UserID),
+			slog.String("trustStore", path),
 		)
 	}
 
@@ -253,8 +253,8 @@ func (c *trustCmd) pinOnFirstUse(ctx context.Context, log *slog.Logger) error {
 	fmt.Fprintf(os.Stderr, "Anchor pinned for %s (user %s)\nTrust store: %s\n", c.Server, resp.UserID, path)
 	log.Info("Anchor pinned",
 		slog.String("server", c.Server),
-		slog.String("user_id", resp.UserID),
-		slog.String("trust_store", path),
+		slog.String("userId", resp.UserID),
+		slog.String("trustStore", path),
 	)
 
 	return nil

@@ -72,27 +72,6 @@ type operationRequestBody struct {
 	EncryptedPayload      string `json:"encryptedPayload"`
 }
 
-const maxStateLength = 128
-
-// validState checks that state is safe to use as a URL path segment without redirecting credentials to another endpoint
-func validState(state string) bool {
-	if state == "" || len(state) > maxStateLength {
-		return false
-	}
-
-	for i := range len(state) {
-		ch := state[i]
-		switch {
-		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '-', ch == '_':
-			// Allowed character
-		default:
-			return false
-		}
-	}
-
-	return true
-}
-
 // normalizeRequest validates and canonicalizes req so client AAD matches the canonical values stored by the server
 func normalizeRequest(req Request) (Request, error) {
 	switch req.Operation {
@@ -224,7 +203,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	} else if err != nil {
 		return nil, err
 	}
-	if !res.Pending || !validState(res.State) {
+	if !res.Pending || !protocolv2.IsPathSafeID(res.State) {
 		return nil, errors.New("invalid create response")
 	}
 
@@ -241,7 +220,7 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 		return nil, errors.New("missing pending request")
 	}
 
-	if !validState(pending.State) {
+	if !protocolv2.IsPathSafeID(pending.State) {
 		return nil, errors.New("invalid request state")
 	}
 

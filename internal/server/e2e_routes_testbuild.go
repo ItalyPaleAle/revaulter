@@ -142,6 +142,7 @@ func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
 func init() {
 	authRateLimitRPM = 10_000
 	userRateLimitRPM = 10_000
+	pairingPollRateLimitRPM = 10_000
 
 	token := strings.TrimSpace(os.Getenv("REVAULTER_E2E_TOKEN"))
 	if token == "" {
@@ -399,7 +400,7 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 	}
 
 	// Create a new session token
-	sess, err := newAuthSessionToken(user, "e2e-cred-"+req.UserID, config.Get().SessionTimeout)
+	sess, err := newAuthSessionToken(user, "e2e-cred-"+req.UserID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
@@ -410,7 +411,8 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 
 // e2eSendSession signs a session token and sends it in the response of /__e2e__/seed-session
 func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
-	// Sign the session token
+	// Sign the session token, which the tests send as a cookie
+	sess.Transport = sessionTransportCookie
 	token, err := signAuthSessionToken(sess)
 	if err != nil {
 		AbortWithErrorJSON(c, err)

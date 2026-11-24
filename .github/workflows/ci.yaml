@@ -108,6 +108,11 @@ jobs:
         with:
           version-file: .golangci-lint-version
 
+      # This doesn't require macOS runner
+      - name: Check gomobile bindings
+        run: |
+          make check-mobile-bindings
+
       - name: Check for known vulnerabilities
         run: |
           make vulncheck
@@ -189,6 +194,7 @@ jobs:
       - name: Run backend tests
         env:
           TEST_DATABASE_DSN: ${{ matrix.database-dsn }}
+          TEST_POSTGRES_DSN: ${{ matrix.db == 'postgres' && matrix.database-dsn || '' }}
         run: |
           make test
 

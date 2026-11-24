@@ -289,8 +289,8 @@ func (s *Server) RouteV2RequestResult(c *gin.Context) {
 			logging.LogFromContext(ctx).WarnContext(ctx,
 				"Long-poll subscription evicted by a newer caller for the same state",
 				slog.String("state", state),
-				slog.String("user_id", user.ID),
-				slog.String("client_ip", c.ClientIP()),
+				slog.String("userId", user.ID),
+				slog.String("clientIp", c.ClientIP()),
 			)
 			c.JSON(http.StatusAccepted, protocolv2.RequestResultResponse{
 				State:   state,

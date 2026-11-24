@@ -428,7 +428,9 @@ Exactly one of `confirm` or `cancel` must be `true`. When confirming, `responseE
 
 ## Auth endpoints (`/v2/auth`)
 
-Authentication and user management endpoints. Registration and login endpoints are public, all others require an authenticated session.
+Authentication and user management endpoints. Registration, login, device login, and the pairing endpoints called by the new device (`/v2/auth/pairing/hello` and `/v2/auth/pairing/device-status`) are public. All other endpoints require an authenticated session.
+
+Web sessions use a cookie. Native apps receive a session token from device login and send it as `Authorization: Bearer <sessionToken>`.
 
 ### Registration
 
@@ -560,6 +562,67 @@ Complete login with the WebAuthn assertion response.
 
 When `wrappedKeyStale` is `true`, the password was changed while signed in with a different passkey, so this passkey's wrapped key still uses the old password. See [Cryptography architecture](/docs/crypto-architecture/).
 
+### Device login
+
+Native apps sign in with a device credential added via [pairing](#device-pairing), signing a server challenge with both their P-256 and ML-DSA-65 keys. See [Cryptography architecture](/docs/crypto-architecture/#device-credentials).
+
+Device sessions also use those keys instead of a passkey to confirm sensitive actions (see [Passkey confirmation](#passkey-confirmation)).
+
+#### `POST /v2/auth/device/login/begin`
+
+Start a device login. Returns a 60-second challenge even if the user or device does not exist.
+
+**Request body:**
+
+```json
+{
+  "userId": "<uuid>",
+  "credentialId": "<base64url, 16 bytes>"
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "challengeId": "<uuid>",
+  "challenge": "<base64url, 32 bytes>",
+  "expiresAt": 1713200060
+}
+```
+
+#### `POST /v2/auth/device/login/finish`
+
+Complete a device login.
+
+**Request body:**
+
+```json
+{
+  "challengeId": "<uuid>",
+  "credentialId": "<base64url>",
+  "signatureP256": "<base64url, 64 bytes>",
+  "signatureMldsa65": "<base64url, 3309 bytes>"
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "authenticated": true,
+  "sessionToken": "<token>",
+  "sessionExpiresAt": 1713200300,
+  "userId": "<uuid>",
+  "wrappedPrimaryKey": "<base64url>",
+  "wrappedAnchorKey": "<base64url>",
+  "credentialWrappedKeyEpoch": 1,
+  "wrappedKeyStale": false
+}
+```
+
+Call `GET /v2/auth/session` with `sessionToken` to fetch session details. Returns `401 Unauthorized` if the credential or signatures are invalid, `409 Conflict` if the challenge expired or was already used, and `429 Too Many Requests` under the same per-user rate limit as passkey logins.
+
 ### Session management
 
 #### `GET /v2/auth/session`
@@ -677,15 +740,39 @@ To confirm an action, get a challenge with `POST /v2/auth/reauth/begin`, run a W
 
 Each confirmation is for one action and can be used once. Starting a new one cancels the previous one.
 
+In a device session, `POST /v2/auth/reauth/begin` omits `options`, and the device signs the confirmation with both of its signing keys instead. The signed message is `revaulter/v2/device-reauth\n` followed by these lines, separated by `\n`:
+
+```text
+action=<action>
+challenge=<challenge>
+credentialId=<the device's credentialId>
+userId=<user ID>
+v=1
+```
+
+The P-256 signature is raw `r || s` over SHA-256 of the message, and the ML-DSA-65 signature uses an empty context. Send both in the `reauth` field:
+
+```json
+{
+  "reauth": {
+    "challengeId": "<uuid>",
+    "signatureP256": "<base64url, 64 bytes>",
+    "signatureMldsa65": "<base64url, 3309 bytes>"
+  }
+}
+```
+
+Device challenges expire after 60 seconds and are bound to the session's device.
+
 Requests without a valid confirmation are rejected, and recorded in the [audit log](/advanced/audit-events/) with `outcome=denied`:
 
-- `403 Forbidden` when the confirmation is missing or the passkey can't be verified
+- `403 Forbidden` when the confirmation is missing or fails verification
 - `400 Bad Request` when the confirmation was started for a different action
 - `409 Conflict` when the confirmation expired or was already used
 
 #### `POST /v2/auth/reauth/begin`
 
-Start a passkey confirmation for an action.
+Start a confirmation for an action.
 
 **Request body:**
 
@@ -706,7 +793,7 @@ Start a passkey confirmation for an action.
 }
 ```
 
-For `update-wrapped-key`, they only allow the passkey you signed in with.
+For `update-wrapped-key`, `options` only allow the passkey you signed in with. `options` is omitted for device sessions.
 
 ### Signup finalization
 
@@ -917,7 +1004,7 @@ Update the user's display name. The same limits apply as at registration.
 
 #### `POST /v2/auth/update-wrapped-key`
 
-Update the wrapped primary key and wrapped anchor key of the passkey you signed in with, for example after setting, changing, or removing the password. Requires a [passkey confirmation](#passkey-confirmation) with that same passkey.
+Update the wrapped primary key and wrapped anchor key of the passkey or device you signed in with, for example after setting, changing, or removing the password. Requires a [confirmation](#passkey-confirmation) with that same passkey or device.
 
 **Request body:**
 
@@ -933,8 +1020,8 @@ Update the wrapped primary key and wrapped anchor key of the passkey you signed 
 }
 ```
 
-- `credentialId` must be the passkey you signed in with
-- `wrappedPrimaryKey` and `wrappedAnchorKey` are both required, and must be valid envelopes
+- `credentialId` must be the passkey or device you signed in with
+- `wrappedPrimaryKey` and `wrappedAnchorKey` are both required, and must be valid envelopes. For a device, `wrappedPrimaryKey` must be a device envelope
 - `signatureEs384` and `signatureMldsa87` are the user's anchor signatures over the message `revaulter/v2/wrapped-key-update\n` followed by these lines, separated by `\n`:
 
   ```text
@@ -942,11 +1029,29 @@ Update the wrapped primary key and wrapped anchor key of the passkey you signed 
   credentialId=<credentialId>
   wrappedPrimaryKeyHash=<base64url SHA-256 of wrappedPrimaryKey>
   wrappedAnchorKeyHash=<base64url SHA-256 of wrappedAnchorKey>
-  challenge=<challenge of the passkey confirmation>
+  challenge=<challenge of the confirmation>
   v=1
   ```
 
 - Set `advanceEpoch` to `true` when the password changes, so the user's other passkeys are marked as stale
+
+To re-wrap other paired devices in the same request (for example on a password change), include a `devices` array with up to 100 entries:
+
+```json
+{
+  "devices": [
+    {
+      "credentialId": "<device credentialId>",
+      "wrappedPrimaryKey": "<base64url>",
+      "wrappedAnchorKey": "<base64url>",
+      "signatureEs384": "<base64url>",
+      "signatureMldsa87": "<base64url>"
+    }
+  ]
+}
+```
+
+Each entry uses the same signature format and confirmation challenge, with that device's `credentialId` and wrapper hashes. All credentials in the request are updated atomically.
 
 **Response:** `200 OK`
 
@@ -956,26 +1061,51 @@ Update the wrapped primary key and wrapped anchor key of the passkey you signed 
 }
 ```
 
+Returns `409 Conflict` while a passkey is being added or a device is being paired.
+
 ### Credential management
 
 #### `GET /v2/auth/credentials`
 
-List all WebAuthn credentials for the authenticated user.
+List all passkeys and devices for the authenticated user.
 
 **Response:** `200 OK`
 
 ```json
 [
   {
-    "id": "<base64url>",
+    "id": "<uuid>",
+    "credentialId": "<base64url>",
+    "type": "passkey",
     "displayName": "YubiKey 5",
     "wrappedKeyEpoch": 1,
     "wrappedKeyStale": false,
     "createdAt": 1713100000,
     "lastUsedAt": 1713200000
+  },
+  {
+    "id": "<uuid>",
+    "credentialId": "<base64url>",
+    "type": "device",
+    "displayName": "Alice's iPhone",
+    "wrappedKeyEpoch": 1,
+    "wrappedKeyStale": false,
+    "createdAt": 1713150000,
+    "lastUsedAt": 1713200000,
+    "publicKeys": {
+      "signP256": "<base64url>",
+      "kaP256": "<base64url>",
+      "signMldsa65": "<base64url>",
+      "kemMlkem768": "<base64url>"
+    },
+    "attestationPayload": "<canonical body>",
+    "attestationSignatureEs384": "<base64url>",
+    "attestationSignatureMldsa87": "<base64url>"
   }
 ]
 ```
+
+Rename and delete take `id`, while `update-wrapped-key` takes `credentialId`. Clients must verify a device's anchor attestation before wrapping keys for it.
 
 #### `POST /v2/auth/credentials/add/begin`
 
@@ -1055,7 +1185,7 @@ Rename a credential.
 
 #### `POST /v2/auth/credentials/delete`
 
-Delete a credential. The user must have at least one remaining credential. Requires a [passkey confirmation](#passkey-confirmation).
+Delete a credential. The account must keep at least one passkey. Requires a [passkey confirmation](#passkey-confirmation).
 
 **Request body:**
 
@@ -1063,6 +1193,199 @@ Delete a credential. The user must have at least one remaining credential. Requi
 {
   "id": "<id from GET /v2/auth/credentials>",
   "reauth": { "...passkey confirmation..." }
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true
+}
+```
+
+Returns `409 Conflict` if deleting the credential would leave no passkey on the account.
+
+### Device pairing
+
+Pairing registers a native app's device credential from an already signed-in client:
+
+1. The signed-in client starts a session and displays a pairing payload (QR code, link, or text)
+2. The new device submits its public keys in a `hello` message
+3. The signed-in client verifies the `hello` and sends a random `nonce`
+4. Both clients derive and display a 6-digit verification code. Once the user confirms they match, the signed-in client wraps the account keys and completes the session
+
+See [Cryptography architecture](/docs/crypto-architecture/#pairing) for the cryptographic details.
+
+Each user can have one active pairing session at a time, valid for 5 minutes. Password changes are blocked while a session is open. The new device is unauthenticated during pairing and identifies the session by `userId` and `sessionId`.
+
+Session `status` progresses through `created`, `hello`, `nonce`, and `completed` (or `canceled` / `expired`). Status endpoints support long-polling via `knownStatus`: when set, the server holds the request until `status` changes, the session expires, or the connection closes.
+
+#### `POST /v2/auth/pairing/create`
+
+Start a pairing session, replacing any existing session for the user.
+
+**Request body:**
+
+```json
+{
+  "server": "https://revaulter.example.com"
+}
+```
+
+`server` is the server URL included in the pairing payload (`https://`, or `http://` for loopback addresses).
+
+**Response:** `200 OK`
+
+```json
+{
+  "sessionId": "<base64url, 16 bytes>",
+  "expiresAt": 1713200300
+}
+```
+
+Returns `409 Conflict` while a passkey registration is in progress.
+
+#### `POST /v2/auth/pairing/hello`
+
+Submit the new device's public keys, signatures, and MAC (up to 16 KiB). Public endpoint called by the new device.
+
+**Request body:**
+
+```json
+{
+  "userId": "<uuid>",
+  "sessionId": "<base64url>",
+  "hello": {
+    "deviceName": "Alice's iPhone",
+    "credentialId": "<base64url, 16 bytes>",
+    "publicKeys": {
+      "signP256": "<base64url>",
+      "kaP256": "<base64url>",
+      "signMldsa65": "<base64url>",
+      "kemMlkem768": "<base64url>"
+    },
+    "signatureP256": "<base64url>",
+    "signatureMldsa65": "<base64url>",
+    "mac": "<base64url>"
+  }
+}
+```
+
+The server verifies both signatures, and the signed-in client verifies `mac`.
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true
+}
+```
+
+Returns `404 Not Found` if the session doesn't exist, or `409 Conflict` if a hello was already submitted or the session is no longer open.
+
+#### `GET /v2/auth/pairing/:id`
+
+Get the session status and, once received, the device's hello. Pass `?knownStatus=<status>` (for example `?knownStatus=created`) to long-poll until the status changes.
+
+**Response:** `200 OK`
+
+```json
+{
+  "sessionId": "<base64url>",
+  "status": "hello",
+  "expiresAt": 1713200300,
+  "hello": { "...as sent to /v2/auth/pairing/hello..." }
+}
+```
+
+#### `POST /v2/auth/pairing/nonce`
+
+Submit the pairing nonce after verifying the device's hello.
+
+**Request body:**
+
+```json
+{
+  "sessionId": "<base64url>",
+  "nonce": "<base64url, 32 bytes>",
+  "nonceMac": "<base64url, 32 bytes>"
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "ok": true
+}
+```
+
+#### `POST /v2/auth/pairing/device-status`
+
+Get the session status and, once set, the nonce. Public endpoint called by the new device. Omit `knownStatus` to return immediately.
+
+**Request body:**
+
+```json
+{
+  "userId": "<uuid>",
+  "sessionId": "<base64url>",
+  "knownStatus": "hello"
+}
+```
+
+**Response:** `200 OK`
+
+```json
+{
+  "status": "nonce",
+  "expiresAt": 1713200300,
+  "nonce": "<base64url>",
+  "nonceMac": "<base64url>"
+}
+```
+
+#### `POST /v2/auth/pairing/complete`
+
+Register the paired device after the user confirms the verification codes match.
+
+**Request body:**
+
+```json
+{
+  "sessionId": "<base64url>",
+  "displayName": "Alice's iPhone",
+  "wrappedPrimaryKey": "<base64url>",
+  "wrappedAnchorKey": "<base64url>",
+  "attestationPayload": "<canonical body>",
+  "attestationSignatureEs384": "<base64url>",
+  "attestationSignatureMldsa87": "<base64url>"
+}
+```
+
+`displayName` is optional and defaults to `deviceName` from the hello. The anchor attestation must cover this device's keys, use a `createdAt` timestamp within 2 minutes, and carry the session's `credentialWrappedKeyEpoch`.
+
+**Response:** `200 OK`
+
+```json
+{
+  "id": "<uuid>",
+  "credentialId": "<base64url>"
+}
+```
+
+Returns `409 Conflict` if the session is not in the `nonce` state.
+
+#### `POST /v2/auth/pairing/cancel`
+
+Cancel the pairing session.
+
+**Request body:**
+
+```json
+{
+  "sessionId": "<base64url>"
 }
 ```
 
@@ -1272,7 +1595,8 @@ An external verifier receives a message, a detached signature (64 bytes), and th
 Requests over a rate limit get `429 Too Many Requests`, with a `Retry-After` header in seconds:
 
 - `/v2/request/*` and the public signing key endpoints are limited per client IP address
-- Login and registration (`/v2/auth/register/*` and `/v2/auth/login/*`) are limited per client IP address
+- Registration, login, device login, and `/v2/auth/pairing/hello` are limited per client IP address
+- `/v2/auth/pairing/device-status` has a separate per-IP limit to accommodate long-polling
 - The other `/v2/auth/*` and `/v2/api/*` endpoints, which need a session, are limited per user
 
 IPv6 clients are counted by their /64 prefix.
