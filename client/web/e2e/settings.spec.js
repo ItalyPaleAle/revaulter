@@ -78,6 +78,15 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         await page.goBack()
         expect(new URL(page.url()).hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        // Unknown paths, including ones under /settings, go back to the list
+        for (const hash of ['#/unknown', '#/settings/unknown']) {
+            await page.evaluate((h) => {
+                window.location.hash = h
+            }, hash)
+            await expect.poll(() => new URL(page.url()).hash).toBe('#/')
+            await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+        }
     } finally {
         await auth.passkey.dispose()
     }

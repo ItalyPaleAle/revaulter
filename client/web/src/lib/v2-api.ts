@@ -1,5 +1,6 @@
 import ndjson from '$lib/ndjson'
 import { Request, ResponseNotOkError } from '$lib/request'
+import { RequestQueue } from '$lib/request-queue'
 import type {
     V2AddCredentialBeginResponse,
     V2AuditEventsResponse,
@@ -185,6 +186,13 @@ export async function v2Logout() {
     return res.data
 }
 
+// Calls on single pending requests share a queue, so a large backlog or a bulk action stays within the server's per-user rate limit (120 requests per minute)
+const pendingRequestQueue = new RequestQueue({
+    concurrency: 4,
+    retryBudgetMs: 120_000,
+    defaultRetryAfterMs: 1000,
+})
+
 /** Lists the currently pending requests assigned to the signed-in user */
 export async function v2List() {
     const res = await Request<V2PendingRequestItem[]>('/v2/api/list')
@@ -193,7 +201,7 @@ export async function v2List() {
 
 /** Fetches full details for a single pending request */
 export async function v2GetRequest(state: string) {
-    const res = await Request<V2RequestDetail>(`/v2/api/request/${state}`)
+    const res = await pendingRequestQueue.run(() => Request<V2RequestDetail>(`/v2/api/request/${state}`))
     return res.data
 }
 
@@ -210,15 +218,20 @@ export async function v2Confirm(
         body.publicKey = publicKey
     }
 
-    const res = await Request<{ confirmed: boolean }>('/v2/api/confirm', {
-        postData: body,
-    })
+    // A 429 from the rate limiter means the server didn't process the request, so retrying it can't confirm twice
+    const res = await pendingRequestQueue.run(() =>
+        Request<{ confirmed: boolean }>('/v2/api/confirm', {
+            postData: body,
+        })
+    )
     return res.data
 }
 
 /** Cancels a pending request without returning any encrypted result payload */
 export async function v2Cancel(state: string) {
-    const res = await Request<{ canceled: boolean }>('/v2/api/confirm', { postData: { state, cancel: true } })
+    const res = await pendingRequestQueue.run(() =>
+        Request<{ canceled: boolean }>('/v2/api/confirm', { postData: { state, cancel: true } })
+    )
     return res.data
 }
 

@@ -9,6 +9,7 @@ import Logo from '$components/Logo.svelte'
 import PendingApprovalsView from '$components/PendingApprovalsView.svelte'
 import SettingsRoute from '$components/SettingsRoute.svelte'
 
+import { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import { setReadyViewContext } from '$lib/ready-context'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
@@ -112,6 +113,12 @@ let {
     userId,
 }: Props = $props()
 
+// Kept here rather than in the list, so the cards keep their state while Settings is open
+const pendingRequestCards = new PendingRequestCards()
+$effect(() => {
+    pendingRequestCards.retain(pendingItems.map((item) => item.state))
+})
+
 setReadyViewContext({
     get allowedIpsText() {
         return allowedIpsText
@@ -131,6 +138,7 @@ setReadyViewContext({
     get pendingItems() {
         return pendingItems
     },
+    pendingRequestCards,
     get primaryKey() {
         return primaryKey
     },

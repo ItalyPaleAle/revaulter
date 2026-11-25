@@ -173,7 +173,7 @@ type Config struct {
 	OIDCAllowPrivateAddresses bool `env:"OIDCALLOWPRIVATEADDRESSES" yaml:"oidcAllowPrivateAddresses"`
 
 	// Timeout for sessions before having to authenticate again, as a Go duration.
-	// This cannot be more than 1 hour.
+	// This must be between 1 minute and 1 hour.
 	// +default 5m
 	SessionTimeout time.Duration `env:"SESSIONTIMEOUT" yaml:"sessionTimeout"`
 
@@ -377,8 +377,8 @@ func (c *Config) Validate(logger *slog.Logger) error {
 	}
 
 	// Check for invalid values
-	if c.SessionTimeout < time.Second || c.SessionTimeout > time.Hour {
-		return errors.New("config entry key 'sessionTimeout' is invalid: must be between 1s and 1h")
+	if c.SessionTimeout < time.Minute || c.SessionTimeout > time.Hour {
+		return errors.New("config entry key 'sessionTimeout' is invalid: must be between 1m and 1h")
 	}
 	if c.RequestTimeout < time.Second {
 		return errors.New("config entry key 'requestTimeout' is invalid: must be greater than 1s")

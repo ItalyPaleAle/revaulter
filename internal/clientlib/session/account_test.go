@@ -39,6 +39,11 @@ type fakeServer struct {
 	tokens  map[string]bool
 	logins  int
 	counter int
+
+	// Lifetime and clock for issued session tokens
+	// Default to 5 minutes and time.Now
+	sessionTTL time.Duration
+	now        func() time.Time
 }
 
 func newFakeAccount(t *testing.T, password string) (*fakeServer, *Account) {
@@ -131,10 +136,18 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.counter++
 		token := fmt.Sprintf("token-%d", f.counter)
 		f.tokens[token] = true
+		now := time.Now
+		if f.now != nil {
+			now = f.now
+		}
+		ttl := 5 * time.Minute
+		if f.sessionTTL > 0 {
+			ttl = f.sessionTTL
+		}
 		writeJSON(http.StatusOK, protocolv2.DeviceLoginFinishResponse{
 			Authenticated:             true,
 			SessionToken:              token,
-			SessionExpiresAt:          time.Now().Add(5 * time.Minute).Unix(),
+			SessionExpiresAt:          now().Add(ttl).Unix(),
 			UserID:                    testUserID,
 			WrappedPrimaryKey:         f.wrapped.WrappedPrimaryKey,
 			WrappedAnchorKey:          f.wrapped.WrappedAnchorKey,
@@ -232,6 +245,85 @@ func TestAccountSessionEndedByServer(t *testing.T) {
 		assert.True(t, res.LoggedIn)
 		assert.Equal(t, 2, f.loginCount())
 	})
+}
+
+type testClock struct {
+	lock sync.Mutex
+	now  time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	return c.now
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.lock.Lock()
+	c.now = c.now.Add(d)
+	c.lock.Unlock()
+}
+
+func TestAccountShortSession(t *testing.T) {
+	f, account := newFakeAccount(t, "")
+
+	// Use the shortest sessionTimeout the server accepts, starting on a whole second because the server reports expiry in Unix seconds
+	clock := &testClock{now: time.Unix(time.Now().Unix(), 0)}
+	account.cfg.Now = clock.Now
+	f.lock.Lock()
+	f.now = clock.Now
+	f.sessionTTL = time.Minute
+	f.lock.Unlock()
+
+	watch := func() ([]string, error) {
+		var seen []string
+		err := account.WatchRequests(t.Context(), func(item *cryptocore.RequestSummary) error {
+			seen = append(seen, item.State)
+			return nil
+		})
+		return seen, err
+	}
+
+	_, err := account.Unlock(t.Context(), "")
+	require.NoError(t, err)
+	require.Equal(t, 1, f.loginCount())
+	assert.True(t, account.HasSession())
+
+	// Before the refresh window, foreground calls reuse the token
+	clock.Advance(20 * time.Second)
+	_, err = account.ListRequests(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.loginCount())
+
+	// Within 30s of expiry, the token is still usable for watching without logging in again
+	clock.Advance(20 * time.Second)
+	assert.True(t, account.HasSession())
+	seen, err := watch()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"stream-item"}, seen)
+	assert.Equal(t, 1, f.loginCount())
+
+	// A foreground call with device keys loaded renews the token before it expires
+	_, err = account.ListRequests(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.loginCount())
+
+	// While locked, the renewed token is still used, without logging in again, until it expires
+	account.Lock()
+	clock.Advance(45 * time.Second)
+	assert.True(t, account.HasSession())
+	_, err = account.ListRequests(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.loginCount())
+
+	// Once the token has expired, watching and foreground calls report sign-out
+	clock.Advance(15 * time.Second)
+	assert.False(t, account.HasSession())
+	_, err = watch()
+	require.ErrorIs(t, err, ErrSignedOut)
+	_, err = account.ListRequests(t.Context())
+	require.ErrorIs(t, err, ErrSignedOut)
+	assert.Equal(t, 2, f.loginCount())
 }
 
 func TestAccountUnlockPassword(t *testing.T) {

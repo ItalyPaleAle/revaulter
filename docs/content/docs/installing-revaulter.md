@@ -67,7 +67,7 @@ In a container, mount the file at `/etc/revaulter/config.yaml`.
 | `bind` | `REVAULTER_BIND` | `0.0.0.0` | Address/interface to bind to |
 | `disableSignup` | `REVAULTER_DISABLESIGNUP` | `null` | Controls account creation. If unset, only the first account can be created. Set to `true` to disable account creation, or to `false` to let anyone who can reach the server create an account |
 | `oidcAllowPrivateAddresses` | `REVAULTER_OIDCALLOWPRIVATEADDRESSES` | `false` | Allow fetching the discovery documents and JWKS of [trusted OIDC issuers](/docs/oidc-authentication/) from private, loopback, and link-local addresses, which are refused by default. Enable it only if your issuers are on a private network, and you trust every user who can configure issuers |
-| `sessionTimeout` | `REVAULTER_SESSIONTIMEOUT` | `5m` | Session duration before re-authentication is required (max: `1h`) |
+| `sessionTimeout` | `REVAULTER_SESSIONTIMEOUT` | `5m` | Session duration before re-authentication is required (min: `1m`, max: `1h`) |
 | `requestTimeout` | `REVAULTER_REQUESTTIMEOUT` | `5m` | Default timeout for requests. Each request can set its own timeout, up to `24h` |
 | `trustedProxies` | `REVAULTER_TRUSTEDPROXIES` | | List of IPs or CIDRs of proxies whose `X-Forwarded-*` headers are trusted (comma-separated in the env var) |
 | `trustedRequestIdHeader` | `REVAULTER_TRUSTEDREQUESTIDHEADER` | | Header to trust as request ID (e.g. `X-Request-ID`, `CF-Ray`) |

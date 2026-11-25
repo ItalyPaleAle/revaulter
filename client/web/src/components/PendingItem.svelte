@@ -6,6 +6,7 @@ import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import LoadingSpinner from '$components/LoadingSpinner.svelte'
 
+import type { PendingRequestCard } from '$lib/pending-request-cards.svelte'
 import { findRequestDetailMismatch } from '$lib/request-details'
 import {
     buildResponseEnvelope,
@@ -19,6 +20,8 @@ import { verificationCodeFormat } from '$lib/verification-code-format.svelte'
 
 interface Props {
     bulkAction?: { id: number; action: 'confirm' | 'cancel' } | null
+    // State of this card, which outlives the component
+    card: PendingRequestCard
     // When set, the request can be declined but not confirmed
     confirmBlocked?: boolean
     item: V2PendingRequestItem
@@ -31,6 +34,7 @@ interface Props {
 
 let {
     bulkAction = null,
+    card,
     confirmBlocked = false,
     item,
     now,
@@ -40,67 +44,64 @@ let {
     onRemoved,
 }: Props = $props()
 
-let working = $state(false)
-let localStatus = $state<string>('pending')
-let error = $state<string | null>(null)
-let detail = $state<V2RequestDetail | null>(null)
-let payloadState = $state<PayloadState>({ status: 'loading' })
 // Re-verify fetched details whenever the streamed list item updates
 let payload = $derived.by((): PayloadState => {
-    if (payloadState.status === 'ready' && findRequestDetailMismatch(item, payloadState.req, userId) !== null) {
+    const loaded = card.payloadState
+    if (loaded.status === 'ready' && findRequestDetailMismatch(item, loaded.req, userId) !== null) {
         return { status: 'invalid', message: DETAIL_MISMATCH_MESSAGE }
     }
-    return payloadState
+    return loaded
 })
-let payloadLoad: Promise<PayloadState> | null = null
-let removeTimer: ReturnType<typeof setTimeout> | null = null
 // A bulk action issued before this item was mounted targeted the requests listed at the time, so it must not apply to this one
 let handledBulkActionId = $state(untrack(() => bulkAction?.id ?? 0))
 
 $effect(() => {
     if (
-        localStatus === '_processing' ||
-        localStatus === 'confirmed' ||
-        localStatus === 'canceled' ||
-        localStatus === '_failed'
+        card.localStatus === '_processing' ||
+        card.localStatus === 'confirmed' ||
+        card.localStatus === 'canceled' ||
+        card.localStatus === '_failed'
     ) {
         return
     }
-    localStatus = item.status
+    card.localStatus = item.status
 })
 
+// The functions below can still be running after the card is unmounted, so they read the props they need before awaiting, and keep their results in card
+
 async function ensureDetail() {
-    if (detail) {
-        return detail
+    if (card.detail) {
+        return card.detail
     }
-    detail = await v2GetRequest(item.state)
-    return detail
+    card.detail = await v2GetRequest(item.state)
+    return card.detail
 }
 
 function loadPayload(): Promise<PayloadState> {
-    if (!payloadLoad) {
-        payloadState = { status: 'loading' }
-        payloadLoad = decryptPayload().then((res) => {
-            payloadState = res
+    if (!card.payloadLoad) {
+        card.payloadState = { status: 'loading' }
+        card.payloadLoad = decryptPayload().then((res) => {
+            card.payloadState = res
             // Don't cache transient fetch errors so retry can fetch again
             if (res.status === 'error') {
-                payloadLoad = null
+                card.payloadLoad = null
             }
             return res
         })
     }
-    return payloadLoad
+    return card.payloadLoad
 }
 
 function retryLoadPayload() {
-    if (payloadLoad || working || terminal) {
+    if (card.payloadLoad || card.working || terminal) {
         return
     }
-    error = null
+    card.error = null
     void loadPayload()
 }
 
 async function decryptPayload(): Promise<PayloadState> {
+    const params = { item, userId, primaryKey }
     let req: V2RequestDetail
     try {
         req = await ensureDetail()
@@ -108,85 +109,88 @@ async function decryptPayload(): Promise<PayloadState> {
         return { status: 'error', message: err instanceof Error ? err.message : String(err) }
     }
 
-    return decryptAndValidateRequestPayload({ item, req, userId, primaryKey })
+    return decryptAndValidateRequestPayload({ ...params, req })
 }
 
 onMount(() => {
     const state = item.state
-    void loadPayload()
+    // Only the first mount loads the payloa
+    // After that, the card has it, or an error to retry
+    if (card.payloadState.status === 'loading') {
+        void loadPayload()
+    }
+
     return () => {
         onConfirmStatusChange?.(state, undefined)
     }
 })
 
 async function doCancel() {
-    if (working || (localStatus !== 'pending' && localStatus !== '_failed')) {
+    if (card.working || (card.localStatus !== 'pending' && card.localStatus !== '_failed')) {
         return
     }
-    error = null
-    working = true
-    localStatus = '_processing'
+
+    const state = item.state
+    card.error = null
+    card.working = true
+    card.localStatus = '_processing'
     try {
-        const res = await v2Cancel(item.state)
+        const res = await v2Cancel(state)
         if (!res?.canceled) {
             throw new Error('Cancel failed')
         }
-        localStatus = 'canceled'
-        scheduleRemoval()
+
+        card.localStatus = 'canceled'
     } catch (err) {
-        localStatus = '_failed'
-        error = err instanceof Error ? err.message : String(err)
+        card.localStatus = '_failed'
+        card.error = err instanceof Error ? err.message : String(err)
     } finally {
-        working = false
+        card.working = false
     }
 }
 
 let canConfirm = $derived(
     !confirmBlocked &&
-        !working &&
+        !card.working &&
         payload.status === 'ready' &&
-        (localStatus === 'pending' || localStatus === '_failed')
+        (card.localStatus === 'pending' || card.localStatus === '_failed')
 )
 
 async function doConfirm() {
     if (!canConfirm || payload.status !== 'ready') {
         return
     }
+
     const loaded = payload
-    error = null
-    working = true
-    localStatus = '_processing'
+    const state = item.state
+    card.error = null
+    card.working = true
+    card.localStatus = '_processing'
+
     try {
         if (findRequestDetailMismatch(item, loaded.req, userId) !== null) {
             throw new Error(DETAIL_MISMATCH_MESSAGE)
         }
+
         const { envelope, publicKey } = await buildResponseEnvelope({
             req: loaded.req,
             input: loaded.input,
             userId,
             primaryKey,
         })
-        const res = await v2Confirm(item.state, envelope, publicKey)
+
+        const res = await v2Confirm(state, envelope, publicKey)
         if (!res?.confirmed) {
             throw new Error('Confirm failed')
         }
-        localStatus = 'confirmed'
-        scheduleRemoval()
-    } catch (err) {
-        localStatus = '_failed'
-        error = err instanceof Error ? err.message : String(err)
-    } finally {
-        working = false
-    }
-}
 
-function scheduleRemoval() {
-    if (removeTimer) {
-        clearTimeout(removeTimer)
+        card.localStatus = 'confirmed'
+    } catch (err) {
+        card.localStatus = '_failed'
+        card.error = err instanceof Error ? err.message : String(err)
+    } finally {
+        card.working = false
     }
-    removeTimer = setTimeout(() => {
-        onRemoved?.(item.state)
-    }, 1100)
 }
 
 $effect(() => {
@@ -277,8 +281,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 let meta = $derived(OP_META[item.operation])
 let showCodeAsEmoji = $derived(verificationCodeFormat.current === 'emoji')
-let confirmed = $derived(localStatus === 'confirmed')
-let canceled = $derived(localStatus === 'canceled')
+let confirmed = $derived(card.localStatus === 'confirmed')
+let canceled = $derived(card.localStatus === 'canceled')
 let terminal = $derived(confirmed || canceled)
 let itemConfirmStatus = $derived<'loading' | 'ready' | 'unavailable'>(
     terminal ? 'unavailable' : payload.status === 'loading' ? 'loading' : canConfirm ? 'ready' : 'unavailable'
@@ -288,12 +292,17 @@ $effect(() => {
     onConfirmStatusChange?.(item.state, itemConfirmStatus)
 })
 
+// Remove the card shortly after it's confirmed or canceled, including when that finished while the card was unmounted
 $effect(() => {
-    return () => {
-        if (removeTimer) {
-            clearTimeout(removeTimer)
-        }
+    if (!terminal) {
+        return
     }
+
+    const state = untrack(() => item.state)
+    const timer = setTimeout(() => {
+        onRemoved?.(state)
+    }, 1100)
+    return () => clearTimeout(timer)
 })
 </script>
 
@@ -401,11 +410,11 @@ $effect(() => {
                         disabled={!canConfirm}
                         onclick={doConfirm}
                     >
-                        {#if working && localStatus === '_processing'}
+                        {#if card.working && card.localStatus === '_processing'}
                             <LoadingSpinner size="0.85rem" />
                         {:else}
                             <Icon icon="check" title="" size="3.5" />
-                            {localStatus === '_failed' && payload.status === 'ready' ? 'Retry' : 'Confirm'}
+                            {card.localStatus === '_failed' && payload.status === 'ready' ? 'Retry' : 'Confirm'}
                         {/if}
                     </Button>
                     <Button
@@ -414,7 +423,7 @@ $effect(() => {
                         class="h-7.5 w-7.5 p-0"
                         title="Decline"
                         ariaLabel="Decline"
-                        disabled={working || (localStatus !== 'pending' && localStatus !== '_failed')}
+                        disabled={card.working || (card.localStatus !== 'pending' && card.localStatus !== '_failed')}
                         onclick={doCancel}
                     >
                         <Icon icon="x" title="Decline" size="3.5" />
@@ -442,9 +451,9 @@ $effect(() => {
         </div>
     {/if}
 
-    {#if error}
+    {#if card.error}
         <div class="mt-3 ml-12.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
-            {error}
+            {card.error}
         </div>
     {/if}
 

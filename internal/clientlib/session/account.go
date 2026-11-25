@@ -21,19 +21,23 @@ import (
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
-// sessionExpirySkew refreshes session tokens slightly before expiry to avoid boundary races
-const sessionExpirySkew = 30 * time.Second
+// sessionRefreshWindow is how long before expiry a call that can log in again renews the session token (so requests don't reach the server right after the token expires)
+// This is half of the shortest sessionTimeout the server accepts (1m)
+const sessionRefreshWindow = 30 * time.Second
 
 // Config configures session dependencies
 type Config struct {
-	// HTTP transport; defaults to net/http when nil
+	// HTTP transport
+	// Defaults to net/http when nil
 	Transport api.Transport
 	Keys      devicekeys.KeyFactory
 	Pins      PinStore
 	Accounts  AccountStore
-	// Argon2id parameters for new password wrappers; defaults to cryptocore.DefaultArgon2idCost when zero
+	// Argon2id parameters for new password wrappers
+	// Defaults to cryptocore.DefaultArgon2idCost when zero
 	Argon2idCost cryptocore.Argon2idCost
-	// Clock function; defaults to time.Now when nil
+	// Clock function
+	// Defaults to time.Now when nil
 	Now func() time.Time
 }
 
@@ -446,7 +450,8 @@ func (a *Account) SignOut(ctx context.Context) {
 	}
 }
 
-// clearSessionLocked clears session state; caller must hold a.lock
+// clearSessionLocked clears session state
+// Caller must hold a.lock
 func (a *Account) clearSessionLocked() {
 	a.client.SetSessionToken("")
 	a.sessionExpiresAt = time.Time{}
@@ -580,7 +585,7 @@ func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKey
 		return false, ErrSignedOut
 	}
 
-	valid := a.hasSessionLocked() && !a.needsWrapperRefresh
+	valid := a.hasFreshSessionLocked() && !a.needsWrapperRefresh
 	epoch := a.credentialEpoch
 	a.lock.Unlock()
 
@@ -619,11 +624,19 @@ func (a *Account) ensureSession(ctx context.Context, device devicekeys.DeviceKey
 	return true, nil
 }
 
-// hasSessionLocked reports whether a non-expired session and wrappers are cached; caller must hold a.lock
+// hasSessionLocked reports whether an unexpired session token and wrappers are cached
+// Caller must hold a.lock
 func (a *Account) hasSessionLocked() bool {
 	return a.client.SessionToken() != "" &&
 		a.wrappedPrimaryKey != "" &&
-		a.cfg.now().Add(sessionExpirySkew).Before(a.sessionExpiresAt)
+		a.cfg.now().Before(a.sessionExpiresAt)
+}
+
+// hasFreshSessionLocked is like hasSessionLocked, but also requires more than sessionRefreshWindow to be left before the token expires
+// Caller must hold a.lock
+func (a *Account) hasFreshSessionLocked() bool {
+	return a.hasSessionLocked() &&
+		a.cfg.now().Add(sessionRefreshWindow).Before(a.sessionExpiresAt)
 }
 
 func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, replaceWrappers bool, sessionGen uint64) error {
@@ -717,23 +730,26 @@ func isStale(credentialEpoch int64, userEpoch int64) bool {
 }
 
 // withSession runs call with a valid session, re-authenticating once with loaded device keys on expiry or 401
+// With device keys loaded, it also renews a token that expires within sessionRefreshWindow before running call
 func (a *Account) withSession(ctx context.Context, call func() error) error {
 	a.lock.Lock()
 	valid := a.hasSessionLocked()
+	fresh := a.hasFreshSessionLocked()
 	priorToken := a.client.SessionToken()
 	device := a.device
 	sessionGen := a.sessionGen
 	a.lock.Unlock()
 
-	if !valid {
-		if device == nil {
-			return ErrSignedOut
-		}
+	// While locked there are no device keys to log in with, so the cached token is used until it expires
+	switch {
+	case !fresh && device != nil:
 		err := a.reloginIfNeeded(ctx, device, priorToken, sessionGen)
 		if err != nil {
 			return err
 		}
 		priorToken = a.client.SessionToken()
+	case !valid:
+		return ErrSignedOut
 	}
 
 	err := call()
@@ -804,7 +820,7 @@ func (a *Account) reloginIfNeeded(ctx context.Context, device devicekeys.DeviceK
 	a.loginMu.Lock()
 	a.lock.Lock()
 	curToken := a.client.SessionToken()
-	stillValid := a.hasSessionLocked()
+	stillValid := a.hasFreshSessionLocked()
 	sameSession := a.sessionGen == sessionGen
 	a.lock.Unlock()
 	a.loginMu.Unlock()
@@ -820,7 +836,8 @@ func (a *Account) reloginIfNeeded(ctx context.Context, device devicekeys.DeviceK
 	return a.login(ctx, device, false, sessionGen)
 }
 
-// withKeys invokes fn under a.lock so Lock cannot zero the keys concurrently; fn must not perform network I/O
+// withKeys invokes fn under a.lock so Lock cannot zero the keys concurrently
+// fn must not perform network I/O
 func (a *Account) withKeys(fn func(keys *cryptocore.UnlockedKeys) error) error {
 	a.lock.Lock()
 	defer a.lock.Unlock()

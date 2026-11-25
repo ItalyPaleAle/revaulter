@@ -133,6 +133,7 @@ function rejectAll() {
                 <div class={idx === 0 ? '' : 'border-t border-neutral-200 dark:border-neutral-800'}>
                     <PendingItem
                         {bulkAction}
+                        card={ctx.pendingRequestCards.get(item.state)}
                         {confirmBlocked}
                         {item}
                         {now}

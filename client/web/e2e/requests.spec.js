@@ -9,6 +9,7 @@ import {
     clearRequestKey,
     fetchRequestPubkey,
     getSeededRequest,
+    openSettings,
     openSettingsTab,
     registerAndReachReady,
     resetBrowserState,
@@ -497,6 +498,121 @@ test('single and bulk confirm require loaded details and retry fetch separately'
         const errorRec = await getSeededRequest(request, bulkErrorState)
         expect(errorRec.status).toBe('pending')
         expect(confirmStates).not.toContain(bulkErrorState)
+    } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
+        await auth.passkey.dispose()
+    }
+})
+
+// The e2e server raises the per-user rate limit, so this test puts a copy of the production limiter in front of the calls on single requests
+// Like the server's, it allows bursts of 120 requests, refills by 2 requests per second, and rounds Retry-After up to whole seconds
+test('a full backlog is fetched once and Confirm all gets through the rate limit', { tag: '@requeststream' }, async ({
+    page,
+    request,
+}) => {
+    test.setTimeout(120_000)
+
+    const backlog = 50
+    const auth = await registerAndReachReady(page, 'Backlog User')
+    const seedData = {
+        userId: auth.session.userId,
+        operation: 'encrypt',
+        algorithm: 'A256GCM',
+        requestor: '203.0.113.50',
+        payload: { value: Buffer.from('backlog').toString('base64url'), verificationCode: 'K7F3QX' },
+    }
+
+    const bucket = { capacity: 120, perSecond: 2, tokens: 120, updated: Date.now() }
+    const refill = () => {
+        const now = Date.now()
+        bucket.tokens = Math.min(bucket.capacity, bucket.tokens + ((now - bucket.updated) / 1000) * bucket.perSecond)
+        bucket.updated = now
+    }
+    let limited = 0
+    const limit = async (route) => {
+        refill()
+        if (bucket.tokens >= 1) {
+            bucket.tokens -= 1
+            await route.continue()
+            return
+        }
+        limited++
+        const retryAfter = Math.max(1, Math.ceil((1 - bucket.tokens) / bucket.perSecond))
+        await route.fulfill({
+            status: 429,
+            contentType: 'application/json',
+            headers: { 'Retry-After': String(retryAfter) },
+            body: JSON.stringify({ error: 'Too many requests, please retry later' }),
+        })
+    }
+    await page.route('**/v2/api/request/*', limit)
+    await page.route('**/v2/api/confirm', limit)
+
+    const isLimitedCall = (req) => /\/v2\/api\/(request\/[^/]+|confirm)$/.test(new URL(req.url()).pathname)
+    let detailFetches = 0
+    let inFlight = 0
+    let maxInFlight = 0
+    let confirmed = 0
+    page.on('request', (req) => {
+        if (!isLimitedCall(req)) {
+            return
+        }
+        if (req.method() === 'GET') {
+            detailFetches++
+        }
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+    })
+    const done = (req) => {
+        if (isLimitedCall(req)) {
+            inFlight--
+        }
+    }
+    page.on('requestfinished', done)
+    page.on('requestfailed', done)
+    page.on('response', (res) => {
+        if (res.request().method() === 'POST' && res.url().endsWith('/v2/api/confirm') && res.status() === 200) {
+            confirmed++
+        }
+    })
+
+    try {
+        await waitForListStream(page)
+        for (let i = 0; i < backlog; i++) {
+            await seedPendingRequest(request, { ...seedData, keyLabel: `backlog-${i}` })
+        }
+
+        const confirmAllBtn = page.getByRole('button', { name: 'Confirm all' })
+        await expect(page.getByText(`${backlog} pending approvals`)).toBeVisible()
+        await expect(confirmAllBtn).toBeEnabled()
+        expect(detailFetches).toBe(backlog)
+
+        // Going to Settings and back keeps the list, so no request is fetched again
+        for (let i = 0; i < 3; i++) {
+            await openSettings(page)
+            await page.getByRole('button', { name: 'Close settings' }).click()
+            await expect(confirmAllBtn).toBeEnabled()
+        }
+        expect(detailFetches).toBe(backlog)
+
+        // Leave budget for only some of the requests, as if other calls had used the rest, so Confirm all has to wait for the limit
+        refill()
+        bucket.tokens = 20
+        await confirmAllBtn.click()
+
+        // Going to Settings while Confirm all waits for the limit keeps the cards in progress, without fetching any request again
+        await openSettings(page)
+        await page.getByRole('button', { name: 'Close settings' }).click()
+        await expect(page.getByRole('button', { name: 'Decline', exact: true, disabled: false })).toHaveCount(0)
+        expect(detailFetches).toBe(backlog)
+
+        await expect(page.getByText('All clear')).toBeVisible({ timeout: 60_000 })
+
+        expect(confirmed).toBe(backlog)
+        expect(limited).toBeGreaterThan(0)
+        // Waiting for Retry-After keeps the number of refused calls low; retrying right away would add one per attempt
+        expect(limited).toBeLessThan(backlog)
+        expect(maxInFlight).toBeLessThanOrEqual(4)
     } finally {
         await page.unrouteAll({ behavior: 'ignoreErrors' })
         await auth.passkey.dispose()

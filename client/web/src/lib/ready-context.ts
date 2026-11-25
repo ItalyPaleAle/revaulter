@@ -1,5 +1,6 @@
 import { getContext, setContext } from 'svelte'
 
+import type { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
@@ -19,6 +20,7 @@ export interface ReadyViewContext {
     readonly displayName: string
     readonly hasPassword: boolean
     readonly pendingItems: V2PendingRequestItem[]
+    readonly pendingRequestCards: PendingRequestCards
     readonly primaryKey: Uint8Array | null
     readonly requestKey: string
     readonly requestKeyEnabled: boolean

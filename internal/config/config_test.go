@@ -64,7 +64,7 @@ func TestValidateConfig(t *testing.T) {
 
 	t.Run("fails with sessionTimeout too small", func(t *testing.T) {
 		t.Cleanup(SetTestConfig(map[string]any{
-			"sessionTimeout": 100 * time.Millisecond,
+			"sessionTimeout": 59 * time.Second,
 		}))
 
 		err := config.Validate(nil)

@@ -15,6 +15,15 @@ interface RequestOptions {
  */
 export class ResponseNotOkError extends Error {
     statusCode?: number
+    retryAfterSeconds?: number
+}
+
+function parseRetryAfterSeconds(response: globalThis.Response): number | undefined {
+    const value = response.headers.get('retry-after')?.trim()
+    if (!value || !/^\d+$/.test(value)) {
+        return undefined
+    }
+    return Number.parseInt(value, 10)
 }
 
 async function parseErrorMessage(response: globalThis.Response): Promise<string> {
@@ -143,6 +152,7 @@ export async function ThrowResponseNotOk(response: globalThis.Response) {
     if (!response.ok) {
         const e = new ResponseNotOkError('Invalid response status code')
         e.statusCode = response.status
+        e.retryAfterSeconds = parseRetryAfterSeconds(response)
         e.message = await parseErrorMessage(response)
         throw e
     }
