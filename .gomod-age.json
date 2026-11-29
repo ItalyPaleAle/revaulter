@@ -6,8 +6,13 @@
   ],
   "allow": [
     {
-      "module": "go.yaml.in/yaml/v4",
-      "version": "v4.0.0",
+      "module": "github.com/sigstore/sigstore-go",
+      "version": "v1.4.1",
+      "reason": ""
+    },
+    {
+      "module": "modernc.org/sqlite",
+      "version": "v1.63.0",
       "reason": ""
     }
   ]

@@ -850,7 +850,7 @@ func TestRemoveAccountLocalBlocksOverlappingMetadataSave(t *testing.T) {
 	}()
 
 	close(blockingStore.saveResume)
-	<-unlockDone
+	<-unlockDone //nolint:errcheck
 	err = <-removeDone
 	require.NoError(t, err)
 

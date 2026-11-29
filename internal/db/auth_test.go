@@ -721,7 +721,7 @@ func TestAuthStoreGetUserByIDForUpdateSerializesEpochChanges(t *testing.T) {
 			}()
 
 			select {
-			case <-advanced:
+			case <-advanced: //nolint:errcheck
 				advancedEarly = true
 			case <-time.After(500 * time.Millisecond):
 				// The password change is still waiting

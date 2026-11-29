@@ -258,7 +258,7 @@ func (h *Host) Run(ctx context.Context, ready *servicerunner.Ready, drained *ser
 		return fmt.Errorf("the Francis host stopped before becoming ready: %w", err)
 	case <-ctx.Done():
 		hostCancel()
-		<-hostErrCh
+		<-hostErrCh //nolint:errcheck
 		return ctx.Err()
 	}
 

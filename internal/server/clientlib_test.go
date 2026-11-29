@@ -1692,7 +1692,7 @@ func TestClientLibSecurityRegressions(t *testing.T) {
 		require.ErrorIs(t, aErr, cryptocore.ErrRequestMismatch)
 
 		_ = phone.Decline(ctx, state)
-		<-errCh
+		<-errCh //nolint:errcheck
 	})
 
 	t.Run("superseded pairing long-poll returns 409 instead of ping-ponging", func(t *testing.T) {
