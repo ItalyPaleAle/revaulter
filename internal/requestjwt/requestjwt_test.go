@@ -2,6 +2,12 @@ package requestjwt
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"strings"
 	"sync"
@@ -282,6 +288,125 @@ func TestVerifierRejectsSymmetricKeys(t *testing.T) {
 		Subject:  testSubject,
 	})
 	require.ErrorIs(t, err, ErrInvalidToken)
+}
+
+// Issuers can sign tokens with any asymmetric algorithm, including the post-quantum ML-DSA
+// Some issuers, like Entra ID, publish keys without an "alg", so classical algorithms are also tested with a key that doesn't have one
+// The JWK format for ML-DSA keys (AKP) requires "alg", so ML-DSA keys are always published with it
+func TestVerifierSignatureAlgorithms(t *testing.T) {
+	iss := NewTestIssuer(t)
+	v := newTestVerifier(t, iss)
+
+	algorithms := []struct {
+		alg         jwa.SignatureAlgorithm
+		algRequired bool
+		newKey      func() (any, error)
+	}{
+		{
+			alg: jwa.RS256(),
+			newKey: func() (any, error) {
+				return rsa.GenerateKey(rand.Reader, 2048)
+			},
+		},
+		{
+			alg: jwa.ES384(),
+			newKey: func() (any, error) {
+				return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+			},
+		},
+		{
+			alg: jwa.EdDSA(),
+			newKey: func() (any, error) {
+				_, priv, err := ed25519.GenerateKey(rand.Reader)
+				return priv, err
+			},
+		},
+		{
+			alg:         jwa.MLDSA44(),
+			algRequired: true,
+			newKey: func() (any, error) {
+				return mldsa.GenerateKey(mldsa.MLDSA44())
+			},
+		},
+		{
+			alg:         jwa.MLDSA65(),
+			algRequired: true,
+			newKey: func() (any, error) {
+				return mldsa.GenerateKey(mldsa.MLDSA65())
+			},
+		},
+		{
+			alg:         jwa.MLDSA87(),
+			algRequired: true,
+			newKey: func() (any, error) {
+				return mldsa.GenerateKey(mldsa.MLDSA87())
+			},
+		},
+	}
+
+	type testCase struct {
+		name  string
+		token string
+	}
+
+	// Publish every key before verifying the first token, because the verifier caches the JWKS
+	cases := make([]testCase, 0, 2*len(algorithms))
+	for _, a := range algorithms {
+		for _, publishAlg := range []bool{true, false} {
+			if !publishAlg && a.algRequired {
+				continue
+			}
+
+			name := a.alg.String()
+			kid := "key-" + a.alg.String()
+			if !publishAlg {
+				name += " without alg"
+				kid += "-no-alg"
+			}
+
+			raw, err := a.newKey()
+			require.NoError(t, err)
+			key, err := jwk.Import[jwk.Key](raw)
+			require.NoError(t, err)
+			err = key.Set(jwk.KeyIDKey, kid)
+			require.NoError(t, err)
+			err = key.Set(jwk.AlgorithmKey, a.alg)
+			require.NoError(t, err)
+
+			pub, err := jwk.PublicKeyOf(key)
+			require.NoError(t, err)
+			if !publishAlg {
+				err = pub.Remove(jwk.AlgorithmKey)
+				require.NoError(t, err)
+			}
+			iss.PublishExtraKey(pub)
+
+			tok, err := jwt.NewBuilder().
+				Issuer(iss.URL).
+				Subject(testSubject).
+				Audience([]string{testAudience}).
+				Expiration(time.Now().Add(5 * time.Minute)).
+				Build()
+			require.NoError(t, err)
+			signed, err := jwt.Sign(tok, jwt.WithKey(a.alg, key))
+			require.NoError(t, err)
+
+			cases = append(cases, testCase{name: name, token: string(signed)})
+		}
+	}
+
+	cfg := IssuerConfig{
+		Issuer:   iss.URL,
+		Audience: testAudience,
+		Subject:  testSubject,
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			claims, err := v.Verify(t.Context(), tc.token, cfg)
+			require.NoError(t, err)
+			require.Equal(t, testSubject, claims.Subject)
+		})
+	}
 }
 
 func TestVerifierKeyRotation(t *testing.T) {
