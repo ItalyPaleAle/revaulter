@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -579,7 +581,7 @@ func newMLDSAClient(t *testing.T, f *v2OperationFlagsSign) *clientcore.Client {
 }
 
 func TestSignValidateMLDSA(t *testing.T) {
-	for _, alg := range []string{"ML-DSA-44", "ml-dsa-65", "ML-DSA-87"} {
+	for _, alg := range []string{"ML-DSA-44", "ml-dsa-65", "ML-DSA-87", "MLDSA44", "mldsa65", "MlDsa87"} {
 		t.Run(alg, func(t *testing.T) {
 			srv := clienttest.NewServer(t)
 			f := newMLDSASignFlags(t, srv, alg, []byte("message"))
@@ -654,6 +656,22 @@ func TestSignPrepareMLDSA(t *testing.T) {
 		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
 		require.ErrorIs(t, err, clientcore.ErrSigningKeyNotCreated)
 		require.ErrorContains(t, err, "Settings → Signing keys")
+		require.Empty(t, f.InnerPayload().Value)
+	})
+
+	t.Run("a rejected request key isn't reported as a missing key", func(t *testing.T) {
+		srv := clienttest.NewServer(t)
+		f := newMLDSASignFlags(t, srv, protocolv2.SigningAlgMLDSA44, []byte("small message"))
+		f.RequestKey = "not-the-request-key"
+		err := f.Validate()
+		require.NoError(t, err)
+
+		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
+		require.Error(t, err)
+		require.NotErrorIs(t, err, clientcore.ErrSigningKeyNotCreated)
+		statusErr, ok := errors.AsType[*clientcore.HTTPStatusError](err)
+		require.True(t, ok, "expected an HTTPStatusError, got %v", err)
+		require.Equal(t, http.StatusUnauthorized, statusErr.StatusCode)
 		require.Empty(t, f.InnerPayload().Value)
 	})
 

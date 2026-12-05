@@ -76,12 +76,15 @@ func NormalizeSigningAlgorithm(alg string) (canonical string, ok bool) {
 		return SigningAlgEd25519, true
 	case "ED25519PH":
 		return SigningAlgEd25519ph, true
-	case SigningAlgMLDSA44:
+
+	// For ML-DSA, we accept without hypens too
+	case SigningAlgMLDSA44, "MLDSA44":
 		return SigningAlgMLDSA44, true
-	case SigningAlgMLDSA65:
+	case SigningAlgMLDSA65, "MLDSA65":
 		return SigningAlgMLDSA65, true
-	case SigningAlgMLDSA87:
+	case SigningAlgMLDSA87, "MLDSA87":
 		return SigningAlgMLDSA87, true
+
 	default:
 		return "", false
 	}

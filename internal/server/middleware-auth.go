@@ -182,7 +182,8 @@ func (s *Server) authenticateRequestKey(c *gin.Context, requestKey string) *db.U
 		return nil
 	}
 	if user == nil || user.Status != "active" {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "Request key not found"))
+		// This is 401 like an invalid JWT: endpoints such as signing-pubkey use 404 to say that a resource doesn't exist, and clients act on that
+		AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "Request key is not valid"))
 		return nil
 	}
 

@@ -68,6 +68,8 @@ These endpoints are used by the CLI (or custom clients) to submit cryptographic 
 
 To retrieve the result of a request, clients can also use the request's **result token**, sent as `Authorization: ResultToken <resultToken>`. See `GET /v2/request/result/:state` below.
 
+A missing credential, or a request key or OIDC token that isn't valid, returns `401 Unauthorized`.
+
 > For backwards compatibility, the server also accepts a request key with the `Bearer` scheme (`Authorization: Bearer <requestKey>`), or without any scheme (`Authorization: <requestKey>`). New clients should use the `RequestKey` scheme. JWTs are only recognized with the `Bearer` scheme.
 
 The `X-Revaulter-User` header is optional with request keys and result tokens.
@@ -171,7 +173,7 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
 
 **Sign-specific behavior:**
 
-- `algorithm` must be `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`
+- `algorithm` must be one of the signing algorithms listed above
 - `value` carries the bytes to sign (base64url), which depend on the algorithm:
   - `ES256`: the 32-byte SHA-256 digest of the message
   - `Ed25519`: the message itself, up to 100 KB
@@ -217,7 +219,7 @@ Get the public key of one of the user's signing keys, with its publication proof
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `label` | Yes | Key label |
-| `algorithm` | No | `ES256` (default), `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` |
+| `algorithm` | No | `ES256` (default), `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`, case-insensitive. ML-DSA names can also be written without hyphens, such as `MLDSA44` |
 
 **Response:** `200 OK`
 

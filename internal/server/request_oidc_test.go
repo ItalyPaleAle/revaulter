@@ -375,7 +375,7 @@ func TestServerRequestResultToken(t *testing.T) {
 	// Result tokens must use the ResultToken scheme, and only work to retrieve results
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "Bearer "+resultToken, "", nil)
-	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
+	require.Equal(t, http.StatusUnauthorized, res.StatusCode, body)
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "pubkey", "ResultToken "+resultToken, "", nil)
 	require.Equal(t, http.StatusUnauthorized, res.StatusCode, body)
@@ -444,8 +444,9 @@ func TestServerRequestAuthorizationSchemes(t *testing.T) {
 		{name: "request key without a scheme", authorization: alice.RequestKey, expected: http.StatusOK},
 		{name: "JWT with the Bearer scheme", authorization: "Bearer " + token, userID: bob.ID, expected: http.StatusOK},
 		// JWTs must use the Bearer scheme, otherwise they're treated as request keys, which don't exist
-		{name: "JWT with the RequestKey scheme", authorization: "RequestKey " + token, userID: bob.ID, expected: http.StatusNotFound},
-		{name: "JWT without a scheme", authorization: token, userID: bob.ID, expected: http.StatusNotFound},
+		{name: "JWT with the RequestKey scheme", authorization: "RequestKey " + token, userID: bob.ID, expected: http.StatusUnauthorized},
+		{name: "JWT without a scheme", authorization: token, userID: bob.ID, expected: http.StatusUnauthorized},
+		{name: "unknown request key", authorization: "RequestKey not-a-request-key", expected: http.StatusUnauthorized},
 		{name: "unsupported scheme", authorization: "Basic dXNlcjpwYXNz", expected: http.StatusUnauthorized},
 		{name: "missing", authorization: "", expected: http.StatusUnauthorized},
 	}

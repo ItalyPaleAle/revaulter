@@ -31,7 +31,17 @@ func newTestMLDSAKey(t *testing.T, algorithm string) *mldsa.PrivateKey {
 
 func TestNormalizeSigningAlgorithmMLDSA(t *testing.T) {
 	for _, alg := range testMLDSAAlgorithms {
-		for _, input := range []string{alg, strings.ToLower(alg)} {
+		// Accept names without hypens, e.g. MLDSA44
+		unhyphenated := strings.ReplaceAll(alg, "-", "")
+		inputs := []string{
+			alg,
+			strings.ToLower(alg),
+			strings.ReplaceAll(alg, "ML-DSA", "Ml-Dsa"),
+			unhyphenated,
+			strings.ToLower(unhyphenated),
+			strings.ReplaceAll(unhyphenated, "MLDSA", "MlDsa"),
+		}
+		for _, input := range inputs {
 			canonical, ok := NormalizeSigningAlgorithm(input)
 			require.True(t, ok, input)
 			assert.Equal(t, alg, canonical)
@@ -39,8 +49,8 @@ func TestNormalizeSigningAlgorithmMLDSA(t *testing.T) {
 		assert.True(t, IsMLDSASigningAlgorithm(alg))
 	}
 
-	// Only the hyphenated JOSE names are accepted
-	for _, input := range []string{"MLDSA65", "ML-DSA", "ML-DSA-128", "ML-DSA-65-ph"} {
+	// Other spellings and unknown parameter sets are rejected
+	for _, input := range []string{"ML-DSA", "MLDSA", "ML-DSA-128", "MLDSA128", "ML-DSA65", "MLDSA-65", "ML_DSA_65", "ML-DSA-65-ph", " ML-DSA-65"} {
 		_, ok := NormalizeSigningAlgorithm(input)
 		assert.False(t, ok, input)
 	}
