@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/clienttest"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -541,4 +545,142 @@ func TestParseAndValidateV2SignResponseSigningKeyID(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, resp.SigningKeyID)
 	})
+}
+
+// newMLDSASignFlags builds sign flags for a key on the simulated server, which sign input
+func newMLDSASignFlags(t *testing.T, srv *clienttest.Server, algorithm string, input []byte) *v2OperationFlagsSign {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "msg.bin")
+	err := os.WriteFile(path, input, 0o600)
+	require.NoError(t, err)
+
+	f := &v2OperationFlagsSign{}
+	cmd := &cobra.Command{Use: "sign"}
+	f.BindToCommand(cmd)
+	f.Server = srv.URL
+	f.RequestKey = clienttest.RequestKey
+	f.NoTrustStore = true
+	f.KeyLabel = "release"
+	f.Algorithm = algorithm
+	f.Input = path
+
+	return f
+}
+
+// newMLDSAClient returns a client for the server the flags point to
+func newMLDSAClient(t *testing.T, f *v2OperationFlagsSign) *clientcore.Client {
+	t.Helper()
+
+	client, err := newCoreClient(slog.New(slog.DiscardHandler), f, nil)
+	require.NoError(t, err)
+
+	return client
+}
+
+func TestSignValidateMLDSA(t *testing.T) {
+	for _, alg := range []string{"ML-DSA-44", "ml-dsa-65", "ML-DSA-87"} {
+		t.Run(alg, func(t *testing.T) {
+			srv := clienttest.NewServer(t)
+			f := newMLDSASignFlags(t, srv, alg, []byte("message"))
+
+			// The input is read in Prepare, once there's a client
+			err := f.Validate()
+			require.NoError(t, err)
+			require.True(t, protocolv2.IsMLDSASigningAlgorithm(f.Algorithm))
+			require.Empty(t, f.resolvedValueB64)
+		})
+	}
+
+	t.Run("digest is rejected", func(t *testing.T) {
+		f := newSignFlagsWithRequired(t)
+		f.Algorithm = protocolv2.SigningAlgMLDSA65
+		f.Digest = strings.Repeat("aa", 64)
+
+		err := f.Validate()
+		require.ErrorContains(t, err, "--digest is not supported for ML-DSA-65")
+	})
+}
+
+func TestSignPrepareMLDSA(t *testing.T) {
+	// Larger than the limit for the inputs the CLI sends whole, which doesn't apply to μ
+	message := []byte(strings.Repeat("release manifest line\n", 6000))
+	require.Greater(t, len(message), maxInputBytes)
+
+	t.Run("sends μ", func(t *testing.T) {
+		srv := clienttest.NewServer(t)
+		f := newMLDSASignFlags(t, srv, protocolv2.SigningAlgMLDSA65, message)
+		err := f.Validate()
+		require.NoError(t, err)
+
+		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
+		require.NoError(t, err)
+
+		want, err := protocolv2.MLDSAMu(srv.MLDSAPublicKey(protocolv2.SigningAlgMLDSA65), message)
+		require.NoError(t, err)
+		require.Equal(t, base64.RawURLEncoding.EncodeToString(want), f.InnerPayload().Value)
+	})
+
+	t.Run("JWS signs μ of the signing input", func(t *testing.T) {
+		srv := clienttest.NewServer(t)
+		f := newMLDSASignFlags(t, srv, protocolv2.SigningAlgMLDSA87, []byte(`{"version":"1.2.3"}`))
+		f.Format = "jws"
+		err := f.Validate()
+		require.NoError(t, err)
+
+		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
+		require.NoError(t, err)
+
+		hdrJSON, err := base64.RawURLEncoding.DecodeString(f.jwsHeaderSegment)
+		require.NoError(t, err)
+		var hdr map[string]any
+		err = json.Unmarshal(hdrJSON, &hdr)
+		require.NoError(t, err)
+		require.Equal(t, "ML-DSA-87", hdr["alg"])
+
+		pub := srv.MLDSAPublicKey(protocolv2.SigningAlgMLDSA87)
+		want, err := protocolv2.MLDSAMu(pub, []byte(f.jwsHeaderSegment+"."+f.jwsPayloadSegment))
+		require.NoError(t, err)
+		require.Equal(t, base64.RawURLEncoding.EncodeToString(want), f.InnerPayload().Value)
+	})
+
+	t.Run("fails when the key wasn't created", func(t *testing.T) {
+		srv := clienttest.NewServer(t)
+		srv.HideMLDSAPublicKeys()
+		f := newMLDSASignFlags(t, srv, protocolv2.SigningAlgMLDSA44, []byte("small message"))
+		err := f.Validate()
+		require.NoError(t, err)
+
+		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
+		require.ErrorIs(t, err, clientcore.ErrSigningKeyNotCreated)
+		require.ErrorContains(t, err, "Settings → Signing keys")
+		require.Empty(t, f.InnerPayload().Value)
+	})
+
+	t.Run("classical algorithms are resolved in Validate", func(t *testing.T) {
+		srv := clienttest.NewServer(t)
+		f := newMLDSASignFlags(t, srv, protocolv2.SigningAlgEd25519, []byte("message"))
+		err := f.Validate()
+		require.NoError(t, err)
+		resolved := f.resolvedValueB64
+		require.NotEmpty(t, resolved)
+
+		err = f.Prepare(t.Context(), newMLDSAClient(t, f))
+		require.NoError(t, err)
+		require.Equal(t, resolved, f.resolvedValueB64)
+	})
+}
+
+func TestParseAndValidateV2SignResponseMLDSASize(t *testing.T) {
+	sigSize := mldsa.MLDSA65SignatureSize
+
+	plain := newSignResponse(t, "state-1", "release", protocolv2.SigningAlgMLDSA65, make([]byte, sigSize))
+	_, sig, err := parseAndValidateV2SignResponse("state-1", "release", protocolv2.SigningAlgMLDSA65, plain)
+	require.NoError(t, err)
+	require.Len(t, sig, sigSize)
+
+	// A signature of the size of another parameter set is rejected
+	plain = newSignResponse(t, "state-1", "release", protocolv2.SigningAlgMLDSA65, make([]byte, mldsa.MLDSA44SignatureSize))
+	_, _, err = parseAndValidateV2SignResponse("state-1", "release", protocolv2.SigningAlgMLDSA65, plain)
+	require.ErrorContains(t, err, "unexpected signature length")
 }

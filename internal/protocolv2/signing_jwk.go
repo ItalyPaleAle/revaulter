@@ -3,6 +3,7 @@ package protocolv2
 import (
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -281,6 +282,144 @@ func ParseEd25519SigningPEM(pemBytes []byte) ([]byte, error) {
 	}
 
 	return []byte(edPub), nil
+}
+
+// AKPSigningJWK is the public JWK format for a published ML-DSA signing key
+// It carries the raw FIPS 204 public key in `pub`, and require `alg`, because the key encoding alone doesn't say which parameter set it's for
+type AKPSigningJWK struct {
+	Kty string `json:"kty"`
+	Alg string `json:"alg"`
+	Pub string `json:"pub"`
+
+	Use string `json:"use,omitempty"`
+	Kid string `json:"kid,omitempty"`
+
+	// Priv must never be set on a published key: it's the private key seed
+	Priv string `json:"priv,omitempty"`
+}
+
+// ValidateSigningKey enforces the structural and algorithmic constraints for a published ML-DSA signing JWK
+func (j *AKPSigningJWK) ValidateSigningKey() error {
+	if j.Kty != "AKP" {
+		return fmt.Errorf("invalid JWK 'kty': %q", j.Kty)
+	}
+	params, ok := MLDSAParameters(j.Alg)
+	if !ok {
+		return fmt.Errorf("invalid JWK 'alg': %q", j.Alg)
+	}
+	if j.Pub == "" {
+		return errors.New("JWK is missing 'pub'")
+	}
+	if j.Priv != "" {
+		return errors.New("JWK must not include private member 'priv'")
+	}
+	if j.Use != "" && j.Use != "sig" {
+		return fmt.Errorf("invalid JWK 'use': %q", j.Use)
+	}
+
+	// Thumbprint() builds its canonical JSON by string concatenation, so it must never see a value containing JSON-significant characters
+	_, err := decodeB64URLFixed(j.Pub, params.PublicKeySize())
+	if err != nil {
+		return fmt.Errorf("invalid JWK 'pub': %w", err)
+	}
+
+	return nil
+}
+
+// ToPublicKey converts the signing JWK into an ML-DSA public key for the parameter set in `alg`
+func (j *AKPSigningJWK) ToPublicKey() (*mldsa.PublicKey, error) {
+	err := j.ValidateSigningKey()
+	if err != nil {
+		return nil, err
+	}
+
+	params, _ := MLDSAParameters(j.Alg)
+	pub, err := decodeB64URLFixed(j.Pub, params.PublicKeySize())
+	if err != nil {
+		return nil, fmt.Errorf("invalid JWK 'pub': %w", err)
+	}
+
+	pk, err := mldsa.NewPublicKey(params, pub)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s public key: %w", j.Alg, err)
+	}
+
+	return pk, nil
+}
+
+// Thumbprint returns the JWK thumbprint of the signing key as a base64url-encoded SHA-256 digest
+// For AKP keys the thumbprint covers the required members (alg, kty, pub) in lexicographic order, following RFC 7638
+func (j *AKPSigningJWK) Thumbprint() (string, error) {
+	err := j.ValidateSigningKey()
+	if err != nil {
+		return "", err
+	}
+
+	// Serialize as JSON by hand (in alphabetic order) to ensure the response is consistent
+	canonical := `{"alg":"` + j.Alg + `","kty":"` + j.Kty + `","pub":"` + j.Pub + `"}`
+	return utils.SHA256Base64URL([]byte(canonical)), nil
+}
+
+// AKPSigningJWKFromPublicKey converts an ML-DSA public key to a JWK
+func AKPSigningJWKFromPublicKey(pk *mldsa.PublicKey) (AKPSigningJWK, error) {
+	if pk == nil {
+		return AKPSigningJWK{}, errors.New("public key is nil")
+	}
+
+	alg := pk.Parameters().String()
+	_, ok := MLDSAParameters(alg)
+	if !ok {
+		return AKPSigningJWK{}, fmt.Errorf("unsupported ML-DSA parameter set %q", alg)
+	}
+
+	return AKPSigningJWK{
+		Kty: "AKP",
+		Alg: alg,
+		Pub: base64.RawURLEncoding.EncodeToString(pk.Bytes()),
+	}, nil
+}
+
+// ParseAKPSigningJWK parses and validates a JWK from JSON bytes, and checks that it's a key for algorithm
+func ParseAKPSigningJWK(raw []byte, algorithm string) (AKPSigningJWK, error) {
+	var j AKPSigningJWK
+	err := json.Unmarshal(raw, &j)
+	if err != nil {
+		return AKPSigningJWK{}, fmt.Errorf("invalid JWK JSON: %w", err)
+	}
+
+	err = j.ValidateSigningKey()
+	if err != nil {
+		return AKPSigningJWK{}, err
+	}
+
+	if j.Alg != algorithm {
+		return AKPSigningJWK{}, fmt.Errorf("JWK is for %q, not %q", j.Alg, algorithm)
+	}
+
+	return j, nil
+}
+
+// ParseMLDSASigningPEM parses a PEM-encoded PKIX public key and returns the raw ML-DSA public key, if it's a key for algorithm
+func ParseMLDSASigningPEM(pemBytes []byte, algorithm string) ([]byte, error) {
+	params, ok := MLDSAParameters(algorithm)
+	if !ok {
+		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	pk, err := decodePublicKeyPEM(pemBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	mlPub, ok := pk.(*mldsa.PublicKey)
+	if !ok {
+		return nil, errors.New("PEM public key is not an ML-DSA key")
+	}
+	if mlPub.Parameters() != params {
+		return nil, fmt.Errorf("PEM public key is for %s, not %s", mlPub.Parameters(), algorithm)
+	}
+
+	return mlPub.Bytes(), nil
 }
 
 // decodePublicKeyPEM decodes a PEM document that holds a single PKIX public key block and nothing else

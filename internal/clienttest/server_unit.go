@@ -67,9 +67,11 @@ type Server struct {
 	contentKey []byte
 	es256Key   *ecdsa.PrivateKey
 	ed25519Key ed25519.PrivateKey
+	mldsaKeys  map[string]*mldsa.PrivateKey
 
 	mu             sync.Mutex
 	encryptAAD     *string
+	hideMLDSAKeys  bool
 	oidcToken      string
 	counter        int
 	pending        map[string]*pendingRequest
@@ -99,6 +101,13 @@ func NewServer(t *testing.T) *Server {
 	_, ed25519Key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
+	mldsaKeys := map[string]*mldsa.PrivateKey{}
+	for _, alg := range []string{protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87} {
+		params, _ := protocolv2.MLDSAParameters(alg)
+		mldsaKeys[alg], err = mldsa.GenerateKey(params)
+		require.NoError(t, err)
+	}
+
 	contentKey := make([]byte, 32)
 	_, err = rand.Read(contentKey)
 	require.NoError(t, err)
@@ -109,6 +118,7 @@ func NewServer(t *testing.T) *Server {
 		contentKey: contentKey,
 		es256Key:   es256Key,
 		ed25519Key: ed25519Key,
+		mldsaKeys:  mldsaKeys,
 		pending:    make(map[string]*pendingRequest),
 		oidcToken:  OIDCToken,
 	}
@@ -196,6 +206,24 @@ func (f *Server) ES256PublicKey() *ecdsa.PublicKey {
 func (f *Server) Ed25519PublicKey() ed25519.PublicKey {
 	pub, _ := f.ed25519Key.Public().(ed25519.PublicKey)
 	return pub
+}
+
+// MLDSAPublicKey returns the public part of the ML-DSA signing key the simulated browser signs with, for a canonical ML-DSA algorithm
+func (f *Server) MLDSAPublicKey(algorithm string) *mldsa.PublicKey {
+	key, ok := f.mldsaKeys[algorithm]
+	if !ok {
+		return nil
+	}
+
+	return key.PublicKey()
+}
+
+// HideMLDSAPublicKeys makes the server answer requests for ML-DSA signing public keys with 404, as if the user hadn't created them
+func (f *Server) HideMLDSAPublicKeys() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.hideMLDSAKeys = true
 }
 
 // LastNote returns the note attached to the most recent request
@@ -318,6 +346,24 @@ func (f *Server) handleSigningPubkey(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		jwk = signingJWK
+	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		f.mu.Lock()
+		hide := f.hideMLDSAKeys
+		f.mu.Unlock()
+		if hide {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"signing key not found"}`))
+			return
+		}
+
+		signingJWK, err := protocolv2.AKPSigningJWKFromPublicKey(f.MLDSAPublicKey(algorithm))
+		if !assert.NoError(f.t, err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
 		jwk = signingJWK
 	default:
 		http.Error(w, "unsupported algorithm", http.StatusBadRequest)
@@ -530,6 +576,27 @@ func (f *Server) performOperation(state string, req *pendingRequest) ([]byte, er
 
 // sign produces a signature the same way the browser does, and returns it alongside the thumbprint of the signing key
 func (f *Server) sign(algorithm string, value []byte) ([]byte, string, error) {
+	// ML-DSA requests carry μ
+	if protocolv2.IsMLDSASigningAlgorithm(algorithm) {
+		key := f.mldsaKeys[algorithm]
+		sig, err := key.Sign(nil, value, crypto.MLDSAMu)
+		if err != nil {
+			return nil, "", err
+		}
+
+		jwk, err := protocolv2.AKPSigningJWKFromPublicKey(key.PublicKey())
+		if err != nil {
+			return nil, "", err
+		}
+
+		keyID, err := jwk.Thumbprint()
+		if err != nil {
+			return nil, "", err
+		}
+
+		return sig, keyID, nil
+	}
+
 	switch algorithm {
 	case protocolv2.SigningAlgES256:
 		r, s, err := ecdsa.Sign(rand.Reader, f.es256Key, value)

@@ -197,6 +197,7 @@ The CLI derives the bytes sent to the browser from the selected signing algorith
 - `ES256`: the CLI hashes the input with SHA-256 and sends the 32-byte digest
 - `Ed25519`: the CLI sends the raw message bytes, up to 100 KB
 - `Ed25519ph`: the CLI hashes the input with SHA-512 and sends the 64-byte digest
+- `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` (post-quantum): the CLI hashes the input together with the key's public key and sends the 64-byte result. Create the key under **Settings → Signing keys** first, so the server has the public key
 
 ```bash
 revaulter-cli sign [flags]
@@ -209,11 +210,11 @@ revaulter-cli sign [flags]
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
 | `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Name of the signing key: 1 to 24 letters, digits, and `_ . + -` (case-insensitive) |
-| `--algorithm` | `-a` | Yes | Signing algorithm identifier: `ES256`, `Ed25519`, or `Ed25519ph` |
-| `--input` | `-i` | One of `--input` or `--digest` is required | Path to the message file to sign; use `-` for stdin. With ES256 and Ed25519ph, the CLI hashes the file locally, so it can be of any size. With Ed25519, the file is limited to 100 KB |
+| `--algorithm` | `-a` | Yes | Signing algorithm identifier: `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` |
+| `--input` | `-i` | One of `--input` or `--digest` is required | Path to the message file to sign; use `-` for stdin. With ES256, Ed25519ph, ML-DSA, the CLI hashes the file locally, so it can be of any size. With Ed25519, the file is limited to 100 KB |
 | `--digest` | `-d` | One of `--input` or `--digest` is required | A pre-computed digest, encoded as hex or base64url. Supported only for `ES256` (32-byte SHA-256) and `Ed25519ph` (64-byte SHA-512). Mutually exclusive with `--format jws` |
-| `--format` | | No | Output format: `json` (default) for a JSON envelope with the base64url signature, `jws` for a compact JWS, or `raw` for the 64-byte signature. `jws` requires `--input` and supports only `ES256` and `Ed25519` |
-| `--jws-header` | | No | JSON fragment merged into the default protected header when building a JWS from `--input`. The `alg` field is always forced to `ES256` or `EdDSA`, depending on `--algorithm` |
+| `--format` | | No | Output format: `json` (default) for a JSON envelope with the base64url signature, `jws` for a compact JWS, or `raw` for the raw signature: 64 bytes for `ES256` and Ed25519, and 2,420, 3,309, or 4,627 bytes for `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87`. `jws` requires `--input` and isn't supported for `Ed25519ph` |
+| `--jws-header` | | No | JSON fragment merged into the default protected header when building a JWS from `--input`. The `alg` field is always forced to the JOSE name of `--algorithm`: `ES256`, `EdDSA`, or the ML-DSA name |
 | `--timeout` | `-t` | No | Timeout for the operation |
 | `--note` | `-n` | No | Message displayed alongside the request: up to 80 letters, digits, spaces, and `. / _ -` |
 | `--output` | `-o` | No | Write the result to a file instead of stdout |
@@ -287,7 +288,7 @@ revaulter-cli sign \
   --output manifest.sig
 ```
 
-> ECDSA signatures are non-deterministic: each one uses a fresh random `k` (per FIPS 186-5). Signing the same input twice produces two different signatures, and both are valid.
+> ECDSA and ML-DSA signatures are non-deterministic. Signing the same input twice produces two different signatures, and both are valid.
 >
 > `Ed25519` signatures are deterministic for a fixed key and message.
 
@@ -378,7 +379,7 @@ For a full setup walkthrough (including installing the public key in `authorized
 | `--request-key-file` | | One of `--request-key` or `--request-key-file` is required | Path to a file containing the per-user request key. See [Reading the request key from a file](#reading-the-request-key-from-a-file) |
 | `--user-id` | | Until an anchor is pinned, and with OIDC tokens | ID of the user the request is for, as shown in the web UI under **Settings → User**. See [Pinned users](#pinned-users) and [Authenticating with an OIDC token](#authenticating-with-an-oidc-token) |
 | `--key-label` | `-l` | Yes | Logical key label for the signing key |
-| `--algorithm` | `-a` | No | Signing algorithm: `ES256` (default) or `Ed25519`. `Ed25519ph` is not supported by the SSH agent |
+| `--algorithm` | `-a` | No | Signing algorithm: `ES256` (default) or `Ed25519`. The SSH agent doesn't support `Ed25519ph` or ML-DSA |
 | `--socket` | | No | Path to the Unix socket (defaults to `$XDG_RUNTIME_DIR/revaulter/ssh-agent-<key-label>.sock`, or a private per-user directory under `$TMPDIR` if `XDG_RUNTIME_DIR` is unset). The socket is created with `0600` permissions |
 | `--comment` | | No | Comment attached to the SSH key (default: `revaulter/<key-label>`) |
 | `--timeout` | `-t` | No | Per-sign-operation timeout (number of seconds or Go duration; defaults to 5 minutes) |

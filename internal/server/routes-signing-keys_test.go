@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -1536,4 +1537,179 @@ func TestServerV2LegacyUnpublishedSigningKeyRequiresFreshProof(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
 	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
 	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+}
+
+// testMLDSAKeyMaterial is an ML-DSA signing key with the JWK and PEM the web client sends for it
+type testMLDSAKeyMaterial struct {
+	Algorithm string
+	Priv      *mldsa.PrivateKey
+	JWKJSON   json.RawMessage
+	PEM       string
+	ID        string
+}
+
+func newMLDSAKeyMaterial(t *testing.T, algorithm string) testMLDSAKeyMaterial {
+	t.Helper()
+
+	params, ok := protocolv2.MLDSAParameters(algorithm)
+	require.True(t, ok)
+	priv, err := mldsa.GenerateKey(params)
+	require.NoError(t, err)
+
+	jwk, err := protocolv2.AKPSigningJWKFromPublicKey(priv.PublicKey())
+	require.NoError(t, err)
+	jwkJSON, err := json.Marshal(jwk)
+	require.NoError(t, err)
+	pemStr, err := protocolv2.EncodeSigningPublicKeyPEM(priv.PublicKey())
+	require.NoError(t, err)
+	id, err := jwk.Thumbprint()
+	require.NoError(t, err)
+
+	return testMLDSAKeyMaterial{
+		Algorithm: algorithm,
+		Priv:      priv,
+		JWKJSON:   jwkJSON,
+		PEM:       pemStr,
+		ID:        id,
+	}
+}
+
+// possession signs the possession message for canonicalBody with pure ML-DSA, as the web client does
+func (km testMLDSAKeyMaterial) possession(t *testing.T, canonicalBody string) string {
+	t.Helper()
+
+	payload, err := protocolv2.ParseSigningKeyPublicationPayload(canonicalBody)
+	require.NoError(t, err)
+	sig, err := km.Priv.Sign(nil, protocolv2.CanonicalSigningKeyPossessionMessage(&payload), nil)
+	require.NoError(t, err)
+
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestValidateSigningJWKAndPEMMLDSA(t *testing.T) {
+	for _, alg := range []string{protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87} {
+		t.Run(alg, func(t *testing.T) {
+			km := newMLDSAKeyMaterial(t, alg)
+
+			key, err := validateSigningJWKAndPEM(alg, km.JWKJSON, strings.ReplaceAll(km.PEM, "\n", "\r\n"))
+			require.NoError(t, err)
+			require.Equal(t, km.ID, key.ID)
+			require.Equal(t, km.PEM, key.PEM)
+			require.JSONEq(t, string(km.JWKJSON), string(key.JWK))
+		})
+	}
+
+	km := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA65)
+	other := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA65)
+	otherSet := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA87)
+
+	_, err := validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA87, km.JWKJSON, km.PEM)
+	require.ErrorContains(t, err, "invalid jwk")
+
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, km.JWKJSON, other.PEM)
+	require.ErrorContains(t, err, "jwk and pem do not match")
+
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, km.JWKJSON, otherSet.PEM)
+	require.ErrorContains(t, err, "invalid pem")
+
+	// A JWK that carries the private key is never stored
+	var withPriv map[string]any
+	err = json.Unmarshal(km.JWKJSON, &withPriv)
+	require.NoError(t, err)
+	withPriv["priv"] = base64.RawURLEncoding.EncodeToString(km.Priv.Bytes())
+	withPrivJSON, err := json.Marshal(withPriv)
+	require.NoError(t, err)
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, withPrivJSON, km.PEM)
+	require.ErrorContains(t, err, "private member")
+}
+
+func TestServerV2SigningKeyPublishMLDSA(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-mldsa.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-sign-mldsa", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doRequest := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+
+		var reqBody io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reqBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reqBody)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(aliceCookie)
+
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	km := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA87)
+	payload, sigEs, sigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, km.Algorithm, "release", km.ID, aliceUser.WrappedKeyEpoch)
+	createBody := map[string]any{
+		"algorithm":                   km.Algorithm,
+		"keyLabel":                    "release",
+		"jwk":                         km.JWKJSON,
+		"pem":                         km.PEM,
+		"published":                   true,
+		"publicationPayload":          payload,
+		"publicationSignatureEs384":   sigEs,
+		"publicationSignatureMldsa87": sigMl,
+	}
+
+	// A possession signature of the wrong size, like a 64-byte classical signature, is rejected
+	createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.SigningKeySignatureSize))
+	status, body := doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+	// A possession signature by another key is rejected
+	createBody["possessionSignature"] = newMLDSAKeyMaterial(t, km.Algorithm).possession(t, payload)
+	status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+	createBody["possessionSignature"] = km.possession(t, payload)
+	status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+	// The public endpoints serve the AKP JWK, with a publication proof that verifies against the anchor, and the PEM
+	status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".jwk", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var jwkResp struct {
+		Algorithm                   string          `json:"algorithm"`
+		JWK                         json.RawMessage `json:"jwk"`
+		PublicationPayload          string          `json:"publicationPayload"`
+		PublicationSignatureEs384   string          `json:"publicationSignatureEs384"`
+		PublicationSignatureMldsa87 string          `json:"publicationSignatureMldsa87"`
+	}
+	err := json.Unmarshal(body, &jwkResp)
+	require.NoError(t, err)
+	require.Equal(t, km.Algorithm, jwkResp.Algorithm)
+	require.JSONEq(t, string(km.JWKJSON), string(jwkResp.JWK))
+
+	_, err = protocolv2.VerifySigningKeyPublicResponse(jwkResp.PublicationPayload, jwkResp.PublicationSignatureEs384, jwkResp.PublicationSignatureMldsa87, protocolv2.SigningKeyPublicResponseVerifyOptions{
+		Es384Pub:          &aliceAnchor.Es384Priv.PublicKey,
+		Mldsa87PubBytes:   aliceAnchor.Mldsa87PubBytes,
+		ExpectedUserID:    aliceUser.ID,
+		ExpectedAlgorithm: km.Algorithm,
+		ExpectedKeyLabel:  "release",
+		ExpectedKeyID:     km.ID,
+	})
+	require.NoError(t, err)
+
+	status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".pem", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	require.Equal(t, km.PEM, string(body))
 }

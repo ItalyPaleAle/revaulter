@@ -100,7 +100,7 @@ The request payload is encrypted end-to-end by the CLI before submission. The se
 | Field | Required | Description |
 | --- | --- | --- |
 | `keyLabel` | Yes | Logical key label for key derivation: 1-24 characters, letters, digits, and `_ . + -` (case-insensitive) |
-| `algorithm` | Yes | Algorithm identifier (max 64 chars). Encrypt and decrypt accept `XC20P` (alias `xchacha20-poly1305`), `A256GCM` (alias `aes-256-gcm`), and `C20P` (alias `chacha20-poly1305`). Sign accepts `ES256`, `Ed25519`, and `Ed25519ph` |
+| `algorithm` | Yes | Algorithm identifier (max 64 chars). Encrypt and decrypt accept `XC20P` (alias `xchacha20-poly1305`), `A256GCM` (alias `aes-256-gcm`), and `C20P` (alias `chacha20-poly1305`). Sign accepts `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` |
 | `timeout` | No | Request timeout as seconds or Go duration (default: server `requestTimeout`, max: 24h) |
 | `note` | No | Note displayed in the web UI: up to 80 letters, digits, spaces, and `. / _ -` |
 | `requestEncAlg` | Yes | Must be `xwing+a256gcm` |
@@ -119,7 +119,7 @@ operation=<operation>
 v=1
 ```
 
-`operation` is `encrypt`, `decrypt`, or `sign`. `keyLabel` must be lowercase, and signing algorithms must be `ES256`, `Ed25519`, or `Ed25519ph`, matching the canonical values the server stores and the browser uses to build the additional data. Encryption algorithms are stored as sent.
+`operation` is `encrypt`, `decrypt`, or `sign`. `keyLabel` must be lowercase, and signing algorithms must be `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`, matching the canonical values the server stores and the browser uses to build the additional data. Encryption algorithms are stored as sent.
 
 Returns `409 Conflict` if the user has not published an X-Wing request key yet (for example, an account created before v3 that has not signed in since upgrading).
 
@@ -171,13 +171,14 @@ The shape varies per operation. All `value`/`nonce`/`tag`/`additionalData` field
 
 **Sign-specific behavior:**
 
-- `algorithm` must be `ES256`, `Ed25519`, or `Ed25519ph`
+- `algorithm` must be `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`
 - `value` carries the bytes to sign (base64url), which depend on the algorithm:
   - `ES256`: the 32-byte SHA-256 digest of the message
   - `Ed25519`: the message itself, up to 100 KB
   - `Ed25519ph`: the 64-byte SHA-512 digest of the message
+  - ML-DSA: the 64-byte μ from FIPS 204, `SHAKE256(SHAKE256(publicKey, 64) || 0x00 || 0x00 || message, 64)`, which gives a pure ML-DSA signature of the message, with an empty context. Get the public key from `GET /v2/request/signing-pubkey` (returns `404` until the user creates the key in the web UI)
 - `nonce`, `tag`, and `additionalData` must be empty
-- ECDSA signatures are randomized: signing the same digest twice produces different signatures, and both are valid
+- ECDSA and ML-DSA signatures are randomized: signing the same input twice produces different signatures, and both are valid
 - The approved response carries a detached signature. See `GET /v2/request/result/:state` below
 
 ---
@@ -215,7 +216,7 @@ Get the public key of one of the user's signing keys, with its publication proof
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `label` | Yes | Key label |
-| `algorithm` | No | `ES256` (default), `Ed25519`, or `Ed25519ph` |
+| `algorithm` | No | `ES256` (default), `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` |
 
 **Response:** `200 OK`
 
@@ -294,7 +295,7 @@ After AES-GCM decryption of the envelope, the plaintext JSON for a `sign` operat
 }
 ```
 
-- `signature` is the 64-byte detached signature. For `ES256`, it's in raw `r || s` form, *not* ASN.1 DER
+- `signature` is the detached signature: 64 bytes for `ES256` and Ed25519, and the FIPS 204 encoding for ML-DSA. For `ES256`, it's in raw `r || s` form, *not* ASN.1 DER
 - `algorithm` and `keyLabel` echo the request, so the client can check that they match before accepting the signature
 - `signingKeyId` is the ID of the key that produced the signature (its RFC 7638 JWK thumbprint)
 - Clients that need DER-encoded signatures (e.g., for OpenSSL) must convert them themselves. The CLI can produce a compact JWS with `--format jws` (see the [CLI docs](/cli/revaulter-cli/))
@@ -1411,7 +1412,7 @@ Cancel the pairing session.
 
 ## Signing key publication
 
-Third-party verifiers can fetch signing public keys by a stable key ID. The ID is the RFC 7638 JWK thumbprint of the public key, base64url-encoded: `base64url(SHA-256(canonical-JWK))`, where the canonical JWK is the JSON object with its members in lexicographic order: `{"crv":"P-256","kty":"EC","x":"…","y":"…"}` for `ES256` keys, and `{"crv":"Ed25519","kty":"OKP","x":"…"}` for `Ed25519` and `Ed25519ph` keys.
+Third-party verifiers can fetch signing public keys by a stable key ID. The ID is the RFC 7638 JWK thumbprint of the public key, base64url-encoded: `base64url(SHA-256(canonical-JWK))`, where the canonical JWK is the JSON object with its members in lexicographic order: `{"crv":"P-256","kty":"EC","x":"…","y":"…"}` for `ES256` keys, `{"crv":"Ed25519","kty":"OKP","x":"…"}` for `Ed25519` and `Ed25519ph` keys, and `{"alg":"ML-DSA-65","kty":"AKP","pub":"…"}` for ML-DSA keys, with the key's algorithm in `alg`.
 
 The server stores each key in both JWK and PEM (PKIX) form, with a `published` flag. Only published keys are served by the public endpoints below. Unpublished keys, including the ones stored automatically after a sign operation, are hidden from public lookups.
 
@@ -1471,9 +1472,9 @@ Returns `404 Not Found` when the ID doesn't match a key belonging to the authent
 
 Create a new signing key for the current user. The `published` flag in the request body controls whether the key is served by the public endpoints below. The server checks that:
 
-- `algorithm` is `ES256`, `Ed25519`, or `Ed25519ph`
+- `algorithm` is `ES256`, `Ed25519`, `Ed25519ph`, `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`
 - `keyLabel` is 1-24 characters long and contains only letters, digits, and `_ . + -`. It's stored in lowercase
-- `jwk` is a valid public JWK for the algorithm: an EC P-256 key for `ES256`, or an OKP Ed25519 key for the others. JWKs with private key material (`d`), or with an invalid point, are rejected
+- `jwk` is a valid public JWK for the algorithm: an EC P-256 key for `ES256`, an OKP Ed25519 key for `Ed25519` and `Ed25519ph`, or an AKP key with the same `alg` for ML-DSA. JWKs with private key material (`d` or `priv`), or with an invalid key, are rejected
 - `pem` holds a single `PUBLIC KEY` block with a valid PKIX `SubjectPublicKeyInfo`
 - The JWK and PEM describe the same public key (otherwise, the response is `400 Bad Request`)
 - When `published` is `true`, the publication proof is present and valid
@@ -1497,7 +1498,7 @@ Create a new signing key for the current user. The `published` flag in the reque
 The publication proof fields are required when `published` is `true`, and optional otherwise. They must be sent together:
 
 - `publicationPayload` is the canonical body, `publicationSignatureEs384` and `publicationSignatureMldsa87` are the anchor signatures over `revaulter/v2/signing-key-publication\n` followed by the body
-- `possessionSignature` is a signature by the key being published over `revaulter/v2/signing-key-possession\n` followed by the same body. `ES256` keys sign its SHA-256 digest (raw `r||s`), `Ed25519` keys sign the message, and `Ed25519ph` keys sign its SHA-512 digest. It's checked when the proof is stored, and isn't stored or served
+- `possessionSignature` is a signature by the key being published over `revaulter/v2/signing-key-possession\n` followed by the same body. `ES256` keys sign its SHA-256 digest (raw `r||s`), `Ed25519` and ML-DSA keys sign the message, and `Ed25519ph` keys sign its SHA-512 digest. It's checked when the proof is stored, and isn't stored or served
 
 **Response:** `201 Created`
 
@@ -1594,15 +1595,19 @@ Returns the stored PEM with `Content-Type: application/x-pem-file`. This is the 
 
 ### Verification
 
-An external verifier receives a message, a detached signature (64 bytes), and the signer's published key ID or PEM. To verify an `ES256` signature (raw `r || s`):
+An external verifier receives a message, a detached signature, and the signer's published key ID or PEM. To verify an `ES256` signature (raw `r || s`):
 
 1. Import the PEM (or JWK) public key
 2. Convert the raw `r || s` signature to the format your library expects (ASN.1 DER for OpenSSL, while WebCrypto's `verify` API accepts the raw form)
 3. Verify the signature over the message with ECDSA P-256 and SHA-256
 
-`Ed25519` signatures are verified over the message with any standard Ed25519 library. `Ed25519ph` signatures are verified with Ed25519ph (RFC 8032), over the message's SHA-512 digest.
+For the other algorithms:
 
-> ECDSA signatures are non-deterministic: signing the same digest twice produces two different signatures, and both are valid. Don't compare signatures to check whether two messages are the same.
+- `Ed25519`: verify over the message with any standard Ed25519 library
+- `Ed25519ph`: verify with Ed25519ph (RFC 8032), over the message's SHA-512 digest
+- ML-DSA: verify over the message with pure ML-DSA and an empty context, using any FIPS 204 library, such as Go's `crypto/mldsa` or OpenSSL 3.5 and newer
+
+> ECDSA and ML-DSA signatures are non-deterministic: signing the same input twice produces two different signatures, and both are valid. Don't compare signatures to check whether two messages are the same.
 
 ## Rate-limiting
 

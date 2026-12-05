@@ -648,7 +648,11 @@ func (s *Server) verifySigningKeyPublicationProof(ctx context.Context, as *db.Au
 	}
 
 	// Verify proof of possession with the signing key
-	sigPossession, err := protocolv2.DecodeBase64Signature(proof.PossessionSignature, protocolv2.SigningKeySignatureSize)
+	sigSize, err := protocolv2.SigningSignatureSize(algorithm)
+	if err != nil {
+		return err
+	}
+	sigPossession, err := protocolv2.DecodeBase64Signature(proof.PossessionSignature, sigSize)
 	if err != nil {
 		return fmt.Errorf("invalid possessionSignature: %w", err)
 	}
@@ -737,6 +741,35 @@ func validateSigningJWKAndPEM(algorithm string, jwkBytes json.RawMessage, pemStr
 
 		// Ensure the two keys are equal
 		if !bytes.Equal([]byte(jwkPub), pemRaw) {
+			return validatedSigningKey{}, errors.New("jwk and pem do not match")
+		}
+
+		thumbprint = jwk.Thumbprint
+		jwkValue = jwk
+		pub = jwkPub
+
+	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		// Parse the key as JWK, which must be for this parameter set
+		jwk, err := protocolv2.ParseAKPSigningJWK(jwkBytes, algorithm)
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		// Parse the key as PEM
+		pemRaw, err := protocolv2.ParseMLDSASigningPEM([]byte(pemStr), algorithm)
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid pem: %w", err)
+		}
+
+		// Get the public key
+		// This also checks that the JWK holds a valid key for the parameter set
+		jwkPub, err := jwk.ToPublicKey()
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		// Ensure the two keys are equal
+		if !bytes.Equal(jwkPub.Bytes(), pemRaw) {
 			return validatedSigningKey{}, errors.New("jwk and pem do not match")
 		}
 

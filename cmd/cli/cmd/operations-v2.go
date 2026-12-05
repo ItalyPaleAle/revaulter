@@ -60,6 +60,15 @@ func (o *v2OperationCmd) Run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Some operations need the server to finish resolving their inputs
+	preparer, ok := o.flags.(v2OperationPreparer)
+	if ok {
+		err = preparer.Prepare(cmd.Context(), client)
+		if err != nil {
+			return err
+		}
+	}
+
 	log.Info("Submitting request to server",
 		slog.String("server", o.flags.GetServer()),
 		slog.String("operation", o.Operation),

@@ -1,7 +1,9 @@
+import { shake256 } from '@awasm/noble/noble.js'
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { describe, expect, it } from 'vitest'
 
-import { decryptTransportEnvelope } from '$lib/crypto'
+import { decryptTransportEnvelope, deriveSigningKeyPair } from '$lib/crypto'
 import { buildTransportAAD } from '$lib/crypto-symmetric'
 import {
     buildResponseEnvelope,
@@ -163,6 +165,63 @@ describe('buildResponseEnvelope', () => {
         }
         expect(base64UrlToBytes(signed.signature).length).toBe(64)
         expect(signed.signingKeyId.length).toBeGreaterThan(0)
+    })
+
+    it('signs ML-DSA μ, with signatures a standard verifier accepts', async () => {
+        const message = new TextEncoder().encode('release manifest')
+        const signReq = makeRequestDetail({ operation: 'sign', algorithm: 'ML-DSA-65', keyLabel: 'release' })
+
+        // The requester computes μ from the public key the web UI stored when the key was created
+        const { secretKey, publicJwk } = await deriveSigningKeyPair({
+            userId: USER_ID,
+            keyLabel: 'release',
+            algorithm: 'ML-DSA-65',
+            primaryKey: PRIMARY_KEY,
+        })
+        secretKey.fill(0)
+        if (publicJwk.kty !== 'AKP') {
+            throw new Error('expected an AKP JWK')
+        }
+        const publicKey = base64UrlToBytes(publicJwk.pub)
+
+        // μ = SHAKE256(SHAKE256(pk, 64) || 0x00 || 0x00 || message, 64)
+        const tr = shake256(publicKey, { dkLen: 64 })
+        const muInput = new Uint8Array(tr.length + 2 + message.length)
+        muInput.set(tr, 0)
+        muInput.set(message, tr.length + 2)
+        const mu = shake256(muInput, { dkLen: 64 })
+
+        const { envelope, publicKey: returnedKey } = await buildResponseEnvelope({
+            req: signReq,
+            input: { value: bytesToBase64Url(mu), clientTransportKey },
+            userId: USER_ID,
+            primaryKey: PRIMARY_KEY,
+        })
+        expect(returnedKey?.jwk).toEqual(publicJwk)
+        expect(returnedKey?.pem).toContain('BEGIN PUBLIC KEY')
+
+        const plain = await decryptTransportEnvelope(
+            signReq.state,
+            transportKeyPair.secretKey,
+            envelope,
+            buildTransportAAD(signReq.state, signReq.operation, signReq.algorithm)
+        )
+        const signed = JSON.parse(new TextDecoder().decode(plain)) as { signature: string }
+        expect(ml_dsa65.verify(base64UrlToBytes(signed.signature), message, publicKey)).toBe(true)
+    })
+
+    it('rejects ML-DSA values that are not μ', async () => {
+        const signReq = makeRequestDetail({ operation: 'sign', algorithm: 'ML-DSA-87' })
+        for (const value of [new Uint8Array(32), new TextEncoder().encode('a message instead of μ')]) {
+            await expect(
+                buildResponseEnvelope({
+                    req: signReq,
+                    input: { value: bytesToBase64Url(value), clientTransportKey },
+                    userId: USER_ID,
+                    primaryKey: PRIMARY_KEY,
+                })
+            ).rejects.toThrow('sign: ML-DSA-87 μ must be exactly 64 bytes')
+        }
     })
 
     it('rejects non-empty nonce on sign and encrypt requests', async () => {

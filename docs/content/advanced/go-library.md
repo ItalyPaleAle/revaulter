@@ -140,7 +140,12 @@ Payloads are limited to `revaulter.MaxPayloadSize` (100 KB), because they're sen
 
 ## Signing and verifying
 
-`Sign` hashes the message as the algorithm requires before sending it, so for `ES256` and `Ed25519ph` only the digest leaves the machine. (`Ed25519` sends the message itself, so it's limited to `revaulter.MaxPayloadSize`)
+`Sign` sends to the browser:
+
+- `ES256`: the SHA-256 digest of the message
+- `Ed25519`: the message itself, up to `revaulter.MaxPayloadSize`
+- `Ed25519ph`: the SHA-512 digest of the message
+- ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`): a 64-byte hash of the message and the public key. The key must first be created in the web UI, under **Settings → Signing keys**
 
 ```go
 res, err := client.Sign(ctx, revaulter.SignRequest{
@@ -150,7 +155,11 @@ res, err := client.Sign(ctx, revaulter.SignRequest{
 })
 ```
 
-`res.Signature` holds the raw 64-byte signature, in the IEEE P1363 `r||s` form for `ES256`.
+`res.Signature` holds the raw signature:
+
+- `ES256`: 64 bytes, in the IEEE P1363 `r||s` form
+- `Ed25519` and `Ed25519ph`: 64 bytes
+- ML-DSA: the standard FIPS 204 encoding
 
 Verifying does not require the user's approval: it fetches the public signing key published on the server and checks the signature locally.
 
@@ -177,6 +186,6 @@ if err != nil {
 err = key.Verify(revaulter.VerifyRequest{Message: manifest, Signature: signature})
 ```
 
-`key.PublicKey` is a standard `*ecdsa.PublicKey` or `ed25519.PublicKey`, so you can also pass it to other libraries.
+`key.PublicKey` is a standard `*ecdsa.PublicKey`, `ed25519.PublicKey`, or `*mldsa.PublicKey`, so you can also pass it to other libraries.
 
 Unpublishing or deleting a key in the web UI stops an honest server from serving it. Because publication proofs do not expire, a compromised server could keep serving a key with its original proof. Verifiers that must stop trusting a key should also remove it from their configuration.

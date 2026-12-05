@@ -5,6 +5,7 @@ import {
     deriveWrappingKey,
     generatePrimaryKey,
     parseWrappedPrimaryKeyEnvelope,
+    signingAlgorithmHasSshKey,
     signingJwkToPem,
     signingJwkToSshPublicKey,
     signSigningKeyPossession,
@@ -384,8 +385,9 @@ export async function deriveSigningKeyMaterial(params: {
     secretKey.fill(0)
 
     const [id, pem] = await Promise.all([computeSigningKeyThumbprint(publicJwk), signingJwkToPem(publicJwk)])
-    const sshPublicKey =
-        algorithm === 'Ed25519ph' ? '' : signingJwkToSshPublicKey(publicJwk, `${keyLabel}-${algorithm}`)
+    const sshPublicKey = signingAlgorithmHasSshKey(algorithm)
+        ? signingJwkToSshPublicKey(publicJwk, `${keyLabel}-${algorithm}`)
+        : ''
 
     return { keyLabel, algorithm, jwk: publicJwk, pem, sshPublicKey, id }
 }

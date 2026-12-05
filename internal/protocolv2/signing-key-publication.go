@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
@@ -21,6 +22,7 @@ const SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
 const SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
 
 // SigningKeySignatureSize is the byte length of ES256 (raw r||s), Ed25519, and Ed25519ph signatures
+// ML-DSA signatures are larger, and depend on the parameter set: use SigningSignatureSize for those
 const SigningKeySignatureSize = 64
 
 // SigningKeyPublicationVersion is the only `v` value the verifier accepts today
@@ -100,11 +102,15 @@ func CanonicalSigningKeyPossessionMessage(payload *SigningKeyPublicationPayload)
 // VerifySigningKeyPossession verifies the published key's proof-of-possession signature over payload
 // Callers must separately check that payload.Algorithm and payload.KeyID match jwk
 func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKeyPublicationPayload, sig []byte) error {
-	if len(sig) != SigningKeySignatureSize {
-		return fmt.Errorf("signature must be %d bytes, got %d", SigningKeySignatureSize, len(sig))
+	sigSize, err := SigningSignatureSize(algorithm)
+	if err != nil {
+		return err
+	}
+	if len(sig) != sigSize {
+		return fmt.Errorf("signature must be %d bytes, got %d", sigSize, len(sig))
 	}
 
-	err := checkTaggedFieldValues(payload)
+	err = checkTaggedFieldValues(payload)
 	if err != nil {
 		return err
 	}
@@ -155,6 +161,23 @@ func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKe
 
 		digest := sha512.Sum512(msg)
 		err = ed25519.VerifyWithOptions(pub, digest[:], sig, &ed25519.Options{Hash: crypto.SHA512})
+		if err != nil {
+			return errors.New("invalid signature")
+		}
+
+	case SigningAlgMLDSA44, SigningAlgMLDSA65, SigningAlgMLDSA87:
+		parsed, err := ParseAKPSigningJWK(jwk, algorithm)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := parsed.ToPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		// The proof is signed with pure ML-DSA and an empty context, like every other ML-DSA signature Revaulter makes
+		err = mldsa.Verify(pub, msg, sig, nil)
 		if err != nil {
 			return errors.New("invalid signature")
 		}

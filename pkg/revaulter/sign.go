@@ -1,6 +1,7 @@
 package revaulter
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,22 +13,21 @@ import (
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
-// signatureSize is the size of every signature Revaulter produces: 64 bytes for both ECDSA P-256 (r||s) and Ed25519
-const signatureSize = 64
-
 // SignRequest is the request for the [Client.Sign] operation
 type SignRequest struct {
 	// Logical label of the key used to sign the message (required)
 	KeyLabel string
-	// Signing algorithm: AlgorithmES256, AlgorithmEd25519, or AlgorithmEd25519ph (required)
+	// Signing algorithm: AlgorithmES256, AlgorithmEd25519, AlgorithmEd25519ph, AlgorithmMLDSA44, AlgorithmMLDSA65, or AlgorithmMLDSA87 (required)
 	Algorithm string
 	// Message to sign
 	// It is hashed as required by the algorithm before being sent to the browser, so only the digest leaves the machine for ES256 and Ed25519ph, and the message itself can be of any size
 	// Ed25519 signs the message itself, so it is limited to MaxPayloadSize bytes
+	// ML-DSA sends only the 64-byte μ, computed from the message and the public key, so the message can be of any size
+	// The user must have created the ML-DSA key in the web UI: otherwise, Sign returns an error, before sending the request
 	// Exactly one of Message or Digest is required
 	Message []byte
 	// Pre-computed digest of the message to sign: 32 bytes (SHA-256) for ES256, or 64 bytes (SHA-512) for Ed25519ph
-	// Ed25519 signs the message itself, so it does not accept a digest
+	// Ed25519 and ML-DSA sign the message itself, so they don't accept a digest
 	Digest []byte
 
 	// Optional timeout for the operation, which overrides the client's default
@@ -42,7 +42,7 @@ type SignResult struct {
 	KeyLabel string
 	// Algorithm the message was signed with
 	Algorithm string
-	// Raw signature: 64 bytes, in the IEEE P1363 r||s form for ES256
+	// Raw signature: 64 bytes for ES256 (in the IEEE P1363 r||s form) and Ed25519, and the FIPS 204 encoding for ML-DSA
 	Signature []byte
 	// SigningKeyID is the RFC 7638 thumbprint of the key the browser signed with
 	// Callers that pinned a specific key, for example one obtained from Client.SigningPublicKey, should compare it against SigningKey.KeyID
@@ -82,16 +82,29 @@ func (c *Client) Sign(ctx context.Context, req SignRequest) (*SignResult, error)
 		return nil, err
 	}
 
-	// Only the value that actually travels to the browser counts against the limit
-	// ES256 and Ed25519ph sign a digest, so the message they are computed from can be of any size
-	err = ensureWithinPayloadLimit("signing input", len(value))
+	opts, err := c.resolve(req.Timeout, req.Note)
 	if err != nil {
 		return nil, err
 	}
 
-	opts, err := c.resolve(req.Timeout, req.Note)
-	if err != nil {
-		return nil, err
+	var valueB64 string
+	if protocolv2.IsMLDSASigningAlgorithm(algorithm) {
+		// ML-DSA sends μ, computed from the message and the public key on the server
+		mu, err := c.core.ComputeMLDSAMu(ctx, keyLabel, algorithm, bytes.NewReader(value))
+		if err != nil {
+			return nil, err
+		}
+
+		valueB64 = base64.RawURLEncoding.EncodeToString(mu)
+	} else {
+		// Only the value that actually travels to the browser counts against the limit
+		// ES256 and Ed25519ph sign a digest, so the message they are computed from can be of any size
+		err = ensureWithinPayloadLimit("signing input", len(value))
+		if err != nil {
+			return nil, err
+		}
+
+		valueB64 = base64.RawURLEncoding.EncodeToString(value)
 	}
 
 	res, err := c.execute(ctx, clientcore.Request{
@@ -100,7 +113,7 @@ func (c *Client) Sign(ctx context.Context, req SignRequest) (*SignResult, error)
 		Algorithm: algorithm,
 		Timeout:   opts.timeout,
 		Note:      opts.note,
-		Value:     base64.RawURLEncoding.EncodeToString(value),
+		Value:     valueB64,
 	})
 	if err != nil {
 		return nil, err
@@ -131,8 +144,13 @@ func (c *Client) Sign(ctx context.Context, req SignRequest) (*SignResult, error)
 	if err != nil {
 		return nil, err
 	}
-	if len(signature) != signatureSize {
-		return nil, fmt.Errorf("unexpected signature length: got %d bytes, want %d", len(signature), signatureSize)
+
+	sigSize, err := protocolv2.SigningSignatureSize(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	if len(signature) != sigSize {
+		return nil, fmt.Errorf("unexpected signature length: got %d bytes, want %d", len(signature), sigSize)
 	}
 
 	return &SignResult{

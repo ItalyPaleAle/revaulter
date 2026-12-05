@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hkdf"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -201,9 +202,10 @@ type SigningKey struct {
 	// Exactly one of these is set, depending on the algorithm
 	ecdsaKey   *ecdsa.PrivateKey
 	ed25519Key ed25519.PrivateKey
+	mldsaKey   *mldsa.PrivateKey
 }
 
-// DeriveSigningKey derives the signing key for a key label and algorithm (ES256, Ed25519, or Ed25519ph, in canonical form)
+// DeriveSigningKey derives the signing key for a key label and algorithm (ES256, Ed25519, Ed25519ph, or an ML-DSA parameter set, in canonical form)
 // Each algorithm gets its own key, domain-separated from the request key and operation keys
 // Mirrors deriveSigningKeyPair in client/web/src/lib/crypto.ts
 func DeriveSigningKey(primaryKey []byte, userID string, keyLabel string, algorithm string) (*SigningKey, error) {
@@ -238,6 +240,23 @@ func DeriveSigningKey(primaryKey []byte, userID string, keyLabel string, algorit
 		}
 
 		return &SigningKey{Algorithm: algorithm, KeyLabel: keyLabel, ecdsaKey: key}, nil
+	}
+
+	// ML-DSA uses the derived bytes as the FIPS 204 key generation seed
+	params, isMLDSA := protocolv2.MLDSAParameters(algorithm)
+	if isMLDSA {
+		seed, err := hkdf.Key(sha256.New, primaryKey, nil, info, mldsa.PrivateKeySize)
+		if err != nil {
+			return nil, fmt.Errorf("failed to derive the signing key: %w", err)
+		}
+		defer clear(seed)
+
+		key, err := mldsa.NewPrivateKey(params, seed)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create the %s key: %w", algorithm, err)
+		}
+
+		return &SigningKey{Algorithm: algorithm, KeyLabel: keyLabel, mldsaKey: key}, nil
 	}
 
 	// Ed25519 and Ed25519ph use the derived bytes as the RFC 8032 seed

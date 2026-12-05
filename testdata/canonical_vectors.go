@@ -246,6 +246,7 @@ type SigningKeyJwkVector struct {
 	Algorithm  string          `json:"algorithm"`
 	JWK        json.RawMessage `json:"jwk"`
 	Thumbprint string          `json:"thumbprint"`
+	PEM        string          `json:"pem"`
 }
 
 // WrappedKeysVector holds a passkey's wrapped primary key and wrapped anchor key, made by the web client with random nonces and a random anchor

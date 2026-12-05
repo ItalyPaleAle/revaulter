@@ -6,6 +6,7 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
+import { deriveMlDsaKeyPair, isMlDsaSigningAlgorithm, mlDsaSigningJwkToSpki, signMessageMlDsa } from '$lib/crypto-mldsa'
 import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
 import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
@@ -629,9 +630,8 @@ export async function deriveSigningKeyPair(params: {
     keyLabel: string
     algorithm: string
     primaryKey: Uint8Array
-}): Promise<{ secretKey: Uint8Array; publicJwk: V2SigningJwk }> {
-    const supportedAlgorithms = ['ES256', 'Ed25519', 'Ed25519ph']
-    if (!supportedAlgorithms.includes(params.algorithm)) {
+}): Promise<DerivedSigningKeyPair> {
+    if (!SIGNING_ALGORITHMS.includes(params.algorithm as SigningAlgorithm)) {
         throw new Error(`Unsupported signing algorithm: ${params.algorithm}`)
     }
 
@@ -643,37 +643,50 @@ export async function deriveSigningKeyPair(params: {
         `revaulter/v2/signingKey\nalgorithm=${params.algorithm}\nkeyLabel=${params.keyLabel}\nuserId=${params.userId}\nv=1`
     )
 
-    // Handle ES256
     if (params.algorithm === 'ES256') {
-        // Derive 384 bits so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
-        const rawBits = await crypto.subtle.deriveBits(
-            { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-            ikm,
-            384
-        )
-        const secretKey = mapHashToField(new Uint8Array(rawBits), p256.Point.Fn.ORDER)
-
-        // Derive the uncompressed public point (0x04 || X(32) || Y(32)) from the scalar and split into JWK x/y
-        const pubBytes = p256.getPublicKey(secretKey, false)
-        if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
-            throw new Error('Failed to derive uncompressed P-256 public key')
-        }
-        const x = bytesToBase64Url(pubBytes.subarray(1, 33))
-        const y = bytesToBase64Url(pubBytes.subarray(33, 65))
-
-        return {
-            secretKey,
-            publicJwk: { kty: 'EC', crv: 'P-256', x, y },
-        }
+        return deriveEs256KeyPair(ikm, info)
     }
 
-    // Handle Ed25519 (incl. ph variant)
-    const seedBits = await crypto.subtle.deriveBits(
+    if (isMlDsaSigningAlgorithm(params.algorithm)) {
+        return deriveMlDsaKeyPair(ikm, info, params.algorithm)
+    }
+
+    return deriveEd25519KeyPair(ikm, info)
+}
+
+type DerivedSigningKeyPair = { secretKey: Uint8Array; publicJwk: V2SigningJwk }
+
+async function hkdfDeriveBits(ikm: CryptoKey, info: Uint8Array, bits: number): Promise<Uint8Array> {
+    const rawBits = await crypto.subtle.deriveBits(
         { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
         ikm,
-        256
+        bits
     )
-    const secretKey = new Uint8Array(seedBits)
+    return new Uint8Array(rawBits)
+}
+
+async function deriveEs256KeyPair(ikm: CryptoKey, info: Uint8Array): Promise<DerivedSigningKeyPair> {
+    // Derive 384 bits so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
+    const rawBits = await hkdfDeriveBits(ikm, info, 384)
+    const secretKey = mapHashToField(rawBits, p256.Point.Fn.ORDER)
+
+    // Derive the uncompressed public point (0x04 || X(32) || Y(32)) from the scalar and split into JWK x/y
+    const pubBytes = p256.getPublicKey(secretKey, false)
+    if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
+        throw new Error('Failed to derive uncompressed P-256 public key')
+    }
+    const x = bytesToBase64Url(pubBytes.subarray(1, 33))
+    const y = bytesToBase64Url(pubBytes.subarray(33, 65))
+
+    return {
+        secretKey,
+        publicJwk: { kty: 'EC', crv: 'P-256', x, y },
+    }
+}
+
+// Used for both Ed25519 and Ed25519ph
+async function deriveEd25519KeyPair(ikm: CryptoKey, info: Uint8Array): Promise<DerivedSigningKeyPair> {
+    const secretKey = await hkdfDeriveBits(ikm, info, 256)
     const publicKey = ed25519.getPublicKey(secretKey)
 
     return {
@@ -684,6 +697,16 @@ export async function deriveSigningKeyPair(params: {
             x: bytesToBase64Url(publicKey),
         },
     }
+}
+
+/** Signing algorithms the sign operation supports, mirroring internal/protocolv2.NormalizeSigningAlgorithm */
+export const SIGNING_ALGORITHMS = ['ES256', 'Ed25519', 'Ed25519ph', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const
+
+export type SigningAlgorithm = (typeof SIGNING_ALGORITHMS)[number]
+
+/** Reports whether keys for a signing algorithm have an OpenSSH public key form */
+export function signingAlgorithmHasSshKey(algorithm: string): boolean {
+    return algorithm === 'ES256' || algorithm === 'Ed25519'
 }
 
 /**
@@ -784,6 +807,11 @@ export async function signSigningKeyPossession(params: {
             signature = await signDigestEd25519ph(params.secretKey, digest)
             break
         }
+        case 'ML-DSA-44':
+        case 'ML-DSA-65':
+        case 'ML-DSA-87':
+            signature = await signMessageMlDsa(params.algorithm, params.secretKey, message)
+            break
         default:
             throw new Error(`Unsupported signing algorithm: ${params.algorithm}`)
     }
@@ -793,12 +821,21 @@ export async function signSigningKeyPossession(params: {
 
 /**
  * Computes the RFC 7638 JWK thumbprint for a signing public key and returns it as a base64url-encoded SHA-256 digest.
+ * For AKP (ML-DSA) keys the thumbprint covers alg, kty, and pub
  */
 export async function computeSigningKeyThumbprint(jwk: V2SigningJwk): Promise<string> {
-    const canonical =
-        jwk.kty === 'EC'
-            ? `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)},"y":${JSON.stringify(jwk.y)}}`
-            : `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)}}`
+    let canonical: string
+    switch (jwk.kty) {
+        case 'EC':
+            canonical = `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)},"y":${JSON.stringify(jwk.y)}}`
+            break
+        case 'OKP':
+            canonical = `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)}}`
+            break
+        case 'AKP':
+            canonical = `{"alg":${JSON.stringify(jwk.alg)},"kty":${JSON.stringify(jwk.kty)},"pub":${JSON.stringify(jwk.pub)}}`
+            break
+    }
 
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
 
@@ -820,6 +857,8 @@ export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
             ['verify']
         )
         spki = new Uint8Array(await crypto.subtle.exportKey('spki', pub))
+    } else if (jwk.kty === 'AKP') {
+        spki = mlDsaSigningJwkToSpki(jwk)
     } else {
         // CryptoKey doesn't support Ed25519 so we just write the SPKI header and encoded bytes directly
         const x = base64UrlToBytes(jwk.x)
@@ -849,7 +888,9 @@ export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
 export function signingJwkToSshPublicKey(jwk: V2SigningJwk, comment?: string): string {
     let keyType: string
     let blob: Uint8Array
-    if (jwk.kty === 'EC') {
+    if (jwk.kty === 'AKP') {
+        throw new Error(`${jwk.alg} keys have no SSH public key form`)
+    } else if (jwk.kty === 'EC') {
         const x = base64UrlToBytes(jwk.x)
         const y = base64UrlToBytes(jwk.y)
         if (jwk.crv !== 'P-256' || x.length !== 32 || y.length !== 32) {

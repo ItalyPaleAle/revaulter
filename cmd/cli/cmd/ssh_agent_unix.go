@@ -92,6 +92,8 @@ func (f *sshAgentFlags) Validate() error {
 		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
 	case canonical == protocolv2.SigningAlgEd25519ph:
 		return errors.New("ssh-agent does not support Ed25519ph - use ES256 or Ed25519")
+	case protocolv2.IsMLDSASigningAlgorithm(canonical):
+		return fmt.Errorf("ssh-agent does not support %s yet - use ES256 or Ed25519", canonical)
 	default:
 		f.Algorithm = canonical
 	}

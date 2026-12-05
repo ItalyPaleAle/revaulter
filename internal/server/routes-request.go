@@ -421,7 +421,8 @@ func validateV2CreateBody(op string, body *protocolv2.RequestCreateBody) error {
 // RouteV2RequestSigningPubkey is the handler for GET /v2/request/signing-pubkey
 // It returns the stored public key for a signing key owned by the request-key user
 // Query params: label (required), algorithm (optional, defaults to ES256)
-// The key is auto-stored by the server after each successful sign operation, so no extra registration step is needed
+// The key is stored when the user creates it in the web UI, and auto-stored after each successful sign operation
+// ML-DSA sign requests need the key before the first sign, so for ML-DSA the user must create it in the web UI
 func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 	// Retrieve the user (which includes the key) from the context
 	user := getRequestUserFromCtx(c)
@@ -464,7 +465,7 @@ func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 		return
 	}
 	if rec == nil {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "signing key not found; perform a sign operation first to register the key"))
+		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "signing key not found; create it in the web UI, under Settings → Signing keys"))
 		return
 	}
 

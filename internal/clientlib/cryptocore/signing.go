@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/asn1"
@@ -24,8 +25,9 @@ type SigningPublicKey struct {
 	PEM string          `json:"pem"`
 }
 
-// Sign signs the input of a sign request: a 32-byte SHA-256 digest for ES256, the message for Ed25519, or a 64-byte SHA-512 digest for Ed25519ph
+// Sign signs the input of a sign request: a 32-byte SHA-256 digest for ES256, the message for Ed25519, a 64-byte SHA-512 digest for Ed25519ph, or the 64-byte μ for ML-DSA
 // ES256 signatures are raw r||s and deterministic (RFC 6979), like the web client's
+// Signing μ gives the pure ML-DSA signature of the message, with an empty context, and ML-DSA signatures are randomized (hedged), so they differ every time
 func (k *SigningKey) Sign(input []byte) ([]byte, error) {
 	if k == nil {
 		return nil, errors.New("the signing key is missing")
@@ -54,6 +56,18 @@ func (k *SigningKey) Sign(input []byte) ([]byte, error) {
 
 		// With a hash in the options, the input is the digest, and it's signed with the Ed25519ph prefix and an empty context
 		return k.ed25519Key.Sign(nil, input, &ed25519.Options{Hash: crypto.SHA512})
+
+	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		if len(input) != protocolv2.MLDSAMuSize {
+			return nil, fmt.Errorf("an %s μ must be exactly %d bytes", k.Algorithm, protocolv2.MLDSAMuSize)
+		}
+		if k.mldsaKey == nil {
+			return nil, errors.New("the signing key is missing")
+		}
+
+		// The random source argument is ignored: crypto/mldsa always uses its own randomness for hedged signatures
+		// Mirrors signMuMlDsa in client/web/src/lib/crypto.ts
+		return k.mldsaKey.Sign(nil, input, crypto.MLDSAMu)
 
 	default:
 		return nil, fmt.Errorf("unsupported signing algorithm %q", k.Algorithm)
@@ -108,7 +122,20 @@ func (k *SigningKey) SignPossession(payload *protocolv2.SigningKeyPublicationPay
 	case protocolv2.SigningAlgEd25519ph:
 		digest := sha512.Sum512(msg)
 		return k.Sign(digest[:])
+	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		// Signing μ gives the same signature as signing the message, which is what the verifier checks
+		if k.mldsaKey == nil {
+			return nil, errors.New("the signing key is missing")
+		}
+
+		mu, err := protocolv2.MLDSAMu(k.mldsaKey.PublicKey(), msg)
+		if err != nil {
+			return nil, err
+		}
+
+		return k.Sign(mu)
 	default:
+		// Ed25519 signs the message itself
 		return k.Sign(msg)
 	}
 }
@@ -135,6 +162,8 @@ func (k *SigningKey) Thumbprint() (string, error) {
 		return j.Thumbprint()
 	case *protocolv2.Ed25519SigningJWK:
 		return j.Thumbprint()
+	case *protocolv2.AKPSigningJWK:
+		return j.Thumbprint()
 	default:
 		return "", fmt.Errorf("unexpected JWK type %T", jwk)
 	}
@@ -160,13 +189,14 @@ func (k *SigningKey) PublicKey() (*SigningPublicKey, error) {
 	return &SigningPublicKey{JWK: jwk, PEM: pem}, nil
 }
 
-// SSHPublicKey returns the OpenSSH authorized_keys line for ES256 or Ed25519 keys, or "" for Ed25519ph
+// SSHPublicKey returns the OpenSSH authorized_keys line for ES256 or Ed25519 keys
+// Returns "" for Ed25519ph and ML-DSA keys as these have no SSH form in Revaulter
 // Mirrors signingJwkToSshPublicKey in client/web/src/lib/crypto.ts
 func (k *SigningKey) SSHPublicKey(comment string) (string, error) {
 	if k == nil {
 		return "", errors.New("the signing key is missing")
 	}
-	if k.Algorithm == protocolv2.SigningAlgEd25519ph {
+	if k.Algorithm == protocolv2.SigningAlgEd25519ph || protocolv2.IsMLDSASigningAlgorithm(k.Algorithm) {
 		return "", nil
 	}
 	if strings.ContainsAny(comment, "\r\n") {
@@ -222,15 +252,17 @@ func sshWireStrings(parts ...[]byte) []byte {
 }
 
 // Destroy zeroes the private key where the type allows it
-// ECDSA keys can't be zeroed, so they're only dropped
 func (k *SigningKey) Destroy() {
 	if k == nil {
 		return
 	}
 
 	clear(k.ed25519Key)
+
+	// ECC and ML-DSA keys can't be zeroed, so they're only dropped
 	k.ed25519Key = nil
 	k.ecdsaKey = nil
+	k.mldsaKey = nil
 }
 
 func (k *SigningKey) public() (crypto.PublicKey, error) {
@@ -245,6 +277,8 @@ func (k *SigningKey) public() (crypto.PublicKey, error) {
 			return nil, errors.New("unexpected Ed25519 public key type")
 		}
 		return pub, nil
+	case k.mldsaKey != nil:
+		return k.mldsaKey.PublicKey(), nil
 	default:
 		return nil, errors.New("the signing key is missing")
 	}
@@ -269,6 +303,12 @@ func (k *SigningKey) publicJWK() (any, error) {
 		return &jwk, nil
 	case ed25519.PublicKey:
 		jwk, err := protocolv2.Ed25519SigningJWKFromPublicKey(p)
+		if err != nil {
+			return nil, err
+		}
+		return &jwk, nil
+	case *mldsa.PublicKey:
+		jwk, err := protocolv2.AKPSigningJWKFromPublicKey(p)
 		if err != nil {
 			return nil, err
 		}

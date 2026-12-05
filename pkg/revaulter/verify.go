@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ type SigningKey struct {
 	Algorithm string
 	// KeyID is the RFC 7638 JWK thumbprint of the key, which is the same identifier reported in SignResult.SigningKeyID
 	KeyID string
-	// Parsed public key: *ecdsa.PublicKey for ES256, ed25519.PublicKey for Ed25519 and Ed25519ph
+	// Parsed public key: *ecdsa.PublicKey for ES256, ed25519.PublicKey for Ed25519 and Ed25519ph, and *mldsa.PublicKey for ML-DSA
 	PublicKey crypto.PublicKey
 	// Raw JWK returned by the server
 	JWK json.RawMessage
@@ -43,9 +44,9 @@ type VerifyRequest struct {
 	// Exactly one of Message or Digest is required
 	Message []byte
 	// Pre-computed digest of the message: 32 bytes (SHA-256) for ES256, or 64 bytes (SHA-512) for Ed25519ph
-	// Ed25519 signatures cover the message itself, so they cannot be verified from a digest
+	// Ed25519 and ML-DSA signatures cover the message itself, so they cannot be verified from a digest
 	Digest []byte
-	// Signature to verify: 64 bytes, in the IEEE P1363 r||s form for ES256
+	// Signature to verify: 64 bytes for ES256 (in the IEEE P1363 r||s form) and Ed25519, and the FIPS 204 encoding for ML-DSA
 	Signature []byte
 }
 
@@ -122,8 +123,12 @@ func (k *SigningKey) Verify(req VerifyRequest) error {
 		}
 	}
 
-	if len(req.Signature) != signatureSize {
-		return fmt.Errorf("%w: unexpected signature length: got %d bytes, want %d", ErrInvalidSignature, len(req.Signature), signatureSize)
+	sigSize, err := protocolv2.SigningSignatureSize(algorithm)
+	if err != nil {
+		return err
+	}
+	if len(req.Signature) != sigSize {
+		return fmt.Errorf("%w: unexpected signature length: got %d bytes, want %d", ErrInvalidSignature, len(req.Signature), sigSize)
 	}
 
 	signingInput, err := resolveSigningInput(algorithm, req.Message, req.Digest)
@@ -163,6 +168,18 @@ func (k *SigningKey) Verify(req VerifyRequest) error {
 
 		// Ed25519ph verifies the SHA-512 digest of the message
 		err = ed25519.VerifyWithOptions(pub, signingInput, req.Signature, &ed25519.Options{Hash: crypto.SHA512})
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidSignature, err)
+		}
+
+	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		pub, ok := k.PublicKey.(*mldsa.PublicKey)
+		if !ok {
+			return fmt.Errorf("public key is not an ML-DSA key: %T", k.PublicKey)
+		}
+
+		// Revaulter's ML-DSA signatures are pure ML-DSA with an empty context, whether the browser signed the message or μ
+		err = mldsa.Verify(pub, signingInput, req.Signature, nil)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidSignature, err)
 		}

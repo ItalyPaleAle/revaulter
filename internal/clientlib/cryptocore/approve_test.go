@@ -177,6 +177,128 @@ func TestApproveSign(t *testing.T) {
 	}
 }
 
+func TestApproveSignMLDSA(t *testing.T) {
+	primaryKey := randomBytes(t, PrimaryKeySize)
+	message := []byte(strings.Repeat("the message to sign ", 50))
+
+	for _, algorithm := range []string{protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87} {
+		// The requester computes μ from the public key the server stores, which is the one the browser derives
+		signingKey, err := DeriveSigningKey(primaryKey, testUserID, "signing", algorithm)
+		require.NoError(t, err)
+		mu, err := protocolv2.MLDSAMu(signingKey.mldsaKey.PublicKey(), message)
+		require.NoError(t, err)
+		signingKey.Destroy()
+
+		t.Run(algorithm, func(t *testing.T) {
+			tr := newTestRequest(t, primaryKey, protocolv2.OperationSign, "signing", algorithm, protocolv2.RequestPayloadInner{Value: b64(mu)})
+			approval, plaintext := tr.approve(t, primaryKey)
+
+			var res struct {
+				State        string `json:"state"`
+				Operation    string `json:"operation"`
+				Algorithm    string `json:"algorithm"`
+				KeyLabel     string `json:"keyLabel"`
+				Signature    string `json:"signature"`
+				SigningKeyID string `json:"signingKeyId"`
+			}
+			decodeStrict(t, plaintext, &res)
+			assert.Equal(t, algorithm, res.Algorithm)
+
+			// The public key sent to the server is an AKP JWK and a PEM of the same key
+			require.NotNil(t, approval.PublicKey)
+			jwk, err := protocolv2.ParseAKPSigningJWK(approval.PublicKey.JWK, algorithm)
+			require.NoError(t, err)
+			thumbprint, err := jwk.Thumbprint()
+			require.NoError(t, err)
+			assert.Equal(t, thumbprint, res.SigningKeyID)
+
+			pemRaw, err := protocolv2.ParseMLDSASigningPEM([]byte(approval.PublicKey.PEM), algorithm)
+			require.NoError(t, err)
+			pub, err := jwk.ToPublicKey()
+			require.NoError(t, err)
+			assert.Equal(t, pub.Bytes(), pemRaw)
+
+			// Signing μ gives a signature of the message that a standard ML-DSA verifier accepts
+			signature, err := base64.RawURLEncoding.DecodeString(res.Signature)
+			require.NoError(t, err)
+			sigSize, err := protocolv2.SigningSignatureSize(algorithm)
+			require.NoError(t, err)
+			assert.Len(t, signature, sigSize)
+
+			key := &revaulter.SigningKey{
+				KeyLabel:  "signing",
+				Algorithm: algorithm,
+				KeyID:     thumbprint,
+				PublicKey: pub,
+			}
+			err = key.Verify(revaulter.VerifyRequest{Message: message, Signature: signature})
+			require.NoError(t, err)
+
+			err = key.Verify(revaulter.VerifyRequest{Message: []byte("another message"), Signature: signature})
+			require.ErrorIs(t, err, revaulter.ErrInvalidSignature)
+		})
+	}
+}
+
+func TestDeriveSigningKeyMLDSA(t *testing.T) {
+	primaryKey := randomBytes(t, PrimaryKeySize)
+
+	thumbprints := map[string]string{}
+	for _, algorithm := range []string{protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87} {
+		for _, keyLabel := range []string{"default", "release"} {
+			key, err := DeriveSigningKey(primaryKey, testUserID, keyLabel, algorithm)
+			require.NoError(t, err)
+			thumbprint, err := key.Thumbprint()
+			require.NoError(t, err)
+
+			// Derivation is deterministic
+			again, err := DeriveSigningKey(primaryKey, testUserID, keyLabel, algorithm)
+			require.NoError(t, err)
+			againThumbprint, err := again.Thumbprint()
+			require.NoError(t, err)
+			assert.Equal(t, thumbprint, againThumbprint)
+
+			// ML-DSA keys have no SSH form
+			sshKey, err := key.SSHPublicKey("comment")
+			require.NoError(t, err)
+			assert.Empty(t, sshKey)
+
+			_, seen := thumbprints[thumbprint]
+			assert.False(t, seen, "every algorithm and label gets its own key")
+			thumbprints[thumbprint] = algorithm + "/" + keyLabel
+		}
+	}
+
+	// ML-DSA keys sign only μ
+	mlKey, err := DeriveSigningKey(primaryKey, testUserID, "default", protocolv2.SigningAlgMLDSA65)
+	require.NoError(t, err)
+	_, err = mlKey.Sign([]byte("a message instead of μ"))
+	require.ErrorContains(t, err, "an ML-DSA-65 μ must be exactly 64 bytes")
+
+	// The proof of possession is a signature of the possession message, which the server verifies
+	thumbprint, err := mlKey.Thumbprint()
+	require.NoError(t, err)
+	payload := &protocolv2.SigningKeyPublicationPayload{
+		UserID:          testUserID,
+		Algorithm:       protocolv2.SigningAlgMLDSA65,
+		KeyLabel:        "default",
+		KeyID:           thumbprint,
+		WrappedKeyEpoch: 1,
+		CreatedAt:       time.Now().Unix(),
+		V:               protocolv2.SigningKeyPublicationVersion,
+	}
+	possession, err := mlKey.SignPossession(payload)
+	require.NoError(t, err)
+	jwk, err := mlKey.PublicJWK()
+	require.NoError(t, err)
+	err = protocolv2.VerifySigningKeyPossession(protocolv2.SigningAlgMLDSA65, jwk, payload, possession)
+	require.NoError(t, err)
+
+	// The algorithm must be in canonical form, since it's bound into the derivation
+	_, err = DeriveSigningKey(primaryKey, testUserID, "default", "ml-dsa-65")
+	require.ErrorContains(t, err, "unsupported signing algorithm")
+}
+
 func TestApproveEncryptDecrypt(t *testing.T) {
 	primaryKey := randomBytes(t, PrimaryKeySize)
 	plaintext := []byte("the secret to protect")
@@ -517,6 +639,18 @@ func TestApproveRejections(t *testing.T) {
 			algorithm:   protocolv2.EncryptionAlgA256GCM,
 			inner:       protocolv2.RequestPayloadInner{Value: b64([]byte("x")), Nonce: b64(make([]byte, 12)), Tag: b64(make([]byte, 16))},
 			errContains: "decryption failed",
+		},
+		"ML-DSA μ of the wrong size": {
+			operation:   protocolv2.OperationSign,
+			algorithm:   protocolv2.SigningAlgMLDSA65,
+			inner:       protocolv2.RequestPayloadInner{Value: b64(sha256Digest[:])},
+			errContains: "sign: an ML-DSA-65 μ must be exactly 64 bytes",
+		},
+		"ML-DSA message instead of μ": {
+			operation:   protocolv2.OperationSign,
+			algorithm:   protocolv2.SigningAlgMLDSA87,
+			inner:       protocolv2.RequestPayloadInner{Value: b64([]byte("a message to sign, which isn't μ"))},
+			errContains: "sign: an ML-DSA-87 μ must be exactly 64 bytes",
 		},
 		"value is not base64": {
 			operation:   protocolv2.OperationSign,

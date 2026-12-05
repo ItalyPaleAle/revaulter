@@ -33,6 +33,12 @@ const (
 	AlgorithmEd25519 = protocolv2.SigningAlgEd25519
 	// AlgorithmEd25519ph is Ed25519ph (HashEdDSA, RFC 8032, with SHA-512 prehash)
 	AlgorithmEd25519ph = protocolv2.SigningAlgEd25519ph
+	// AlgorithmMLDSA44 is the post-quantum ML-DSA-44 (FIPS 204), with an empty context, as in JOSE
+	AlgorithmMLDSA44 = protocolv2.SigningAlgMLDSA44
+	// AlgorithmMLDSA65 is the post-quantum ML-DSA-65 (FIPS 204), with an empty context, as in JOSE
+	AlgorithmMLDSA65 = protocolv2.SigningAlgMLDSA65
+	// AlgorithmMLDSA87 is the post-quantum ML-DSA-87 (FIPS 204), with an empty context, as in JOSE
+	AlgorithmMLDSA87 = protocolv2.SigningAlgMLDSA87
 )
 
 // validateEncryptionAlgorithm checks that the algorithm is one the server accepts for encrypt and decrypt operations
@@ -64,7 +70,7 @@ func normalizeSigningAlgorithm(algorithm string) (string, error) {
 
 // resolveSigningInput returns the bytes a signature covers for the given algorithm
 // ES256 and Ed25519ph sign a digest of the message, which the caller can also supply pre-computed
-// Ed25519 signs the message itself
+// Ed25519 and ML-DSA sign the message itself
 func resolveSigningInput(algorithm string, message []byte, digest []byte) ([]byte, error) {
 	switch {
 	case len(message) > 0 && len(digest) > 0:
@@ -85,6 +91,8 @@ func resolveSigningInput(algorithm string, message []byte, digest []byte) ([]byt
 			}
 		case protocolv2.SigningAlgEd25519:
 			return nil, errors.New("digest is not supported for Ed25519: pass the message so the raw bytes can be signed")
+		case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+			return nil, fmt.Errorf("digest is not supported for %s: pass the message", algorithm)
 		default:
 			return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
 		}
@@ -98,8 +106,8 @@ func resolveSigningInput(algorithm string, message []byte, digest []byte) ([]byt
 		sum := sha256.Sum256(message)
 		return sum[:], nil
 
-	case protocolv2.SigningAlgEd25519:
-		// With Ed25519, the message is hashed during the signing process
+	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		// With Ed25519 and ML-DSA, the message is hashed during the signing process
 		return message, nil
 
 	case protocolv2.SigningAlgEd25519ph:

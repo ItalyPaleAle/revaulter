@@ -68,6 +68,11 @@ func TestCanonicalKeyHierarchyVectors(t *testing.T) {
 					thumbprint, err := key.Thumbprint()
 					require.NoError(t, err)
 					assert.Equal(t, sk.Thumbprint, thumbprint, "%s %s", sk.KeyLabel, sk.Algorithm)
+
+					// The web client builds the PEM by hand for keys WebCrypto doesn't support, so it must match Go's encoding
+					pub, err := key.PublicKey()
+					require.NoError(t, err)
+					assert.Equal(t, sk.PEM, pub.PEM, "%s %s", sk.KeyLabel, sk.Algorithm)
 				}
 			})
 		}

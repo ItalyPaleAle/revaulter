@@ -110,6 +110,8 @@ The CLI hashes the binary with SHA-256, sends only the 32-byte digest end-to-end
 
 Anyone who has pinned the public key (see [Fetching a public key to verify a signature](/examples/fetching-a-public-key-to-verify-a-signature/)) can verify the binary without contacting Revaulter. The signature is 64 bytes of raw `r || s`, with no DER encoding or JWS wrapper.
 
+> To make post-quantum signatures, publish an `ML-DSA-65` or `ML-DSA-87` key and pass that algorithm to `revaulter-cli sign`. The CLI sends only a 64-byte hash of the binary, and verifiers need a library with ML-DSA support, as shown in [Fetching a public key to verify a signature](/examples/fetching-a-public-key-to-verify-a-signature/#verifying-an-ml-dsa-signature).
+
 ## Why this pattern works
 
 - **The signing key is never on the runner**: there's no key file, no secret variable to leak, and no service account to compromise.

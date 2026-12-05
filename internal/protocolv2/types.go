@@ -38,13 +38,24 @@ const MaxEnvelopeCiphertextSize = 300 << 10
 var ErrEnvelopeCiphertextTooLarge = fmt.Errorf("ciphertext cannot be larger than %d KB", MaxEnvelopeCiphertextSize>>10)
 
 // SigningAlgES256 is the JWA identifier for ECDSA using P-256 with SHA-256
-const SigningAlgES256 = "ES256"
+const (
+	SigningAlgES256 = "ES256"
 
-// SigningAlgEd25519 is pure Ed25519 (PureEdDSA / RFC 8032)
-const SigningAlgEd25519 = "Ed25519"
+	// SigningAlgEd25519 is pure Ed25519 (PureEdDSA / RFC 8032)
+	SigningAlgEd25519 = "Ed25519"
 
-// SigningAlgEd25519ph is Ed25519ph (HashEdDSA / RFC 8032, SHA-512 prehash)
-const SigningAlgEd25519ph = "Ed25519ph"
+	// SigningAlgEd25519ph is Ed25519ph (HashEdDSA / RFC 8032, SHA-512 prehash)
+	SigningAlgEd25519ph = "Ed25519ph"
+
+	// SigningAlgMLDSA44 is ML-DSA-44 (FIPS 204), signing with an empty context, as in JOSE
+	SigningAlgMLDSA44 = "ML-DSA-44"
+
+	// SigningAlgMLDSA65 is ML-DSA-65 (FIPS 204), signing with an empty context, as in JOSE
+	SigningAlgMLDSA65 = "ML-DSA-65"
+
+	// SigningAlgMLDSA87 is ML-DSA-87 (FIPS 204), signing with an empty context, as in JOSE
+	SigningAlgMLDSA87 = "ML-DSA-87"
+)
 
 // IsSupportedSigningAlgorithm reports whether alg is a signing algorithm supported by the server for the "sign" operation
 // Comparison is case-insensitive; callers that need the canonical (uppercase) form should use NormalizeSigningAlgorithm
@@ -63,6 +74,12 @@ func NormalizeSigningAlgorithm(alg string) (canonical string, ok bool) {
 		return SigningAlgEd25519, true
 	case "ED25519PH":
 		return SigningAlgEd25519ph, true
+	case SigningAlgMLDSA44:
+		return SigningAlgMLDSA44, true
+	case SigningAlgMLDSA65:
+		return SigningAlgMLDSA65, true
+	case SigningAlgMLDSA87:
+		return SigningAlgMLDSA87, true
 	default:
 		return "", false
 	}

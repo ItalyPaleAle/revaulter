@@ -405,14 +405,31 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(body, &e)
-		if e.Error != "" {
-			return fmt.Errorf("%s (status %d)", e.Error, res.StatusCode)
-		}
 
-		return fmt.Errorf("response status code: %d", res.StatusCode)
+		return &HTTPStatusError{
+			StatusCode: res.StatusCode,
+			Message:    e.Error,
+		}
 	}
 
 	return json.Unmarshal(body, out)
+}
+
+// HTTPStatusError is returned when the server responds with an error status code
+type HTTPStatusError struct {
+	// StatusCode is the HTTP status code of the response
+	StatusCode int
+	// Message is the error message in the response body, if any
+	Message string
+}
+
+// Error implements the error interface
+func (e *HTTPStatusError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("%s (status %d)", e.Message, e.StatusCode)
+	}
+
+	return fmt.Sprintf("response status code: %d", e.StatusCode)
 }
 
 // doJSON performs an HTTP request with the client's HTTP client and decodes the JSON response into out

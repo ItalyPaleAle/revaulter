@@ -39,6 +39,8 @@ revaulter-cli sign \
 
 Publish `dist/manifest.jws` alongside the artifacts. It's self-contained: the payload (manifest) and signature are both in the JWS.
 
+> For a post-quantum signature, use an `ML-DSA-65` or `ML-DSA-87` key instead of ES256.
+
 ## Verifying a release
 
 Any JOSE library works. First, fetch the published JWK:

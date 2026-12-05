@@ -80,7 +80,7 @@ Revaulter supports three operations:
 
 - **Encrypt:** encrypt a value with XChaCha20-Poly1305 (`XC20P`, the default), AES-256-GCM (`A256GCM`), or ChaCha20-Poly1305 (`C20P`)
 - **Decrypt:** decrypt a value encrypted with one of those algorithms
-- **Sign:** sign data with ECDSA P-256 (`ES256`), Ed25519 (`Ed25519`), or Ed25519ph (`Ed25519ph`)
+- **Sign:** sign data with ECDSA P-256 (`ES256`), Ed25519 (`Ed25519`), Ed25519ph (`Ed25519ph`), or the post-quantum ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`)
 
 Encryption keys and signing keys are derived from the passkey holder's primary key, the key label, and the algorithm, so the same inputs always produce the same key. You can publish signing public keys, so others can fetch them by a stable key ID in JWK or PEM form. See the [cryptography architecture](/docs/crypto-architecture) for details.
 

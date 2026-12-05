@@ -31,6 +31,7 @@ import {
     wrapPrimaryKey,
 } from '$lib/crypto'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import type { V2EcP256SigningJwk, V2Ed25519SigningJwk } from '$lib/v2-types'
 
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
@@ -855,7 +856,7 @@ describe('deriveSigningKeyPair', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(es256.publicJwk.kty).toBe('EC')
-        expect(es256.publicJwk.crv).toBe('P-256')
+        expect((es256.publicJwk as V2EcP256SigningJwk).crv).toBe('P-256')
         expect((es256.publicJwk as Record<string, unknown>).d).toBeUndefined()
 
         const ed25519Key = await deriveSigningKeyPair({
@@ -865,7 +866,7 @@ describe('deriveSigningKeyPair', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(ed25519Key.publicJwk.kty).toBe('OKP')
-        expect(ed25519Key.publicJwk.crv).toBe('Ed25519')
+        expect((ed25519Key.publicJwk as V2Ed25519SigningJwk).crv).toBe('Ed25519')
         expect((ed25519Key.publicJwk as Record<string, unknown>).d).toBeUndefined()
     })
 })
@@ -952,7 +953,7 @@ describe('signMessageEd25519', () => {
         const sig = await signMessageEd25519(secretKey, msg)
         expect(sig.length).toBe(64)
         expect(sig).toStrictEqual(ed25519.sign(msg, secretKey))
-        expect(ed25519.verify(sig, msg, base64UrlToBytes(publicJwk.x))).toBe(true)
+        expect(ed25519.verify(sig, msg, base64UrlToBytes((publicJwk as V2Ed25519SigningJwk).x))).toBe(true)
     })
 })
 
@@ -969,7 +970,7 @@ describe('signDigestEd25519ph', () => {
         const sig = await signDigestEd25519ph(secretKey, digest)
         expect(sig.length).toBe(64)
         expect(sig).toStrictEqual(ed25519ph.sign(msg, secretKey))
-        expect(ed25519ph.verify(sig, msg, base64UrlToBytes(publicJwk.x))).toBe(true)
+        expect(ed25519ph.verify(sig, msg, base64UrlToBytes((publicJwk as V2Ed25519SigningJwk).x))).toBe(true)
     })
 
     it('rejects digests that are not 64 bytes', async () => {

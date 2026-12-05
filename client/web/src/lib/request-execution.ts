@@ -5,11 +5,14 @@ import {
     deriveOperationKeyBytes,
     deriveSigningKeyPair,
     encryptTransportEnvelope,
+    SIGNING_ALGORITHMS,
+    type SigningAlgorithm,
     signDigestEd25519ph,
     signDigestEs256,
     signingJwkToPem,
     signMessageEd25519,
 } from '$lib/crypto'
+import { MLDSA_MU_SIZE, signMuMlDsa } from '$lib/crypto-mldsa'
 import {
     AEAD_NONCE_LENGTH,
     AEAD_TAG_LENGTH,
@@ -97,7 +100,7 @@ export async function buildResponseEnvelope(params: {
     // Validate the algorithm against what the operation supports
     switch (req.operation) {
         case 'sign':
-            if (!['ES256', 'Ed25519', 'Ed25519ph'].includes(req.algorithm)) {
+            if (!SIGNING_ALGORITHMS.includes(req.algorithm as SigningAlgorithm)) {
                 throw new Error(`Unsupported signing algorithm: ${req.algorithm}`)
             }
             break
@@ -162,6 +165,17 @@ export async function buildResponseEnvelope(params: {
                             throw new Error('sign: Ed25519ph digest must be exactly 64 bytes')
                         }
                         signature = await signDigestEd25519ph(secretKey, value)
+                        break
+
+                    case 'ML-DSA-44':
+                    case 'ML-DSA-65':
+                    case 'ML-DSA-87':
+                        // For ML-DSA, the value is μ, which the requester computed from the message and the public key
+                        // Signing it gives the pure ML-DSA signature of the message, with an empty context
+                        if (value.length !== MLDSA_MU_SIZE) {
+                            throw new Error(`sign: ${req.algorithm} μ must be exactly ${MLDSA_MU_SIZE} bytes`)
+                        }
+                        signature = await signMuMlDsa(req.algorithm, secretKey, value)
                         break
 
                     default:

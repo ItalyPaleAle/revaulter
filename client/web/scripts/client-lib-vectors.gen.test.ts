@@ -9,6 +9,7 @@ import {
     deriveRequestEncXwingKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
+    signingJwkToPem,
     wrapPrimaryKey,
 } from '$lib/crypto'
 import { anchorFingerprint, generateAnchorKeyPair, serializeAnchorSecret, wrapAnchorKey } from '$lib/crypto-anchor'
@@ -107,6 +108,9 @@ async function derivationVectors() {
         { keyLabel: 'default', algorithm: 'Ed25519' },
         { keyLabel: 'default', algorithm: 'Ed25519ph' },
         { keyLabel: 'release+ci', algorithm: 'ES256' },
+        { keyLabel: 'default', algorithm: 'ML-DSA-44' },
+        { keyLabel: 'default', algorithm: 'ML-DSA-65' },
+        { keyLabel: 'default', algorithm: 'ML-DSA-87' },
     ]
 
     const out = []
@@ -131,7 +135,12 @@ async function derivationVectors() {
                 ...input,
             })
             secretKey.fill(0)
-            signingKeys.push({ ...input, jwk: publicJwk, thumbprint: await computeSigningKeyThumbprint(publicJwk) })
+            signingKeys.push({
+                ...input,
+                jwk: publicJwk,
+                thumbprint: await computeSigningKeyThumbprint(publicJwk),
+                pem: await signingJwkToPem(publicJwk),
+            })
         }
 
         out.push({

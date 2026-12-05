@@ -88,7 +88,18 @@ export type V2Ed25519SigningJwk = {
     kid?: string
 }
 
-export type V2SigningJwk = V2EcP256SigningJwk | V2Ed25519SigningJwk
+export type V2MlDsaSigningAlgorithm = 'ML-DSA-44' | 'ML-DSA-65' | 'ML-DSA-87'
+
+// AKP JWKs carry the raw FIPS 204 public key, and require `alg`, because the key alone doesn't say which parameter set it's for
+export type V2AkpSigningJwk = {
+    kty: 'AKP'
+    alg: V2MlDsaSigningAlgorithm
+    pub: string
+    use?: 'sig'
+    kid?: string
+}
+
+export type V2SigningJwk = V2EcP256SigningJwk | V2Ed25519SigningJwk | V2AkpSigningJwk
 
 export type V2PublishedSigningKey = {
     id: string

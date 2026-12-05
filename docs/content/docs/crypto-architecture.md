@@ -32,7 +32,7 @@ flowchart TD
     D --> E[Primary key<br/>32 random bytes]
     E --> F[Static request decryption key<br/>X-Wing: ML-KEM-768 and X25519]
     E --> G[Per-operation encryption keys]
-    E --> I[Signing keys<br/>ES256, Ed25519, Ed25519ph]
+    E --> I[Signing keys<br/>ES256, Ed25519, Ed25519ph, ML-DSA]
     E --> H[Other credential wrappers<br/>same root key, different wrapping blobs]
     W[Wrapped anchor key<br/>stored on server] --> DA[AES-256-GCM unwrap]
     B --> DA
@@ -53,7 +53,7 @@ Outside WebCrypto, the browser uses:
 
 - WebAuthn with the PRF extension to get `prfSecret`
 - [`@awasm/noble`](https://github.com/paulmillr/awasm-noble) for Argon2id (password stretching), and XChaCha20-Poly1305 and ChaCha20-Poly1305 (application encrypt/decrypt operations)
-- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for X-Wing (ML-KEM-768 with X25519) in the request and response encryption, and ML-DSA-87 for the anchor key
+- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for X-Wing (ML-KEM-768 with X25519) in the request and response encryption, ML-DSA-87 for the anchor key, and ML-DSA signing keys
 - [`@noble/curves`](https://github.com/paulmillr/noble-curves) for signing with ES256, Ed25519 and Ed25519ph
 
 Why the split:
@@ -242,9 +242,9 @@ Every encryption uses a random nonce, and the operation key for a label never ch
 ### Signing keys
 
 For the `sign` operation, the browser derives a deterministic signing key from the `primaryKey`.
-Revaulter supports ES256 (ECDSA P-256), Ed25519, and Ed25519ph.
+Revaulter supports ES256 (ECDSA P-256), Ed25519, Ed25519ph, ML-DSA-44, ML-DSA-65, and ML-DSA-87.
 
-All three use the same HKDF `info` format, which includes the algorithm, so each algorithm gets a different key for the same label:
+All algorithms use the same HKDF `info` format, which includes the algorithm, so each algorithm gets a different key for the same label:
 
 ```text
 info = "revaulter/v2/signingKey\nalgorithm={algorithm}\nkeyLabel={keyLabel}\nuserId={userId}\nv=1"
@@ -261,6 +261,12 @@ For Ed25519 and Ed25519ph:
 1. HKDF derives 256 bits, which become the Ed25519 private key seed
 2. Ed25519 signs the message itself
 3. Ed25519ph signs the 64-byte SHA-512 digest of the message, as defined in RFC 8032, without hashing it again
+
+For ML-DSA (FIPS 204):
+
+1. HKDF derives 256 bits, which become the key generation seed
+2. The browser signs the 64-byte message representative μ (see [Request encryption path](#request-encryption-path)) using hedged (randomized) pure ML-DSA with an empty context, producing a standard signature over the message
+3. The requester fetches the public key from the server to compute μ, so the key must be created in the web UI before signing
 
 This `info` string differs from `revaulter/v2/requestEncXwingKey` and the operation-key format, so signing keys are independent of every other kind of key.
 Deriving the same scalar as another kind of key is computationally infeasible.
@@ -279,14 +285,14 @@ flowchart TD
     PK --> HK4[HKDF info: signingKey + algorithm + keyLabel + userId]
     HK1 --> XW[Static X-Wing request key pair]
     HK3 --> OP[Per-operation encryption key]
-    HK4 --> SIG[Deterministic signing key<br/>ES256, Ed25519, Ed25519ph]
+    HK4 --> SIG[Deterministic signing key<br/>ES256, Ed25519, Ed25519ph, ML-DSA]
 ```
 
 ### Publication of signing public keys
 
 Signing public keys can optionally be published on the server so external verifiers can fetch them by a stable key ID.
 
-- The key ID is the RFC 7638 JWK thumbprint of the public key: the base64url-encoded SHA-256 of the canonical JSON `{"crv":"P-256","kty":"EC","x":"…","y":"…"}` for ES256 keys, or `{"crv":"Ed25519","kty":"OKP","x":"…"}` for Ed25519 and Ed25519ph keys
+- The key ID is the RFC 7638 JWK thumbprint of the public key: the base64url-encoded SHA-256 of the canonical JSON `{"crv":"P-256","kty":"EC","x":"…","y":"…"}` for ES256, `{"crv":"Ed25519","kty":"OKP","x":"…"}` for Ed25519 and Ed25519ph, or `{"alg":"…","kty":"AKP","pub":"…"}` for ML-DSA (where `alg` is `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`)
 - When the web client publishes a key, it also stores a publication proof signed by the [anchor](#anchor-key), so verifiers who pinned the anchor can check that the key belongs to the account
 - There's no soft delete or revocation list: verifiers should treat a 404 for a known key ID as a revocation
 - That only works while the server is honest. A publication proof never expires, so a compromised server can keep serving a key, with its proof, after you unpublish or delete it. To stop trusting a key in that case, remove its key ID from the verifiers you control
@@ -669,8 +675,10 @@ For `sign`, the inner payload carries the bytes to sign, encoded as base64url:
 - ES256: the 32-byte SHA-256 digest of the message
 - Ed25519ph: the 64-byte SHA-512 digest of the message
 - Ed25519: the message itself, up to the maximum request payload size
+- ML-DSA: the 64-byte message representative μ = `SHAKE256(SHAKE256(publicKey, 64) || 0x00 || 0x00 || message, 64)`
 
-For ES256 and Ed25519ph the CLI hashes the message itself, so the browser only sees the digest.
+For ES256, Ed25519ph, and ML-DSA, the CLI hashes the message locally, so the browser only sees the digest.
+To compute μ, the CLI fetches the ML-DSA public key from the server without checking it against the anchor. Because μ includes a hash of the public key, a substituted key produces a signature that won't verify under the user's key for any message.
 In every case, the server only sees the encrypted payload.
 
 ### Verification codes
@@ -739,7 +747,7 @@ Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byt
 | Key derivation | HKDF-SHA-256 |
 | Wrapped primary key encryption | AES-256-GCM |
 | Application encrypt/decrypt operation | XChaCha20-Poly1305 (via `@awasm/noble`), AES-256-GCM (via WebCrypto), or ChaCha20-Poly1305 (via `@awasm/noble`), named JOSE-style (`XC20P`, `A256GCM`, `C20P`) or long-form (`xchacha20-poly1305`, `aes-256-gcm`, `chacha20-poly1305`), case-insensitive |
-| Application sign operation | ES256 (ECDSA P-256), Ed25519, or Ed25519ph, via `@noble/curves` |
+| Application sign operation | ES256 (ECDSA P-256), Ed25519, or Ed25519ph (via `@noble/curves`); ML-DSA-44, ML-DSA-65, or ML-DSA-87 (via `@noble/post-quantum`) |
 | Published signing key ID | RFC 7638 JWK thumbprint (SHA-256, base64url) |
 | Anchor signatures | ES384 (ECDSA P-384, via WebCrypto) and ML-DSA-87 (via `@noble/post-quantum`), both required |
 | Request key agreement | X-Wing (ML-KEM-768 and X25519), via `@noble/post-quantum` in the browser |

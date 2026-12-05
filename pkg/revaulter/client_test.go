@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -745,4 +746,67 @@ func TestVerifyRequiresTheKeysAlgorithm(t *testing.T) {
 	require.NoError(t, err)
 	err = edKey.Verify(VerifyRequest{Message: message, Signature: signature})
 	require.NoError(t, err)
+}
+
+func TestSignAndVerifyMLDSA(t *testing.T) {
+	for _, algorithm := range []string{AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87} {
+		t.Run(algorithm, func(t *testing.T) {
+			srv, client := newTestClient(t)
+			ctx := t.Context()
+
+			// Only μ is sent, so the message can be larger than MaxPayloadSize
+			message := []byte(strings.Repeat("a large message to sign with ML-DSA ", 4000))
+			require.Greater(t, len(message), MaxPayloadSize)
+
+			res, err := client.Sign(ctx, SignRequest{
+				KeyLabel:  "my-key",
+				Algorithm: algorithm,
+				Message:   message,
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, res.SigningKeyID)
+
+			// The signature is a standard pure ML-DSA signature of the message
+			err = mldsa.Verify(srv.MLDSAPublicKey(algorithm), message, res.Signature, nil)
+			require.NoError(t, err)
+
+			err = client.Verify(ctx, VerifyRequest{
+				KeyLabel:  "my-key",
+				Algorithm: algorithm,
+				Message:   message,
+				Signature: res.Signature,
+			})
+			require.NoError(t, err)
+
+			err = client.Verify(ctx, VerifyRequest{
+				KeyLabel:  "my-key",
+				Algorithm: algorithm,
+				Message:   message[1:],
+				Signature: res.Signature,
+			})
+			require.ErrorIs(t, err, ErrInvalidSignature)
+
+			t.Run("does not accept a digest", func(t *testing.T) {
+				digest := sha512.Sum512(message)
+				_, err := client.Sign(ctx, SignRequest{
+					KeyLabel:  "my-key",
+					Algorithm: algorithm,
+					Digest:    digest[:],
+				})
+				require.ErrorContains(t, err, "digest is not supported")
+			})
+		})
+	}
+
+	t.Run("fails when the key wasn't created", func(t *testing.T) {
+		srv, client := newTestClient(t)
+		srv.HideMLDSAPublicKeys()
+
+		_, err := client.Sign(t.Context(), SignRequest{
+			KeyLabel:  "my-key",
+			Algorithm: AlgorithmMLDSA65,
+			Message:   []byte("message to sign before the key was created"),
+		})
+		require.ErrorContains(t, err, "create it in the Revaulter web UI")
+	})
 }

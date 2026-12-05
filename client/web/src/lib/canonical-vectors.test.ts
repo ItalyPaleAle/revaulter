@@ -14,6 +14,7 @@ import {
     deriveSigningKeyPair,
     deriveWrappingKey,
     parseWrappedPrimaryKeyEnvelope,
+    signingJwkToPem,
     signSigningKeyPossession,
     unwrapPrimaryKey,
 } from '$lib/crypto'
@@ -317,6 +318,7 @@ describe('shared canonical vectors', () => {
                     })
                     expect(publicJwk).toEqual(sk.jwk)
                     expect(await computeSigningKeyThumbprint(publicJwk)).toBe(sk.thumbprint)
+                    expect(await signingJwkToPem(publicJwk)).toBe(sk.pem)
                 }
             })
         }
