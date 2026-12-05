@@ -21,8 +21,8 @@ type DeviceLoginBeginResponse struct {
 type DeviceLoginFinishRequest struct {
 	ChallengeID      string `json:"challengeId"`
 	CredentialID     string `json:"credentialId"`
-	SignatureP256    string `json:"signatureP256"`
-	SignatureMldsa65 string `json:"signatureMldsa65"`
+	SignatureEs384   string `json:"signatureEs384"`
+	SignatureMldsa87 string `json:"signatureMldsa87"`
 }
 
 // DeviceLoginFinishResponse returns the bearer session token and the device's wrapped keys

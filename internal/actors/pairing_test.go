@@ -26,10 +26,10 @@ func testPairingHello(credentialID string) protocolv2.PairingHello {
 		DeviceName:   "iPhone",
 		CredentialID: credentialID,
 		PublicKeys: protocolv2.DevicePublicKeys{
-			SignP256:    "sign-p256",
-			KaP256:      "ka-p256",
-			SignMldsa65: "sign-mldsa65",
-			KemMlkem768: "kem-mlkem768",
+			SignEs384:    "sign-es384",
+			KaP384:       "ka-p384",
+			SignMldsa87:  "sign-mldsa87",
+			KemMlkem1024: "kem-mlkem1024",
 		},
 	}
 }

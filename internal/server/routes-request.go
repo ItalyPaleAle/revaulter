@@ -38,8 +38,9 @@ type v2RequestSigningPubkeyResponse struct {
 }
 
 type v2RequestPubkeyResponse struct {
-	UserID                string `json:"userId"`
-	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
+	UserID           string `json:"userId"`
+	RequestEncAlg    string `json:"requestEncAlg"`
+	RequestEncPubkey string `json:"requestEncPubkey"`
 
 	// Hybrid anchor pubkeys + bundle self-signatures
 	// The CLI pins the anchor pubkeys (TOFU) and verifies both signatures over the bundle to detect server-side pubkey substitution attacks
@@ -218,7 +219,8 @@ func sendPubkeyBundle(c *gin.Context, user *db.User) {
 	// Send the response
 	c.JSON(http.StatusOK, v2RequestPubkeyResponse{
 		UserID:                       user.ID,
-		RequestEncXwingPubkey:        user.RequestEncXwingPubkey,
+		RequestEncAlg:                protocolv2.TransportAlg,
+		RequestEncPubkey:             user.RequestEncPubkey,
 		AnchorEs384PublicKey:         user.AnchorEs384PublicKey,
 		AnchorMldsa87PublicKey:       user.AnchorMldsa87PublicKey,
 		PubkeyBundleVersion:          user.PubkeyBundleVersion,

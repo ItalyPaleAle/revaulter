@@ -21,8 +21,8 @@ import (
 	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const e2eHeaderToken = "x-revaulter-e2e-token" // #nosec G101 -- Header name
@@ -165,7 +165,7 @@ func (s *Server) RouteE2EClearRequestKey(c *gin.Context) {
 	}
 
 	_, err = s.db.Exec(c.Request.Context(),
-		`UPDATE v2_users SET request_enc_xwing_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 0 WHERE id = $1`,
+		`UPDATE v2_users SET request_enc_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 0 WHERE id = $1`,
 		req.UserID,
 	)
 	if err != nil {
@@ -250,7 +250,7 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 			}
 
 			if !user.Ready {
-				requestEncPriv, err := xwing.GenerateKey()
+				requestEncPriv, err := mlkem1024p384.GenerateKey()
 				if err != nil {
 					return nil, err
 				}
@@ -267,10 +267,10 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 				_, err = as.FinalizeSignup(
 					c.Request.Context(),
 					db.FinalizeSignupInput{
-						UserID:                req.UserID,
-						WrappedPrimaryKey:     wrappedKey,
-						RequestEncXwingPubkey: base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
-						PubkeyBundleVersion:   protocolv2.PubkeyBundleVersion,
+						UserID:              req.UserID,
+						WrappedPrimaryKey:   wrappedKey,
+						RequestEncPubkey:    base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
+						PubkeyBundleVersion: protocolv2.PubkeyBundleVersion,
 					},
 				)
 				if err != nil && !errors.Is(err, db.ErrAlreadyFinalized) {
@@ -436,17 +436,17 @@ func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
 	})
 }
 
-// e2eEncryptRequestPayload encrypts req.Payload to the user's X-Wing request key and returns the JSON envelope
+// e2eEncryptRequestPayload encrypts req.Payload to the user's request key and returns the JSON envelope
 func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedRequestRequest) (string, error) {
 	user, err := s.db.AuthStore().GetUserByID(ctx, req.UserID)
 	if err != nil {
 		return "", err
 	}
-	if user == nil || user.RequestEncXwingPubkey == "" {
+	if user == nil || user.RequestEncPubkey == "" {
 		return "", NewResponseError(http.StatusBadRequest, "The user has no request key")
 	}
 
-	xwingPub, err := clientcore.ParseRequestEncXwingPubkey(user.RequestEncXwingPubkey)
+	requestEncPub, err := clientcore.ParseRequestEncPubkey(user.RequestEncPubkey)
 	if err != nil {
 		return "", err
 	}
@@ -461,7 +461,7 @@ func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedReques
 		VerificationCode:   protocolv2.VerificationCode(req.Payload.VerificationCode),
 	}
 	aad := clientcore.BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
-	kemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(xwingPub, inner, aad)
+	kemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(requestEncPub, inner, aad)
 	if err != nil {
 		return "", err
 	}

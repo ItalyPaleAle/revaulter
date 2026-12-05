@@ -8,15 +8,16 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // PubkeyResponse mirrors the server's GET /v2/request/pubkey response
 type PubkeyResponse struct {
-	UserID                string `json:"userId"`
-	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
+	UserID           string `json:"userId"`
+	RequestEncAlg    string `json:"requestEncAlg"`
+	RequestEncPubkey string `json:"requestEncPubkey"`
 
 	AnchorEs384PublicKey         string `json:"anchorEs384PublicKey"`
 	AnchorMldsa87PublicKey       string `json:"anchorMldsa87PublicKey"`
@@ -177,8 +178,8 @@ func (c *Client) VerifyAnchorTrust(ctx context.Context) (*PinnedAnchor, error) {
 
 // userPublicKeys carries the user's static request-encryption public key
 type userPublicKeys struct {
-	UserID string
-	Xwing  *xwing.PublicKey
+	UserID     string
+	RequestEnc *mlkem1024p384.PublicKey
 }
 
 // fetchAndVerifyUserPubkeys fetches and verifies the user's request public key and anchor bundle, pinning the anchor on first contact
@@ -192,8 +193,11 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 	if err != nil {
 		return nil, err
 	}
+	if resp.RequestEncAlg != protocolv2.TransportAlg {
+		return nil, fmt.Errorf("unsupported requestEncAlg %q: the server may be from a different Revaulter release", resp.RequestEncAlg)
+	}
 
-	xwingPub, err := ParseRequestEncXwingPubkey(resp.RequestEncXwingPubkey)
+	requestEncPub, err := ParseRequestEncPubkey(resp.RequestEncPubkey)
 	if err != nil {
 		return nil, err
 	}
@@ -204,13 +208,13 @@ func (c *Client) fetchAndVerifyUserPubkeys(ctx context.Context) (*userPublicKeys
 	}
 
 	return &userPublicKeys{
-		UserID: resp.UserID,
-		Xwing:  xwingPub,
+		UserID:     resp.UserID,
+		RequestEnc: requestEncPub,
 	}, nil
 }
 
-// ParseRequestEncXwingPubkey decodes a canonical unpadded base64url X-Wing public key and validates it
-func ParseRequestEncXwingPubkey(b64 string) (*xwing.PublicKey, error) {
+// ParseRequestEncPubkey decodes a canonical unpadded base64url MLKEM1024-P384 public key and validates it
+func ParseRequestEncPubkey(b64 string) (*mlkem1024p384.PublicKey, error) {
 	if b64 == "" {
 		return nil, errors.New("the server did not return the user's request public key")
 	}
@@ -220,7 +224,7 @@ func ParseRequestEncXwingPubkey(b64 string) (*xwing.PublicKey, error) {
 		return nil, fmt.Errorf("invalid request public key encoding: %w", err)
 	}
 
-	pub, err := xwing.NewPublicKey(b)
+	pub, err := mlkem1024p384.NewPublicKey(b)
 	if err != nil {
 		return nil, fmt.Errorf("invalid request public key: %w", err)
 	}
@@ -263,16 +267,20 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 	if err != nil {
 		return false, err
 	}
+	if resp.RequestEncAlg != protocolv2.TransportAlg {
+		return false, fmt.Errorf("unsupported requestEncAlg %q: the server may be from a different Revaulter release", resp.RequestEncAlg)
+	}
 
 	// Validate the request key before pinning so an unusable key is never recorded in the trust store
-	_, err = ParseRequestEncXwingPubkey(resp.RequestEncXwingPubkey)
+	_, err = ParseRequestEncPubkey(resp.RequestEncPubkey)
 	if err != nil {
 		return false, err
 	}
 
 	bundlePayload := &protocolv2.PubkeyBundlePayload{
 		UserID:                 resp.UserID,
-		RequestEncXwingPubkey:  resp.RequestEncXwingPubkey,
+		RequestEncAlg:          resp.RequestEncAlg,
+		RequestEncPubkey:       resp.RequestEncPubkey,
 		AnchorEs384Crv:         es384JWK.Crv,
 		AnchorEs384Kty:         es384JWK.Kty,
 		AnchorEs384X:           es384JWK.X,
@@ -296,7 +304,7 @@ func VerifyAndPinAnchor(server string, resp *PubkeyResponse, ts *TrustStore, con
 	}
 
 	// The bundle signature verified above covers these exact strings
-	keysChanged, err := ts.checkOrRecordRequestKey(server, resp.UserID, requestKeyHash(resp.RequestEncXwingPubkey))
+	keysChanged, err := ts.checkOrRecordRequestKey(server, resp.UserID, requestKeyHash(resp.RequestEncPubkey))
 	if err != nil {
 		return false, err
 	}

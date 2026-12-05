@@ -47,7 +47,7 @@ Event types are named `<area>.<verb>`, with both parts in `snake_case`. Revaulte
 | --- | --- |
 | `auth.register_finish` | Account creation completes |
 | `auth.finalize_signup` | Setup of the first passkey completes, and the user's anchor public keys, wrapped keys, and request encryption key are stored |
-| `auth.pubkey_bundle_set` | The browser stores the X-Wing request encryption key for an account created before v3 on its first sign-in after upgrading |
+| `auth.pubkey_bundle_set` | The browser stores the request encryption key for an account created before v3 on its first sign-in after upgrading |
 | `auth.login_finish` | A login attempt finishes: `outcome=success` for accepted credentials, `outcome=failure` for rejected ones. If the attempt used one of a user's passkeys, `target_user_id` is set to that user and metadata `{passkeyVerified}` is `true` when the signature was valid but a later check failed (for example, when its sign counter went backwards) |
 | `auth.logout` | User logs out. The server doesn't revoke the session token, so this records that the session cookie was cleared |
 | `auth.request_key_regenerate` | User regenerates the CLI request key |

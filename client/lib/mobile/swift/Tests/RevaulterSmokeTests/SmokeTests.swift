@@ -3,54 +3,54 @@ import Foundation
 import Revaulter
 import Testing
 
-/// In-memory CryptoKit keys matching the Secure Enclave key encodings (uncompressed P-256 points, raw ML-DSA/ML-KEM public keys, and raw r||s signatures)
+/// In-memory CryptoKit keys matching the device key encodings (uncompressed P-384 points, raw ML-DSA/ML-KEM public keys, and raw r||s signatures)
 final class SoftwareDeviceKeys: NSObject, MobileDeviceKeysProtocol {
-    let signP256Key = P256.Signing.PrivateKey()
-    let kaP256Key = P256.KeyAgreement.PrivateKey()
-    let signMLDSA65Key: MLDSA65.PrivateKey
-    let kemMLKEM768Key: MLKEM768.PrivateKey
+    let signES384Key = P384.Signing.PrivateKey()
+    let kaP384Key = P384.KeyAgreement.PrivateKey()
+    let signMLDSA87Key: MLDSA87.PrivateKey
+    let kemMLKEM1024Key: MLKEM1024.PrivateKey
 
-    init(mlDSA65: MLDSA65.PrivateKey, mlKEM768: MLKEM768.PrivateKey) {
-        signMLDSA65Key = mlDSA65
-        kemMLKEM768Key = mlKEM768
+    init(mlDSA87: MLDSA87.PrivateKey, mlKEM1024: MLKEM1024.PrivateKey) {
+        signMLDSA87Key = mlDSA87
+        kemMLKEM1024Key = mlKEM1024
     }
 
     static func generate() throws -> SoftwareDeviceKeys {
-        SoftwareDeviceKeys(mlDSA65: try MLDSA65.PrivateKey(), mlKEM768: try MLKEM768.PrivateKey())
+        SoftwareDeviceKeys(mlDSA87: try MLDSA87.PrivateKey(), mlKEM1024: try MLKEM1024.PrivateKey())
     }
 
-    func signP256PublicKey() throws -> Data {
-        signP256Key.publicKey.x963Representation
+    func signES384PublicKey() throws -> Data {
+        signES384Key.publicKey.x963Representation
     }
 
-    func kaP256PublicKey() throws -> Data {
-        kaP256Key.publicKey.x963Representation
+    func kaP384PublicKey() throws -> Data {
+        kaP384Key.publicKey.x963Representation
     }
 
-    func signMLDSA65PublicKey() throws -> Data {
-        signMLDSA65Key.publicKey.rawRepresentation
+    func signMLDSA87PublicKey() throws -> Data {
+        signMLDSA87Key.publicKey.rawRepresentation
     }
 
-    func kemMLKEM768PublicKey() throws -> Data {
-        kemMLKEM768Key.publicKey.rawRepresentation
+    func kemMLKEM1024PublicKey() throws -> Data {
+        kemMLKEM1024Key.publicKey.rawRepresentation
     }
 
-    func signP256(_ message: Data?) throws -> Data {
-        try signP256Key.signature(for: message ?? Data()).rawRepresentation
+    func signES384(_ message: Data?) throws -> Data {
+        try signES384Key.signature(for: message ?? Data()).rawRepresentation
     }
 
-    func signMLDSA65(_ message: Data?) throws -> Data {
-        try signMLDSA65Key.signature(for: message ?? Data())
+    func signMLDSA87(_ message: Data?) throws -> Data {
+        try signMLDSA87Key.signature(for: message ?? Data())
     }
 
-    func ecdh(_ ephemeralPublicKey: Data?) throws -> Data {
-        let publicKey = try P256.KeyAgreement.PublicKey(x963Representation: ephemeralPublicKey ?? Data())
-        let secret = try kaP256Key.sharedSecretFromKeyAgreement(with: publicKey)
+    func ecdhP384(_ ephemeralPublicKey: Data?) throws -> Data {
+        let publicKey = try P384.KeyAgreement.PublicKey(x963Representation: ephemeralPublicKey ?? Data())
+        let secret = try kaP384Key.sharedSecretFromKeyAgreement(with: publicKey)
         return secret.withUnsafeBytes { Data($0) }
     }
 
-    func decapsulate(_ ciphertext: Data?) throws -> Data {
-        let secret = try kemMLKEM768Key.decapsulate(ciphertext ?? Data())
+    func decapsulateMLKEM1024(_ ciphertext: Data?) throws -> Data {
+        let secret = try kemMLKEM1024Key.decapsulate(ciphertext ?? Data())
         return secret.withUnsafeBytes { Data($0) }
     }
 }

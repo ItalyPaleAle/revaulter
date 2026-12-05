@@ -19,7 +19,7 @@ const WrappedPrimaryKeyAADFmt = "revaulter/v2/wrapped-primary-key\nuserId=%s\nv=
 // WrappedPrimaryKeyVersion is the only envelope version in use
 const WrappedPrimaryKeyVersion = 1
 
-// WrappedKeyKindDevice marks an envelope that a device unwraps with its Secure Enclave keys (passkey envelopes have no kind)
+// WrappedKeyKindDevice marks an envelope that a device unwraps with its device keys (passkey envelopes have no kind)
 const WrappedKeyKindDevice = "device"
 
 // Envelope parsing limits
@@ -32,7 +32,7 @@ const (
 
 	argon2idSaltSize = 16
 
-	// MaxWrappedPrimaryKeyLength bounds the encoded envelope (about 2 KB with a device's MLKEM768-P256 ciphertext)
+	// MaxWrappedPrimaryKeyLength bounds the encoded envelope (about 3.5 KB with a device's MLKEM1024-P384 ciphertext)
 	MaxWrappedPrimaryKeyLength = 8 << 10
 
 	wrappedPrimaryKeyNonceSize = 12
@@ -49,7 +49,7 @@ type Argon2idParams struct {
 }
 
 // WrappedPrimaryKeyEnvelope is the decoded base64url(JSON) form of a credential's wrapped primary key
-// Device envelopes add the MLKEM768-P256 ciphertext that the device decapsulates to derive its unwrapping secret
+// Device envelopes add the MLKEM1024-P384 ciphertext that the device decapsulates to derive its unwrapping secret
 type WrappedPrimaryKeyEnvelope struct {
 	V                int             `json:"v"`
 	Kind             string          `json:"kind,omitempty"`
@@ -156,10 +156,10 @@ func (e *WrappedPrimaryKeyEnvelope) Validate() error {
 			return err
 		}
 
-		// The device can only decapsulate if the trailing ephemeral P-256 key is on the curve
-		_, err = ecdh.P256().NewPublicKey(kemCt[mlkem.CiphertextSize768:])
+		// The device can only decapsulate if the trailing ephemeral P-384 key is on the curve
+		_, err = ecdh.P384().NewPublicKey(kemCt[mlkem.CiphertextSize1024:])
 		if err != nil {
-			return fmt.Errorf("kemCt does not end with a valid P-256 public key: %w", err)
+			return fmt.Errorf("kemCt does not end with a valid P-384 public key: %w", err)
 		}
 	default:
 		return fmt.Errorf("unsupported wrapped primary key kind %q", e.Kind)

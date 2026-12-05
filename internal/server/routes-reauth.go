@@ -92,18 +92,18 @@ func reauthRequiredErrorForSession(c *gin.Context) error {
 type v2ReauthAssertion struct {
 	ChallengeID      string          `json:"challengeId"`
 	Credential       json.RawMessage `json:"credential,omitempty"`
-	SignatureP256    string          `json:"signatureP256,omitempty"`
-	SignatureMldsa65 string          `json:"signatureMldsa65,omitempty"`
+	SignatureEs384   string          `json:"signatureEs384,omitempty"`
+	SignatureMldsa87 string          `json:"signatureMldsa87,omitempty"`
 }
 
 // isEmpty reports whether the confirmation carries neither a passkey assertion nor device signatures
 func (a *v2ReauthAssertion) isEmpty() bool {
-	return a == nil || a.ChallengeID == "" || (len(a.Credential) == 0 && a.SignatureP256 == "" && a.SignatureMldsa65 == "")
+	return a == nil || a.ChallengeID == "" || (len(a.Credential) == 0 && a.SignatureEs384 == "" && a.SignatureMldsa87 == "")
 }
 
 // isMixed reports whether the confirmation supplies both a WebAuthn assertion and device signatures
 func (a *v2ReauthAssertion) isMixed() bool {
-	return a != nil && len(a.Credential) > 0 && (a.SignatureP256 != "" || a.SignatureMldsa65 != "")
+	return a != nil && len(a.Credential) > 0 && (a.SignatureEs384 != "" || a.SignatureMldsa87 != "")
 }
 
 type v2AuthReauthBeginRequest struct {
@@ -459,17 +459,17 @@ func (s *Server) verifyDeviceReauth(c *gin.Context, userID string, action reauth
 	if payload.CredentialID == "" || payload.CredentialID != c.GetString(contextKeyCredentialID) {
 		return nil, s.denyReauth(c, userID, action, reauthDeniedWrongCredential, NewResponseError(http.StatusForbidden, "Confirm with the device you signed in with"))
 	}
-	if in.SignatureP256 == "" || in.SignatureMldsa65 == "" {
+	if in.SignatureEs384 == "" || in.SignatureMldsa87 == "" {
 		return nil, s.denyReauth(c, userID, action, reauthDeniedMissing, NewResponseError(http.StatusForbidden, "This action must be confirmed with the device's signatures"))
 	}
 
-	sigP256, err := protocolv2.DecodeBase64Signature(in.SignatureP256, protocolv2.P256SignatureSize)
+	sigEs384, err := protocolv2.DecodeBase64Signature(in.SignatureEs384, protocolv2.ES384SignatureSize)
 	if err != nil {
-		return nil, s.denyReauth(c, userID, action, reauthDeniedVerificationFailed, NewResponseErrorf(http.StatusBadRequest, "invalid signatureP256: %v", err))
+		return nil, s.denyReauth(c, userID, action, reauthDeniedVerificationFailed, NewResponseErrorf(http.StatusBadRequest, "invalid signatureEs384: %v", err))
 	}
-	sigMldsa65, err := protocolv2.DecodeBase64Signature(in.SignatureMldsa65, protocolv2.MLDSA65SignatureSize)
+	sigMldsa87, err := protocolv2.DecodeBase64Signature(in.SignatureMldsa87, protocolv2.MLDSA87SignatureSize)
 	if err != nil {
-		return nil, s.denyReauth(c, userID, action, reauthDeniedVerificationFailed, NewResponseErrorf(http.StatusBadRequest, "invalid signatureMldsa65: %v", err))
+		return nil, s.denyReauth(c, userID, action, reauthDeniedVerificationFailed, NewResponseErrorf(http.StatusBadRequest, "invalid signatureMldsa87: %v", err))
 	}
 
 	// Load the user and the device, verify the signatures, and record a denial, in one transaction
@@ -504,7 +504,7 @@ func (s *Server) verifyDeviceReauth(c *gin.Context, userID string, action reauth
 			CredentialID: cred.CredentialID,
 			UserID:       user.ID,
 			V:            protocolv2.DeviceReauthVersion,
-		}, sigP256, sigMldsa65)
+		}, sigEs384, sigMldsa87)
 		if rErr != nil {
 			logging.LogFromContext(ctx).WarnContext(ctx, "Device confirmation signature verification failed",
 				slog.String("userId", user.ID),

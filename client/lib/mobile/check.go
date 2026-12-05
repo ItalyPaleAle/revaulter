@@ -14,7 +14,7 @@ import (
 
 const checkUserID = "revaulter-device-keys-check"
 
-// CheckDeviceKeys runs an offline self-test of keys, exercising P-256 and ML-DSA-65 signing, P-256 ECDH, and ML-KEM-768 decapsulation
+// CheckDeviceKeys runs an offline self-test of keys, exercising ES384 and ML-DSA-87 signing, P-384 ECDH, and ML-KEM-1024 decapsulation
 func CheckDeviceKeys(keys DeviceKeys) error {
 	if keys == nil {
 		return wrapError(errors.New("missing device keys"))
@@ -37,7 +37,7 @@ func checkDeviceKeys(device deviceKeysAdapter) error {
 		return err
 	}
 
-	// Verify P-256 and ML-DSA-65 login signatures
+	// Verify ES384 and ML-DSA-87 login signatures
 	challengeBytes := make([]byte, 32)
 	_, err = rand.Read(challengeBytes)
 	if err != nil {
@@ -48,11 +48,11 @@ func checkDeviceKeys(device deviceKeysAdapter) error {
 	if err != nil {
 		return err
 	}
-	sigP256, err := utils.DecodeBase64URLCanonical(sigs.P256)
+	sigEs384, err := utils.DecodeBase64URLCanonical(sigs.ES384)
 	if err != nil {
 		return err
 	}
-	sigMldsa65, err := utils.DecodeBase64URLCanonical(sigs.MLDSA65)
+	sigMldsa87, err := utils.DecodeBase64URLCanonical(sigs.MLDSA87)
 	if err != nil {
 		return err
 	}
@@ -61,12 +61,12 @@ func checkDeviceKeys(device deviceKeysAdapter) error {
 		CredentialID: credentialID,
 		UserID:       checkUserID,
 		V:            protocolv2.DeviceLoginVersion,
-	}, sigP256, sigMldsa65)
+	}, sigEs384, sigMldsa87)
 	if err != nil {
 		return fmt.Errorf("device signature verification failed: %w", err)
 	}
 
-	// Wrap and unwrap a random primary key to exercise ECDH and ML-KEM-768 decapsulation
+	// Wrap and unwrap a random primary key to exercise P-384 ECDH and ML-KEM-1024 decapsulation
 	primaryKey, err := cryptocore.GeneratePrimaryKey()
 	if err != nil {
 		return err

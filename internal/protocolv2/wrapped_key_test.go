@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/revaulter/internal/mlkem768p256"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 )
 
 func b64(b []byte) string {
@@ -22,7 +22,7 @@ func webEnvelope(json string) string {
 func testDeviceEnvelope(t *testing.T) *WrappedPrimaryKeyEnvelope {
 	t.Helper()
 
-	kem, err := mlkem768p256.GenerateKey()
+	kem, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
 	_, kemCt, err := kem.PublicKey().Encapsulate()
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestWrappedPrimaryKeyEnvelopeDeviceRoundTrip(t *testing.T) {
 }
 
 func TestWrappedPrimaryKeyEnvelopeValidate(t *testing.T) {
-	notOnCurve := make([]byte, P256PublicKeySize)
+	notOnCurve := make([]byte, P384PublicKeySize)
 	notOnCurve[0] = 0x04
 
 	tests := []struct {
@@ -94,12 +94,12 @@ func TestWrappedPrimaryKeyEnvelopeValidate(t *testing.T) {
 		{"unknown kind", func(e *WrappedPrimaryKeyEnvelope) { e.Kind = "passkey" }, "unsupported wrapped primary key kind"},
 		{"passkey envelope with device fields", func(e *WrappedPrimaryKeyEnvelope) { e.Kind = "" }, "only allowed in device envelopes"},
 		{"device envelope without kemCt", func(e *WrappedPrimaryKeyEnvelope) { e.KemCt = "" }, "kemCt is empty"},
-		{"kemCt wrong size", func(e *WrappedPrimaryKeyEnvelope) { e.KemCt = b64(make([]byte, 1088)) }, "kemCt must be 1153 bytes"},
-		{"kemCt P-256 key not on the curve", func(e *WrappedPrimaryKeyEnvelope) {
+		{"kemCt wrong size", func(e *WrappedPrimaryKeyEnvelope) { e.KemCt = b64(make([]byte, 1568)) }, "kemCt must be 1665 bytes"},
+		{"kemCt P-384 key not on the curve", func(e *WrappedPrimaryKeyEnvelope) {
 			ct := make([]byte, DeviceKEMCiphertextSize)
-			copy(ct[DeviceKEMCiphertextSize-P256PublicKeySize:], notOnCurve)
+			copy(ct[DeviceKEMCiphertextSize-P384PublicKeySize:], notOnCurve)
 			e.KemCt = b64(ct)
-		}, "kemCt does not end with a valid P-256 public key"},
+		}, "kemCt does not end with a valid P-384 public key"},
 		{"password flag without parameters", func(e *WrappedPrimaryKeyEnvelope) { e.Argon2id = nil }, "argon2id parameters must be present"},
 		{"parameters without password flag", func(e *WrappedPrimaryKeyEnvelope) { e.PasswordRequired = false }, "argon2id parameters must be present"},
 		{"zero parallelism", func(e *WrappedPrimaryKeyEnvelope) { e.Argon2id.P = 0 }, "parallelism"},
@@ -159,7 +159,7 @@ func TestParseWrappedPrimaryKeyEnvelopeRejectsMalformedInput(t *testing.T) {
 func FuzzParseWrappedPrimaryKeyEnvelope(f *testing.F) {
 	nonce := b64(make([]byte, 12))
 	ciphertext := b64(make([]byte, 48))
-	kem, err := mlkem768p256.GenerateKey()
+	kem, err := mlkem1024p384.GenerateKey()
 	require.NoError(f, err)
 	_, kemCt, err := kem.PublicKey().Encapsulate()
 	require.NoError(f, err)

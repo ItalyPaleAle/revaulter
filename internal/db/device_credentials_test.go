@@ -34,10 +34,10 @@ func seedReadyUser(t *testing.T, conn *DB, userID string) {
 		}
 
 		_, rErr = as.FinalizeSignup(ctx, FinalizeSignupInput{
-			UserID:                userID,
-			WrappedPrimaryKey:     "wrapped",
-			RequestEncXwingPubkey: "xwing-pub",
-			PubkeyBundleVersion:   protocolv2.PubkeyBundleVersion,
+			UserID:              userID,
+			WrappedPrimaryKey:   "wrapped",
+			RequestEncPubkey:    "request-enc-pub",
+			PubkeyBundleVersion: protocolv2.PubkeyBundleVersion,
 		})
 		return struct{}{}, rErr
 	})
@@ -85,7 +85,7 @@ func TestAuthStoreDeviceCredentials(t *testing.T) {
 			CredentialID:      "device-1",
 			DisplayName:       "iPhone",
 			CredentialType:    protocolv2.CredentialTypeDevice,
-			PublicKey:         `{"signP256":"a","kaP256":"b","signMldsa65":"c","kemMlkem768":"d"}`,
+			PublicKey:         `{"signEs384":"a","kaP384":"b","signMldsa87":"c","kemMlkem1024":"d"}`,
 			WrappedPrimaryKey: largeWrapped,
 		})
 

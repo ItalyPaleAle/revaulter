@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/revaulter/internal/xwing"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/testdata"
 )
 
@@ -52,12 +52,12 @@ func TestCanonicalEnvelopeVectors(t *testing.T) {
 		return b
 	}
 
-	// Mirrors deriveRequestEncXwingKeyPair in client/web/src/lib/crypto.ts
-	deriveRequestKey := func(t *testing.T, userID string, primaryKey []byte) ([]byte, *xwing.PrivateKey) {
+	// Mirrors deriveRequestEncKeyPair in client/web/src/lib/crypto.ts
+	deriveRequestKey := func(t *testing.T, userID string, primaryKey []byte) ([]byte, *mlkem1024p384.PrivateKey) {
 		t.Helper()
-		seed, err := hkdf.Key(sha256.New, primaryKey, nil, "revaulter/v2/requestEncXwingKey\nuserId="+userID+"\nv=1", xwing.SeedSize)
+		seed, err := hkdf.Key(sha256.New, primaryKey, nil, "revaulter/v2/requestEncKey\nalg=MLKEM1024-P384\nuserId="+userID+"\nv=1", mlkem1024p384.SeedSize)
 		require.NoError(t, err)
-		priv, err := xwing.NewPrivateKey(seed)
+		priv, err := mlkem1024p384.NewPrivateKey(seed)
 		require.NoError(t, err)
 		return seed, priv
 	}
@@ -98,7 +98,7 @@ func TestCanonicalEnvelopeVectors(t *testing.T) {
 		require.NotEmpty(t, v.ResponseEnvelope)
 		for _, tc := range v.ResponseEnvelope {
 			t.Run(tc.Name, func(t *testing.T) {
-				priv, err := xwing.NewPrivateKey(mustB64(t, tc.TransportSeed))
+				priv, err := mlkem1024p384.NewPrivateKey(mustB64(t, tc.TransportSeed))
 				require.NoError(t, err)
 				kp := &TransportKeyPair{
 					Private: priv,

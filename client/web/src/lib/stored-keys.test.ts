@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { deriveRequestEncXwingKeyPair, generatePrimaryKey } from '$lib/crypto'
+import { deriveRequestEncKeyPair, generatePrimaryKey, TRANSPORT_ALG } from '$lib/crypto'
 import {
     type AnchorKeyPair,
     anchorEs384JwkToString,
@@ -24,7 +24,8 @@ async function makeBundle(primaryKey: Uint8Array, anchor: AnchorKeyPair): Promis
     return JSON.parse(
         JSON.stringify({
             userId: USER_ID,
-            requestEncXwingPubkey: signed.requestEncXwingPubkey,
+            requestEncAlg: signed.requestEncAlg,
+            requestEncPubkey: signed.requestEncPubkey,
             anchorEs384PublicKey: anchorEs384JwkToString(anchor.es384.publicKeyJwk),
             anchorMldsa87PublicKey: anchorMldsa87PubToString(anchor.mldsa87.publicKey),
             pubkeyBundleVersion: 3,
@@ -46,12 +47,14 @@ describe('signRequestEncKeyBundle', () => {
         const { primaryKey, anchor } = await setup()
         const signed = await signRequestEncKeyBundle({ userId: USER_ID, primaryKey, anchor })
 
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: USER_ID, primaryKey })
-        expect(signed.requestEncXwingPubkey).toBe(publicKeyB64)
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: USER_ID, primaryKey })
+        expect(signed.requestEncAlg).toBe(TRANSPORT_ALG)
+        expect(signed.requestEncPubkey).toBe(publicKeyB64)
 
         const body = pubkeyBundlePayloadCanonicalBody({
             userId: USER_ID,
-            requestEncXwingPubkey: publicKeyB64,
+            requestEncAlg: TRANSPORT_ALG,
+            requestEncPubkey: publicKeyB64,
             anchorEs384Crv: anchor.es384.publicKeyJwk.crv,
             anchorEs384Kty: anchor.es384.publicKeyJwk.kty,
             anchorEs384X: anchor.es384.publicKeyJwk.x,
@@ -118,7 +121,7 @@ describe('findStoredKeyMismatches', () => {
         const { primaryKey, anchor, localFingerprint } = await setup()
         const bundle = await makeBundle(primaryKey, anchor)
         const other = await makeBundle(await generatePrimaryKey(), anchor)
-        bundle.requestEncXwingPubkey = other.requestEncXwingPubkey
+        bundle.requestEncPubkey = other.requestEncPubkey
 
         const problems = await findStoredKeyMismatches({
             userId: USER_ID,
@@ -158,6 +161,21 @@ describe('findStoredKeyMismatches', () => {
             localFingerprint,
         })
         expect(problems).toEqual(['public key bundle signature'])
+    })
+
+    it('rejects bundles of other algorithms', async () => {
+        const { primaryKey, anchor, localFingerprint } = await setup()
+        const bundle = await makeBundle(primaryKey, anchor)
+        bundle.requestEncAlg = 'xwing+a256gcm'
+
+        const problems = await findStoredKeyMismatches({
+            userId: USER_ID,
+            primaryKey,
+            anchor,
+            bundle,
+            localFingerprint,
+        })
+        expect(problems).toEqual(['request public key', 'public key bundle signature'])
     })
 
     it('rejects bundles of other versions', async () => {

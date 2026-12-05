@@ -43,7 +43,7 @@ func (a *Account) ListRequests(ctx context.Context) ([]cryptocore.RequestSummary
 }
 
 // WatchRequests streams pending request updates until ctx is canceled or the stream closes
-// It never triggers Secure Enclave re-authentication on 401 so background streams cannot prompt biometrics unexpectedly
+// It never triggers device-key re-authentication on 401 so background streams cannot prompt biometrics unexpectedly
 func (a *Account) WatchRequests(ctx context.Context, onRequest func(item *cryptocore.RequestSummary) error) error {
 	return a.withSessionNoRelogin(func(token string) error {
 		return a.client.WatchRequestsWithToken(ctx, token, onRequest)

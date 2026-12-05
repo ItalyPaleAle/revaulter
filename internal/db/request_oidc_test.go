@@ -26,9 +26,9 @@ func registerReadyUser(t *testing.T, ctx context.Context, as *AuthStore, userID 
 	require.NoError(t, err)
 
 	user, err := as.FinalizeSignup(ctx, FinalizeSignupInput{
-		UserID:                userID,
-		RequestEncXwingPubkey: "mlkem-pub",
-		PubkeyBundleVersion:   3,
+		UserID:              userID,
+		RequestEncPubkey:    "mlkem-pub",
+		PubkeyBundleVersion: 3,
 	})
 	require.NoError(t, err)
 

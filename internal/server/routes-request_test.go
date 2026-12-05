@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 func newTestRequestCreateBody(t *testing.T) protocolv2.RequestCreateBody {
@@ -34,7 +34,7 @@ func newTestRequestCreateBody(t *testing.T) protocolv2.RequestCreateBody {
 }
 
 func testKemCiphertext() []byte {
-	b := make([]byte, xwing.CiphertextSize)
+	b := make([]byte, mlkem1024p384.CiphertextSize)
 	for i := range b {
 		b[i] = 0xfb
 	}
@@ -205,7 +205,7 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
 				body.KemCiphertext = ""
 			},
-			wantErr: "invalid request envelope: kemCiphertext must be 1120 bytes",
+			wantErr: "invalid request envelope: kemCiphertext must be 1665 bytes",
 		},
 		{
 			name: "malformed KEM ciphertext",
@@ -216,12 +216,12 @@ func TestValidateV2CreateBodyRejectsInvalidInput(t *testing.T) {
 			wantErr: "invalid request envelope: invalid kemCiphertext format",
 		},
 		{
-			name: "ML-KEM ciphertext without the X25519 part",
+			name: "ML-KEM ciphertext without the P-384 part",
 			op:   protocolv2.OperationEncrypt,
 			mutateBody: func(body *protocolv2.RequestCreateBody) {
-				body.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, 1088))
+				body.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, 1568))
 			},
-			wantErr: "invalid request envelope: kemCiphertext must be 1120 bytes",
+			wantErr: "invalid request envelope: kemCiphertext must be 1665 bytes",
 		},
 		{
 			name: "empty encrypted payload nonce",

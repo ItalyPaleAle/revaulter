@@ -1,5 +1,5 @@
 import { shake256 } from '@awasm/noble/noble.js'
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { describe, expect, it } from 'vitest'
 
@@ -82,7 +82,7 @@ describe('decryptAndValidateRequestPayload', () => {
 })
 
 describe('buildResponseEnvelope', () => {
-    const transportKeyPair = ml_kem768_x25519.keygen()
+    const transportKeyPair = ml_kem1024_p384.keygen()
     const clientTransportKey = bytesToBase64Url(transportKeyPair.publicKey)
 
     it('encrypts and decrypts an AEAD value end-to-end', async () => {

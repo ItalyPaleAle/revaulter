@@ -47,7 +47,7 @@ func TestCanonicalKeyHierarchyVectors(t *testing.T) {
 
 				pub, err := RequestEncPublicKey(primaryKey, tc.UserID)
 				require.NoError(t, err)
-				assert.Equal(t, tc.RequestEncXwingPublicKey, pub)
+				assert.Equal(t, tc.RequestEncPublicKey, pub)
 
 				require.NotEmpty(t, tc.OperationKeys)
 				for _, op := range tc.OperationKeys {

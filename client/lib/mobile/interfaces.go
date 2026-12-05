@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,25 +22,27 @@ const maxHeadersJSONSize = 64 << 10
 // Platform interfaces implemented in Swift using gomobile-compatible signatures
 // Methods on all five interfaces may be invoked concurrently from arbitrary Go runtime OS threads, so Swift implementations must be thread-safe (Sendable)
 
-// DeviceKeys performs private-key operations for a single device credential (backed by Secure Enclave on Apple platforms)
-// Swift implementations should manage a shared, mutex-protected LAContext that re-evaluates biometrics lazily once the OS 5-minute reuse window expires
+// DeviceKeys performs private-key operations for a single device credential
+// Platform implementations manage storage and should share a mutex-protected authentication context across operations
+// That context should re-authenticate the user lazily, only once the OS reuse window for it expires
 type DeviceKeys interface {
-	// SignP256PublicKey returns the uncompressed P-256 signing public key (CryptoKit x963Representation)
-	SignP256PublicKey() ([]byte, error)
-	// KaP256PublicKey returns the uncompressed P-256 key-agreement public key (CryptoKit x963Representation)
-	KaP256PublicKey() ([]byte, error)
-	// SignMLDSA65PublicKey returns the raw ML-DSA-65 public key
-	SignMLDSA65PublicKey() ([]byte, error)
-	// KemMLKEM768PublicKey returns the raw ML-KEM-768 encapsulation key
-	KemMLKEM768PublicKey() ([]byte, error)
-	// SignP256 signs SHA-256(message) and returns the raw r||s signature
-	SignP256(message []byte) ([]byte, error)
-	// SignMLDSA65 signs message using pure ML-DSA-65 with an empty context
-	SignMLDSA65(message []byte) ([]byte, error)
-	// ECDH performs P-256 key agreement with an uncompressed ephemeral public key and returns the shared x-coordinate
-	ECDH(ephemeralPublicKey []byte) ([]byte, error)
-	// Decapsulate decapsulates an ML-KEM-768 ciphertext and returns the shared secret
-	Decapsulate(ciphertext []byte) ([]byte, error)
+	// SignES384PublicKey returns the uncompressed P-384 signing public key, 97 bytes
+	SignES384PublicKey() ([]byte, error)
+	// KaP384PublicKey returns the uncompressed P-384 key-agreement public key, 97 bytes
+	KaP384PublicKey() ([]byte, error)
+	// SignMLDSA87PublicKey returns the raw ML-DSA-87 public key, 2,592 bytes
+	SignMLDSA87PublicKey() ([]byte, error)
+	// KemMLKEM1024PublicKey returns the raw ML-KEM-1024 encapsulation key, 1,568 bytes
+	KemMLKEM1024PublicKey() ([]byte, error)
+
+	// SignES384 signs SHA-384(message) with ECDSA P-384 and returns raw r||s, 96 bytes
+	SignES384(message []byte) ([]byte, error)
+	// SignMLDSA87 signs message using pure ML-DSA-87 with an empty context, 4,627 bytes
+	SignMLDSA87(message []byte) ([]byte, error)
+	// ECDHP384 performs P-384 ECDH with an uncompressed ephemeral point, returning the 48-byte x-coordinate
+	ECDHP384(ephemeralPublicKey []byte) ([]byte, error)
+	// DecapsulateMLKEM1024 performs ML-KEM-1024 decapsulation, returning the 32-byte shared secret
+	DecapsulateMLKEM1024(ciphertext []byte) ([]byte, error)
 }
 
 // KeyFactory creates, loads, and deletes device credential keys from opaque platform handles
@@ -112,10 +115,10 @@ type deviceKeysAdapter struct {
 
 func (a deviceKeysAdapter) PublicKeys() (*protocolv2.DevicePublicKeys, error) {
 	getters := []func() ([]byte, error){
-		a.keys.SignP256PublicKey,
-		a.keys.KaP256PublicKey,
-		a.keys.SignMLDSA65PublicKey,
-		a.keys.KemMLKEM768PublicKey,
+		a.keys.SignES384PublicKey,
+		a.keys.KaP384PublicKey,
+		a.keys.SignMLDSA87PublicKey,
+		a.keys.KemMLKEM1024PublicKey,
 	}
 	encoded := make([]string, len(getters))
 	for i, get := range getters {
@@ -127,10 +130,10 @@ func (a deviceKeysAdapter) PublicKeys() (*protocolv2.DevicePublicKeys, error) {
 	}
 
 	keys := &protocolv2.DevicePublicKeys{
-		SignP256:    encoded[0],
-		KaP256:      encoded[1],
-		SignMldsa65: encoded[2],
-		KemMlkem768: encoded[3],
+		SignEs384:    encoded[0],
+		KaP384:       encoded[1],
+		SignMldsa87:  encoded[2],
+		KemMlkem1024: encoded[3],
 	}
 
 	// Validate key sizes and curve membership before use
@@ -142,20 +145,25 @@ func (a deviceKeysAdapter) PublicKeys() (*protocolv2.DevicePublicKeys, error) {
 	return keys, nil
 }
 
-func (a deviceKeysAdapter) SignP256(message []byte) ([]byte, error) {
-	return a.keys.SignP256(message)
+func (a deviceKeysAdapter) SignES384(message []byte) ([]byte, error) {
+	return a.keys.SignES384(message)
 }
 
-func (a deviceKeysAdapter) SignMLDSA65(message []byte) ([]byte, error) {
-	return a.keys.SignMLDSA65(message)
+func (a deviceKeysAdapter) SignMLDSA87(message []byte) ([]byte, error) {
+	return a.keys.SignMLDSA87(message)
 }
 
-func (a deviceKeysAdapter) ECDH(ephemeralPublicKey []byte) ([]byte, error) {
-	return a.keys.ECDH(ephemeralPublicKey)
+func (a deviceKeysAdapter) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
+	_, err := ecdh.P384().NewPublicKey(ephemeralPublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ephemeral P-384 public key: %w", err)
+	}
+
+	return a.keys.ECDHP384(ephemeralPublicKey)
 }
 
-func (a deviceKeysAdapter) Decapsulate(mlkemCiphertext []byte) ([]byte, error) {
-	return a.keys.Decapsulate(mlkemCiphertext)
+func (a deviceKeysAdapter) DecapsulateMLKEM1024(mlkemCiphertext []byte) ([]byte, error) {
+	return a.keys.DecapsulateMLKEM1024(mlkemCiphertext)
 }
 
 type keyFactoryAdapter struct {

@@ -48,7 +48,8 @@ v3 changes how requests and responses are encrypted, so v2 clients can't send re
 
 If you wrote your own client:
 
-- Request and response envelopes use X-Wing, with `requestEncAlg` and `transportAlg` set to `xwing+a256gcm`, and `GET /v2/request/pubkey` returns a version 3 bundle. See the [REST API reference](/advanced/rest-api-reference/).
+- Request and response envelopes use MLKEM1024-P384, with `requestEncAlg` and `transportAlg` set to `mlkem1024p384+a256gcm`, and `GET /v2/request/pubkey` returns a version 3 bundle. See the [REST API reference](/advanced/rest-api-reference/).
+- When Revaulter terminates TLS directly (`tlsPath`, `tlsCertPEM`, or `tlsKeyPEM`), it now requires TLS 1.3 with a hybrid post-quantum key exchange (`X25519MLKEM768`, `SecP256r1MLKEM768`, or `SecP384r1MLKEM1024`). See [Post-Quantum Cryptography](/docs/post-quantum/).
 - Publishing a signing key requires a `possessionSignature` made with the key.
 - Changing sensitive settings (such as adding or removing passkeys and trusted issuers, or updating firewall rules) requires a [passkey confirmation](/advanced/rest-api-reference/#passkey-confirmation).
 - In the Go library, `EncryptRequest.Algorithm` is optional and defaults to `XC20P`, and decrypting requires the nonce and the tag.

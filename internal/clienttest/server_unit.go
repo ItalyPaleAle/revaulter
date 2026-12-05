@@ -28,8 +28,8 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const (
@@ -56,8 +56,8 @@ type Server struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	// Static X-Wing request-encryption key of the simulated user
-	requestKey *xwing.PrivateKey
+	// Static MLKEM1024-P384 request-encryption key of the simulated user
+	requestKey *mlkem1024p384.PrivateKey
 
 	// Hybrid anchor of the simulated user, and the pubkey bundle it signed
 	anchorFingerprint string
@@ -94,7 +94,7 @@ type pendingRequest struct {
 func NewServer(t *testing.T) *Server {
 	t.Helper()
 
-	requestKey, err := xwing.GenerateKey()
+	requestKey, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
 	es256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -152,11 +152,12 @@ func (f *Server) signPubkeyBundle() {
 	f.anchorFingerprint, err = protocolv2.AnchorFingerprint(&esPriv.PublicKey, mlPubBytes)
 	require.NoError(f.t, err)
 
-	xwingB64 := base64.RawURLEncoding.EncodeToString(f.requestKey.PublicKey().Bytes())
+	requestEncB64 := base64.RawURLEncoding.EncodeToString(f.requestKey.PublicKey().Bytes())
 
 	msg := protocolv2.CanonicalPubkeyBundleMessage(&protocolv2.PubkeyBundlePayload{
 		UserID:                 UserID,
-		RequestEncXwingPubkey:  xwingB64,
+		RequestEncAlg:          protocolv2.TransportAlg,
+		RequestEncPubkey:       requestEncB64,
 		AnchorEs384Crv:         esJWK.Crv,
 		AnchorEs384Kty:         esJWK.Kty,
 		AnchorEs384X:           esJWK.X,
@@ -178,7 +179,8 @@ func (f *Server) signPubkeyBundle() {
 
 	f.pubkeyBundle = map[string]any{
 		"userId":                       UserID,
-		"requestEncXwingPubkey":        xwingB64,
+		"requestEncAlg":                protocolv2.TransportAlg,
+		"requestEncPubkey":             requestEncB64,
 		"anchorEs384PublicKey":         esJWK.CanonicalBody(),
 		"anchorMldsa87PublicKey":       mlPubB64,
 		"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion,
@@ -408,7 +410,7 @@ func (f *Server) handleCreate(w http.ResponseWriter, r *http.Request, operation 
 		return
 	}
 
-	// Derive the request encryption key from the X-Wing shared secret
+	// Derive the request encryption key from the MLKEM1024-P384 shared secret
 	kemCT, err := base64.RawURLEncoding.DecodeString(body.KemCiphertext)
 	require.NoError(f.t, err)
 	sharedSecret, err := f.requestKey.Decapsulate(kemCT)
@@ -468,7 +470,7 @@ func (f *Server) handleResult(w http.ResponseWriter, state string) {
 	}
 
 	// Encrypt the response to the client's ephemeral transport key
-	clientTransportKey, err := clientcore.ParseRequestEncXwingPubkey(req.Inner.ClientTransportKey)
+	clientTransportKey, err := clientcore.ParseRequestEncPubkey(req.Inner.ClientTransportKey)
 	require.NoError(f.t, err)
 	sharedSecret, kemCT, err := clientTransportKey.Encapsulate()
 	require.NoError(f.t, err)

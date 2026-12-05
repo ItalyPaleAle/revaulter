@@ -15,7 +15,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
-const minTLSVersion = tls.VersionTLS12
+const minTLSVersion = tls.VersionTLS13
 
 type tlsCertWatchFn = func(ctx context.Context) error
 

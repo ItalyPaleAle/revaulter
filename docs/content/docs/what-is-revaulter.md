@@ -42,9 +42,10 @@ Encryption keys are derived from the passkey in the browser and never leave the 
 - The server never sees plaintext payloads: it stores only opaque, encrypted envelopes.
 - All sensitive cryptographic operations happen in the user's browser using the [Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API) or JavaScript-browser cryptography ([noble](https://paulmillr.com/noble/)).
 - Request payloads are encrypted end-to-end between the CLI and the browser.
-- Requests and responses are encrypted with X-Wing for post-quantum protection (a hybrid of ML-KEM-768 and X25519).
+- Requests and responses are encrypted with a post-quantum hybrid of ML-KEM-1024 and P-384.
 
-For a full description of the cryptographic architecture, see [Cryptography architecture](/docs/crypto-architecture).
+> See [Post-Quantum Cryptography](/docs/post-quantum/) for details on how Revaulter implements post-quantum resistant security.  
+> Also refer to [Cryptography architecture](/docs/crypto-architecture) for protocol details.
 
 ## Self-hosted
 

@@ -131,7 +131,7 @@ func TestDeviceWrapper(t *testing.T) {
 				env, err := protocolv2.ParseWrappedPrimaryKeyEnvelope(wrapped.WrappedPrimaryKey)
 				require.NoError(t, err)
 
-				// A flipped byte in the ephemeral P-256 key usually makes it invalid, which parsing rejects before the device is used
+				// A flipped byte in the ephemeral P-384 key usually makes it invalid, which parsing rejects before the device is used
 				for i := range protocolv2.DeviceKEMCiphertextSize {
 					kemCt := flipByte(t, env.KemCt, i)
 					tampered := *env
@@ -194,17 +194,17 @@ func TestDeviceWrapper(t *testing.T) {
 
 	t.Run("invalid device public keys", func(t *testing.T) {
 		public := *devicePublicKeys(t, keysA)
-		public.KaP256 = public.SignP256
+		public.KaP384 = public.SignEs384
 
 		_, err := WrapForDevice(primaryKey, anchor, testUserID, credentialID, &public, "", testArgon2idCost)
 		require.Error(t, err)
 	})
 }
 
-// componentDeviceKeys is a device whose key-agreement keys come from an MLKEM768-P256 seed, and whose signing keys are random
+// componentDeviceKeys is a device whose key-agreement keys come from an MLKEM1024-P384 seed, and whose signing keys are random
 type componentDeviceKeys struct {
 	ka     *ecdh.PrivateKey
-	kem    *mlkem.DecapsulationKey768
+	kem    *mlkem.DecapsulationKey1024
 	public protocolv2.DevicePublicKeys
 
 	// Replace the results of the device operations
@@ -213,7 +213,7 @@ type componentDeviceKeys struct {
 	signResult        []byte
 }
 
-// newComponentDeviceKeys expands an MLKEM768-P256 seed as draft-irtf-cfrg-hybrid-kems does, into the two keys a device holds separately
+// newComponentDeviceKeys expands an MLKEM1024-P384 seed as draft-irtf-cfrg-hybrid-kems does, into the two keys a device holds separately
 func newComponentDeviceKeys(t *testing.T, seed []byte) *componentDeviceKeys {
 	t.Helper()
 
@@ -222,31 +222,31 @@ func newComponentDeviceKeys(t *testing.T, seed []byte) *componentDeviceKeys {
 
 	mlkemSeed := make([]byte, mlkem.SeedSize)
 	_, _ = h.Read(mlkemSeed)
-	kem, err := mlkem.NewDecapsulationKey768(mlkemSeed)
+	kem, err := mlkem.NewDecapsulationKey1024(mlkemSeed)
 	require.NoError(t, err)
 
 	var ka *ecdh.PrivateKey
-	candidate := make([]byte, 32)
+	candidate := make([]byte, 48)
 	for ka == nil {
 		_, _ = h.Read(candidate)
-		ka, _ = ecdh.P256().NewPrivateKey(candidate)
+		ka, _ = ecdh.P384().NewPrivateKey(candidate)
 	}
 
-	signP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signEs384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	signP256Bytes, err := signP256.PublicKey.Bytes()
+	signEs384Bytes, err := signEs384.PublicKey.Bytes()
 	require.NoError(t, err)
-	signMldsa65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	signMldsa87, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
 
 	return &componentDeviceKeys{
 		ka:  ka,
 		kem: kem,
 		public: protocolv2.DevicePublicKeys{
-			SignP256:    b64(signP256Bytes),
-			KaP256:      b64(ka.PublicKey().Bytes()),
-			SignMldsa65: b64(signMldsa65.PublicKey().Bytes()),
-			KemMlkem768: b64(kem.EncapsulationKey().Bytes()),
+			SignEs384:    b64(signEs384Bytes),
+			KaP384:       b64(ka.PublicKey().Bytes()),
+			SignMldsa87:  b64(signMldsa87.PublicKey().Bytes()),
+			KemMlkem1024: b64(kem.EncapsulationKey().Bytes()),
 		},
 	}
 }
@@ -256,30 +256,30 @@ func (k *componentDeviceKeys) PublicKeys() (*protocolv2.DevicePublicKeys, error)
 	return &public, nil
 }
 
-func (k *componentDeviceKeys) SignP256(message []byte) ([]byte, error) {
+func (k *componentDeviceKeys) SignES384(message []byte) ([]byte, error) {
 	if k.signResult != nil {
 		return k.signResult, nil
 	}
 	return nil, errors.New("not implemented")
 }
 
-func (k *componentDeviceKeys) SignMLDSA65(message []byte) ([]byte, error) {
+func (k *componentDeviceKeys) SignMLDSA87(message []byte) ([]byte, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (k *componentDeviceKeys) ECDH(ephemeralPublicKey []byte) ([]byte, error) {
+func (k *componentDeviceKeys) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
 	if k.ecdhResult != nil {
 		return k.ecdhResult, nil
 	}
 
-	peer, err := ecdh.P256().NewPublicKey(ephemeralPublicKey)
+	peer, err := ecdh.P384().NewPublicKey(ephemeralPublicKey)
 	if err != nil {
 		return nil, err
 	}
 	return k.ka.ECDH(peer)
 }
 
-func (k *componentDeviceKeys) Decapsulate(mlkemCiphertext []byte) ([]byte, error) {
+func (k *componentDeviceKeys) DecapsulateMLKEM1024(mlkemCiphertext []byte) ([]byte, error) {
 	if k.decapsulateResult != nil {
 		return k.decapsulateResult, nil
 	}
@@ -287,9 +287,9 @@ func (k *componentDeviceKeys) Decapsulate(mlkemCiphertext []byte) ([]byte, error
 	return k.kem.Decapsulate(mlkemCiphertext)
 }
 
-// TestDeviceUnlockKeyVectors runs the P0 MLKEM768-P256 vectors through a device's two separate keys
+// TestDeviceUnlockKeyVectors runs the MLKEM1024-P384 vectors through a device's two separate keys
 func TestDeviceUnlockKeyVectors(t *testing.T) {
-	data, err := os.ReadFile("../../../testdata/mlkem768-p256-vectors.json")
+	data, err := os.ReadFile("../../../testdata/mlkem1024-p384-vectors.json")
 	require.NoError(t, err)
 
 	var vectors struct {
@@ -333,14 +333,14 @@ func TestDeviceUnlockKeyVectors(t *testing.T) {
 		_, ct, err := unlockKey.PublicKey().Encapsulate()
 		require.NoError(t, err)
 
-		keys.ecdhResult = make([]byte, 33)
+		keys.ecdhResult = make([]byte, 32)
 		_, err = unlockKey.Decapsulate(ct)
-		require.ErrorContains(t, err, "P-256 shared secret")
+		require.ErrorContains(t, err, "P-384 shared secret")
 
 		keys.ecdhResult = nil
 		keys.decapsulateResult = make([]byte, 16)
 		_, err = unlockKey.Decapsulate(ct)
-		require.ErrorContains(t, err, "ML-KEM-768 shared secret")
+		require.ErrorContains(t, err, "ML-KEM-1024 shared secret")
 	})
 }
 
@@ -351,13 +351,13 @@ func TestDeviceSignatures(t *testing.T) {
 
 	decode := func(t *testing.T, sigs *DeviceSignatures) ([]byte, []byte) {
 		t.Helper()
-		return mustB64(t, sigs.P256), mustB64(t, sigs.MLDSA65)
+		return mustB64(t, sigs.ES384), mustB64(t, sigs.MLDSA87)
 	}
 
 	t.Run("login", func(t *testing.T) {
 		sigs, err := SignDeviceLogin(keys, testUserID, credentialID, "challenge")
 		require.NoError(t, err)
-		sigP256, sigMldsa65 := decode(t, sigs)
+		sigEs384, sigMldsa87 := decode(t, sigs)
 
 		payload := protocolv2.DeviceLoginPayload{
 			Challenge:    "challenge",
@@ -365,18 +365,18 @@ func TestDeviceSignatures(t *testing.T) {
 			UserID:       testUserID,
 			V:            protocolv2.DeviceLoginVersion,
 		}
-		err = protocolv2.VerifyDeviceLogin(parsed, &payload, sigP256, sigMldsa65)
+		err = protocolv2.VerifyDeviceLogin(parsed, &payload, sigEs384, sigMldsa87)
 		require.NoError(t, err)
 
 		payload.Challenge = "another challenge"
-		err = protocolv2.VerifyDeviceLogin(parsed, &payload, sigP256, sigMldsa65)
+		err = protocolv2.VerifyDeviceLogin(parsed, &payload, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 
 	t.Run("confirmation", func(t *testing.T) {
 		sigs, err := SignDeviceReauth(keys, testUserID, credentialID, "deleteCredential", "challenge")
 		require.NoError(t, err)
-		sigP256, sigMldsa65 := decode(t, sigs)
+		sigEs384, sigMldsa87 := decode(t, sigs)
 
 		payload := protocolv2.DeviceReauthPayload{
 			Action:       "deleteCredential",
@@ -385,20 +385,20 @@ func TestDeviceSignatures(t *testing.T) {
 			UserID:       testUserID,
 			V:            protocolv2.DeviceReauthVersion,
 		}
-		err = protocolv2.VerifyDeviceReauth(parsed, &payload, sigP256, sigMldsa65)
+		err = protocolv2.VerifyDeviceReauth(parsed, &payload, sigEs384, sigMldsa87)
 		require.NoError(t, err)
 
 		// A confirmation is bound to its action
 		payload.Action = "updateWrappedKey"
-		err = protocolv2.VerifyDeviceReauth(parsed, &payload, sigP256, sigMldsa65)
+		err = protocolv2.VerifyDeviceReauth(parsed, &payload, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 
 	t.Run("signature of the wrong size", func(t *testing.T) {
 		fake := newComponentDeviceKeys(t, randomBytes(t, 32))
-		fake.signResult = make([]byte, 70)
+		fake.signResult = make([]byte, 64)
 
 		_, err := SignDeviceLogin(fake, testUserID, credentialID, "challenge")
-		require.ErrorContains(t, err, "P-256 signature must be")
+		require.ErrorContains(t, err, "ES384 signature must be")
 	})
 }

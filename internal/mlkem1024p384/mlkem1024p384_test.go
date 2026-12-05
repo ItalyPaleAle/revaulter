@@ -1,4 +1,4 @@
-package mlkem768p256
+package mlkem1024p384
 
 import (
 	"crypto"
@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type mlkem768P256Vectors struct {
+type mlkem1024P384Vectors struct {
 	Vectors []struct {
 		Name                    string `json:"name"`
 		Seed                    string `json:"seed"`
@@ -36,10 +36,10 @@ func mustHex(t *testing.T, s string) []byte {
 }
 
 func TestVectors(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/mlkem768-p256-vectors.json")
+	data, err := os.ReadFile("../../testdata/mlkem1024-p384-vectors.json")
 	require.NoError(t, err)
 
-	var vectors mlkem768P256Vectors
+	var vectors mlkem1024P384Vectors
 	err = json.Unmarshal(data, &vectors)
 	require.NoError(t, err)
 	require.NotEmpty(t, vectors.Vectors)
@@ -61,14 +61,14 @@ func TestVectors(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, ss, got)
 
-			// The randomness is the ML-KEM coins, then P-256 scalar candidates, of which the first is valid in these vectors
+			// The randomness is the 32-byte ML-KEM coins followed by 48-byte P-384 scalar candidates
 			pub, err := NewPublicKey(pkBytes)
 			require.NoError(t, err)
-			require.GreaterOrEqual(t, len(random), 64)
-			ek, err := ecdh.P256().NewPrivateKey(random[32:64])
+			require.GreaterOrEqual(t, len(random), 32+p384ScalarSize)
+			ek, err := ecdh.P384().NewPrivateKey(random[32 : 32+p384ScalarSize])
 			require.NoError(t, err)
 			gotSS, gotCT, err := pub.encapsulate(ek, func() ([]byte, []byte) {
-				mSS, mCT, mErr := mlkemtest.Encapsulate768(pub.mlkem, random[:32])
+				mSS, mCT, mErr := mlkemtest.Encapsulate1024(pub.mlkem, random[:32])
 				require.NoError(t, mErr)
 				return mSS, mCT
 			})
@@ -80,7 +80,7 @@ func TestVectors(t *testing.T) {
 }
 
 func TestMatchesCryptoHPKE(t *testing.T) {
-	// crypto/hpke expands seeds the same way, so public keys must match
+	// crypto/hpke expands seeds the same way, so public keys and full HPKE messages must interoperate
 	for range 8 {
 		seed := make([]byte, SeedSize)
 		_, err := rand.Read(seed)
@@ -89,7 +89,7 @@ func TestMatchesCryptoHPKE(t *testing.T) {
 		ours, err := NewPrivateKey(seed)
 		require.NoError(t, err)
 
-		theirs, err := hpke.MLKEM768P256().NewPrivateKey(seed)
+		theirs, err := hpke.MLKEM1024P384().NewPrivateKey(seed)
 		require.NoError(t, err)
 
 		assert.Equal(t, theirs.PublicKey().Bytes(), ours.PublicKey().Bytes())
@@ -121,33 +121,33 @@ func TestRoundTrip(t *testing.T) {
 	assert.NotEqual(t, ss, got)
 }
 
-// hardwareMLKEM stands in for an ML-KEM-768 key held outside of Go, such as in the Secure Enclave
-type hardwareMLKEM struct {
-	dk *mlkem.DecapsulationKey768
+// externalMLKEM stands in for an ML-KEM-1024 key held outside of Go
+type externalMLKEM struct {
+	dk *mlkem.DecapsulationKey1024
 }
 
-func (h hardwareMLKEM) Encapsulator() crypto.Encapsulator {
+func (h externalMLKEM) Encapsulator() crypto.Encapsulator {
 	return h.dk.EncapsulationKey()
 }
 
-func (h hardwareMLKEM) Decapsulate(ciphertext []byte) ([]byte, error) {
+func (h externalMLKEM) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return h.dk.Decapsulate(ciphertext)
 }
 
-// hardwareP256 stands in for a P-256 key held outside of Go, such as in the Secure Enclave
-type hardwareP256 struct {
+// externalP384 stands in for a P-384 key held outside of Go
+type externalP384 struct {
 	k *ecdh.PrivateKey
 }
 
-func (h hardwareP256) PublicKey() *ecdh.PublicKey {
+func (h externalP384) PublicKey() *ecdh.PublicKey {
 	return h.k.PublicKey()
 }
 
-func (h hardwareP256) Curve() ecdh.Curve {
+func (h externalP384) Curve() ecdh.Curve {
 	return h.k.Curve()
 }
 
-func (h hardwareP256) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
+func (h externalP384) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
 	return h.k.ECDH(remote)
 }
 
@@ -156,13 +156,13 @@ func TestComponentKeys(t *testing.T) {
 	require.NoError(t, err)
 
 	// The same component keys, behind interfaces that hide their type
-	dk, ok := seeded.mlkem.(*mlkem.DecapsulationKey768)
+	dk, ok := seeded.mlkem.(*mlkem.DecapsulationKey1024)
 	require.True(t, ok)
 	pk, ok := seeded.p.(*ecdh.PrivateKey)
 	require.True(t, ok)
 
 	t.Run("decapsulates like the seeded key", func(t *testing.T) {
-		priv, err := NewPrivateKeyFromKeys(hardwareMLKEM{dk: dk}, hardwareP256{k: pk})
+		priv, err := NewPrivateKeyFromKeys(externalMLKEM{dk: dk}, externalP384{k: pk})
 		require.NoError(t, err)
 		assert.Nil(t, priv.Bytes())
 		assert.Equal(t, seeded.PublicKey().Bytes(), priv.PublicKey().Bytes())
@@ -180,27 +180,27 @@ func TestComponentKeys(t *testing.T) {
 	})
 
 	t.Run("missing keys", func(t *testing.T) {
-		_, err := NewPrivateKeyFromKeys(nil, hardwareP256{k: pk})
+		_, err := NewPrivateKeyFromKeys(nil, externalP384{k: pk})
 		require.Error(t, err)
 
-		_, err = NewPrivateKeyFromKeys(hardwareMLKEM{dk: dk}, nil)
+		_, err = NewPrivateKeyFromKeys(externalMLKEM{dk: dk}, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("wrong curve", func(t *testing.T) {
-		p384, err := ecdh.P384().GenerateKey(rand.Reader)
+		p256, err := ecdh.P256().GenerateKey(rand.Reader)
 		require.NoError(t, err)
 
-		_, err = NewPrivateKeyFromKeys(hardwareMLKEM{dk: dk}, p384)
-		require.ErrorContains(t, err, "P-256")
+		_, err = NewPrivateKeyFromKeys(externalMLKEM{dk: dk}, p256)
+		require.ErrorContains(t, err, "P-384")
 	})
 
 	t.Run("wrong ML-KEM parameter set", func(t *testing.T) {
-		dk1024, err := mlkem.GenerateKey1024()
+		dk768, err := mlkem.GenerateKey768()
 		require.NoError(t, err)
 
-		_, err = NewPrivateKeyFromKeys(dk1024, pk)
-		require.ErrorContains(t, err, "ML-KEM-768")
+		_, err = NewPrivateKeyFromKeys(dk768, pk)
+		require.ErrorContains(t, err, "ML-KEM-1024")
 	})
 }
 
@@ -209,10 +209,9 @@ func TestInvalidInputs(t *testing.T) {
 	require.NoError(t, err)
 	pub := priv.PublicKey()
 
-	// A P-256 encoding that isn't on the curve: the generator's x-coordinate with y set to 1
+	// A P-384 encoding that isn't on the curve: the generator's x-coordinate with y set to 0
 	notOnCurve := append([]byte(nil), pub.p.Bytes()...)
-	clear(notOnCurve[33:])
-	notOnCurve[P256PointSize-1] = 1
+	clear(notOnCurve[1+p384ScalarSize:])
 
 	t.Run("seed size", func(t *testing.T) {
 		_, err := NewPrivateKey(make([]byte, SeedSize-1))
@@ -233,16 +232,23 @@ func TestInvalidInputs(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("P-256 public key not on the curve", func(t *testing.T) {
+	t.Run("P-384 public key not on the curve", func(t *testing.T) {
 		b := pub.Bytes()
-		copy(b[PublicKeySize-P256PointSize:], notOnCurve)
+		copy(b[PublicKeySize-P384PointSize:], notOnCurve)
 		_, err := NewPublicKey(b)
-		require.ErrorContains(t, err, "invalid P-256 public key")
+		require.ErrorContains(t, err, "invalid P-384 public key")
 	})
 
-	t.Run("compressed P-256 public key", func(t *testing.T) {
+	t.Run("compressed P-384 public key", func(t *testing.T) {
 		b := pub.Bytes()
-		b[PublicKeySize-P256PointSize] = 0x02
+		b[PublicKeySize-P384PointSize] = 0x02
+		_, err := NewPublicKey(b)
+		require.Error(t, err)
+	})
+
+	t.Run("P-384 public key is the point at infinity", func(t *testing.T) {
+		b := pub.Bytes()
+		clear(b[PublicKeySize-P384PointSize:])
 		_, err := NewPublicKey(b)
 		require.Error(t, err)
 	})
@@ -255,20 +261,20 @@ func TestInvalidInputs(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("P-256 ciphertext not on the curve", func(t *testing.T) {
+	t.Run("P-384 ciphertext not on the curve", func(t *testing.T) {
 		_, ct, err := pub.Encapsulate()
 		require.NoError(t, err)
 
-		copy(ct[CiphertextSize-P256PointSize:], notOnCurve)
+		copy(ct[CiphertextSize-P384PointSize:], notOnCurve)
 		_, err = priv.Decapsulate(ct)
-		require.ErrorContains(t, err, "invalid P-256 ciphertext")
+		require.ErrorContains(t, err, "invalid P-384 ciphertext")
 	})
 
-	t.Run("P-256 ciphertext is the point at infinity", func(t *testing.T) {
+	t.Run("P-384 ciphertext is the point at infinity", func(t *testing.T) {
 		_, ct, err := pub.Encapsulate()
 		require.NoError(t, err)
 
-		clear(ct[CiphertextSize-P256PointSize:])
+		clear(ct[CiphertextSize-P384PointSize:])
 		_, err = priv.Decapsulate(ct)
 		require.Error(t, err)
 	})

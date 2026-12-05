@@ -10,7 +10,7 @@ Revaulter is designed so the server relays and stores encrypted material, while 
 The server never derives the user's primary key, never performs the requested encryption or decryption itself, and never sees plaintext payloads.
 
 > The strings that domain-separate signatures and key derivations start with `revaulter/v2/` even in Revaulter v3.  
-> Revaulter improves the v2 protocol (you could call it "v2.5") rather than replacing it: the design is the same, with some algorithms changed, such as X-Wing for request and response envelopes.
+> Revaulter v3 improves the v2 protocol (you could call it "v2.5") rather than replacing it: the design is the same, with some algorithms changed, such as MLKEM1024-P384 for request and response envelopes.
 
 ## High-level model
 
@@ -30,7 +30,7 @@ flowchart TD
     B --> D[AES-256-GCM unwrap]
     S[Wrapped primary key<br/>stored on server] --> D
     D --> E[Primary key<br/>32 random bytes]
-    E --> F[Static request decryption key<br/>X-Wing: ML-KEM-768 and X25519]
+    E --> F[Static request decryption key<br/>MLKEM1024-P384: ML-KEM-1024 and P-384]
     E --> G[Per-operation encryption keys]
     E --> I[Signing keys<br/>ES256, Ed25519, Ed25519ph, ML-DSA]
     E --> H[Other credential wrappers<br/>same root key, different wrapping blobs]
@@ -53,13 +53,13 @@ Outside WebCrypto, the browser uses:
 
 - WebAuthn with the PRF extension to get `prfSecret`
 - [`@awasm/noble`](https://github.com/paulmillr/awasm-noble) for Argon2id (password stretching), and XChaCha20-Poly1305 and ChaCha20-Poly1305 (application encrypt/decrypt operations)
-- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for X-Wing (ML-KEM-768 with X25519) in the request and response encryption, ML-DSA-87 for the anchor key, and ML-DSA signing keys
+- [`@noble/post-quantum`](https://github.com/paulmillr/noble-post-quantum) for MLKEM1024-P384 (ML-KEM-1024 with P-384) in the request and response encryption, ML-DSA-87 for the anchor key, and ML-DSA signing keys
 - [`@noble/curves`](https://github.com/paulmillr/noble-curves) for signing with ES256, Ed25519 and Ed25519ph
 
 Why the split:
 
 - WebCrypto covers AES-GCM, HKDF, and ES384 with the browser's native implementation
-- WebCrypto doesn't offer XChaCha20-Poly1305, ChaCha20-Poly1305, Argon2id, X-Wing, or ML-DSA, so those come from `@awasm/noble` and `@noble/post-quantum`
+- WebCrypto doesn't offer XChaCha20-Poly1305, ChaCha20-Poly1305, Argon2id, MLKEM1024-P384, or ML-DSA, so those come from `@awasm/noble` and `@noble/post-quantum`
 - WebCrypto always hashes its input before signing, so ECDSA P-256 signing uses `@noble/curves` to sign the 32-byte SHA-256 digest as is, which matches standard ES256 verification
 
 ## WebCrypto security notes
@@ -203,17 +203,17 @@ Each derivation uses an empty HKDF salt and a purpose-specific `info` string.
 
 ### Request decryption key pair
 
-The browser derives a stable [X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) key pair from the `primaryKey`. X-Wing combines ML-KEM-768 and X25519, so an attacker has to break both to read a request.
+The browser derives a stable MLKEM1024-P384 (`draft-ietf-hpke-pq`, `draft-irtf-cfrg-hybrid-kems`) key pair from the `primaryKey`. MLKEM1024-P384 combines ML-KEM-1024 and P-384, so an attacker has to break both to read a request.
 
 Process:
 
-1. HKDF derives 256 bits with `info = revaulter/v2/requestEncXwingKey\nuserId={userId}\nv=1`
-2. That 32-byte value is the X-Wing private key: X-Wing expands it with SHAKE256 into the ML-KEM-768 and X25519 keys
+1. HKDF derives 256 bits with `info = revaulter/v2/requestEncKey\nalg=MLKEM1024-P384\nuserId={userId}\nv=1`
+2. That 32-byte value is the MLKEM1024-P384 private key seed: SHAKE256 expands it into the ML-KEM-1024 and P-384 keys
 3. The public key is stored on the server in the [public key bundle](#anchor-key), signed by the anchor, at signup
 
 This static public key lets the CLI encrypt request payloads end-to-end to the browser without the server being able to decrypt them.
 
-> Accounts created before v3 had separate P-256 and ML-KEM-768 request keys. The first time the user signs in after upgrading, the browser derives the X-Wing key, signs a new public key bundle with the anchor, and stores it.  
+> Accounts created before v3 had separate P-256 and ML-KEM-768 request keys. The first time the user signs in after upgrading, the browser derives the MLKEM1024-P384 key, signs a new public key bundle with the anchor, and stores it.  
 > The server accepts it only if it's signed by the anchor stored at signup, and only once. Until then, clients created in v2 can't send requests to the user.
 
 ### Operation keys
@@ -268,7 +268,7 @@ For ML-DSA (FIPS 204):
 2. The browser signs the 64-byte message representative μ (see [Request encryption path](#request-encryption-path)) using hedged (randomized) pure ML-DSA with an empty context, producing a standard signature over the message
 3. The requester fetches the public key from the server to compute μ, so the key must be created in the web UI before signing
 
-This `info` string differs from `revaulter/v2/requestEncXwingKey` and the operation-key format, so signing keys are independent of every other kind of key.
+This `info` string differs from `revaulter/v2/requestEncKey` and the operation-key format, so signing keys are independent of every other kind of key.
 Deriving the same scalar as another kind of key is computationally infeasible.
 
 Key stability:
@@ -280,10 +280,10 @@ Key stability:
 
 ```mermaid
 flowchart TD
-    PK[primaryKey] --> HK1[HKDF info: requestEncXwingKey]
+    PK[primaryKey] --> HK1[HKDF info: requestEncKey + alg + userId]
     PK --> HK3[HKDF info: algorithm + keyLabel + userId]
     PK --> HK4[HKDF info: signingKey + algorithm + keyLabel + userId]
-    HK1 --> XW[Static X-Wing request key pair]
+    HK1 --> XW[Static MLKEM1024-P384 request key pair]
     HK3 --> OP[Per-operation encryption key]
     HK4 --> SIG[Deterministic signing key<br/>ES256, Ed25519, Ed25519ph, ML-DSA]
 ```
@@ -313,7 +313,7 @@ The server stores the anchor public keys.
 
 The anchor signs:
 
-- The public key bundle: the account's static X-Wing request public key, together with the anchor public keys
+- The public key bundle: the account's static request public key and algorithm, together with the anchor public keys
 - An attestation for each passkey and device, covering the credential ID and a hash of the credential's public key
 - Signing key publications, which tie a published signing key ID to the account
 - Updates of a credential's wrapped keys, such as after a password change, covering hashes of the new wrapped blobs
@@ -324,7 +324,7 @@ The server verifies each of these signatures when it receives it.
 Clients such as `revaulter-cli`, `revaulter-edit`, and the Go library pin the anchor, either from the fingerprint shown in the web UI or the first time they connect to a server.  
 Before encrypting each request, they check that the public key bundle is signed by the pinned anchor, so a server can't swap in request keys of its own.  
 They also record the request public key, which never changes, and refuse to proceed if the pinned anchor later signs a different one.  
-Pins made by earlier releases stay valid, since the anchor doesn't change: the first time a client connects after the upgrade, it records the new X-Wing key.
+Pins made by earlier releases stay valid, since the anchor doesn't change: the first time a client connects after the upgrade, it records the new request key.
 
 The anchor fingerprint is the hex-encoded SHA-256 of the ES384 public key (as an uncompressed point) followed by the ML-DSA-87 public key.  
 The web UI computes the fingerprint it shows from the anchor it unwraps with your passkey, so a server can't make it show the fingerprint of an anchor of its own.  
@@ -358,7 +358,7 @@ sequenceDiagram
     Note over B: generate random primaryKey and anchor key pair
     Note over B: derive wrappingKey from prfSecret and optional password
     Note over B: wrap primaryKey and anchor key
-    Note over B: derive static X-Wing request key pair
+    Note over B: derive static MLKEM1024-P384 request key pair
     Note over B: sign the public key bundle and the credential attestation with the anchor
     B->>S: /v2/auth/finalize-signup
     Note over S: verify the signatures, then create the user and credential records
@@ -495,14 +495,14 @@ This means you don't need every passkey at hand to change the password, at the c
 
 Native apps can't use passkeys because every Revaulter server has its own domain.
 
-Instead, each app install gets a device credential. On iOS/macOS, that's four keys created in the Secure Enclave, which can't be exported.
+Instead, each app install gets a device credential with four device-only keys. On iOS and macOS, the ML-DSA-87 and ML-KEM-1024 keys live in the Secure Enclave, and the two P-384 keys are stored as device-only Keychain items with the same access control flags.
 
 | Key | Algorithm | Used to |
 | --- | --- | --- |
-| `signP256` | ECDSA P-256 | Sign in and confirm sensitive actions |
-| `signMldsa65` | ML-DSA-65 | Sign in and confirm sensitive actions |
-| `kaP256` | ECDH P-256 | Unwrap keys (classical half of MLKEM768-P256) |
-| `kemMlkem768` | ML-KEM-768 | Unwrap keys (post-quantum half of MLKEM768-P256) |
+| `signEs384` | ECDSA P-384 | Sign in and confirm sensitive actions |
+| `signMldsa87` | ML-DSA-87 | Sign in and confirm sensitive actions |
+| `kaP384` | ECDH P-384 | Unwrap keys (classical half of MLKEM1024-P384) |
+| `kemMlkem1024` | ML-KEM-1024 | Unwrap keys (post-quantum half of MLKEM1024-P384) |
 
 Like a passkey, each device stores its own wrapped copies of the `primaryKey` and anchor key, protected by the same optional password.
 
@@ -513,17 +513,17 @@ The anchor attestation of a device covers this hash of its public keys:
 ```text
 credentialPublicKeyHash = base64url(SHA-256(
   "revaulter/v2/device-public-keys\n" ||
-  "signP256={signP256}\nkaP256={kaP256}\nsignMldsa65={signMldsa65}\nkemMlkem768={kemMlkem768}\nv=1"
+  "signEs384={signEs384}\nkaP384={kaP384}\nsignMldsa87={signMldsa87}\nkemMlkem1024={kemMlkem1024}\nv=1"
 ))
 ```
 
 ### Device wrapper
 
-Because the Secure Enclave on iOS and macOS does not support WebAuthn PRF or X25519, device wrappers use the `MLKEM768-P256` hybrid KEM (`draft-ietf-hpke-pq`, `draft-irtf-cfrg-hybrid-kems`). Wrapping uses only the device's public keys, while unwrapping requires both private keys inside the Secure Enclave.
+Device wrappers use the `MLKEM1024-P384` hybrid KEM (`draft-ietf-hpke-pq`, `draft-irtf-cfrg-hybrid-kems`). Wrapping uses only the device's public keys, while unwrapping requires both private keys on the device.
 
 ```text
-pk           = kemMlkem768 || kaP256
-(kemCt, ss)  = MLKEM768-P256.Encapsulate(pk)
+pk           = kemMlkem1024 || kaP384
+(kemCt, ss)  = MLKEM1024-P384.Encapsulate(pk)
 
 deviceSecret = HKDF-SHA-256(
   IKM  = ss
@@ -535,7 +535,7 @@ deviceSecret = HKDF-SHA-256(
 )
 ```
 
-`kemCt` is the ML-KEM-768 ciphertext concatenated with the ephemeral P-256 public key (1,153 bytes). To decapsulate, the device runs ML-KEM-768 and P-256 ECDH (using the 32-byte x-coordinate of the shared point) in the Secure Enclave and combines both secrets with the `MLKEM768-P256` SHA3-256 combiner.
+`kemCt` is the ML-KEM-1024 ciphertext concatenated with the ephemeral P-384 public key (1,665 bytes). To decapsulate, the device runs ML-KEM-1024 decapsulation and P-384 ECDH (using the 48-byte x-coordinate of the shared point) and combines both secrets with the `MLKEM1024-P384` SHA3-256 combiner.
 
 `deviceSecret` replaces `prfSecret` in [wrapping key derivation](#wrapping-key-derivation), and the stored envelope includes `kemCt`:
 
@@ -544,14 +544,14 @@ deviceSecret = HKDF-SHA-256(
   "v": 1,
   "kind": "device",
   "passwordRequired": false,
-  "kemCt": "<base64url, 1153 bytes>",
+  "kemCt": "<base64url, 1665 bytes>",
   "nonce": "<base64url, 12 bytes>",
   "ciphertext": "<base64url, 48 bytes>"
 }
 ```
 
-- Unwrapping requires both the P-256 and ML-KEM-768 shared secrets
-- The KEM combiner binds the ciphertext and P-256 public key, and HKDF `info` binds `credentialId` and `userId`, preventing cross-credential replay
+- Unwrapping requires both the P-384 and ML-KEM-1024 shared secrets
+- The KEM combiner binds the ciphertext and P-384 public key, and HKDF `info` binds `credentialId` and `userId`, preventing cross-credential replay
 - Because wrapping uses only public keys, password changes can re-wrap all paired devices in the same `POST /v2/auth/update-wrapped-key` request
 - Clients only wrap keys for device public keys verified via an anchor attestation or a pairing MAC, so the server cannot substitute its own keys
 
@@ -566,7 +566,7 @@ message = "revaulter/v2/device-login\n"
         + "userId={userId}\nv=1"
 ```
 
-The P-256 signature is raw `r || s` over SHA-256 of the message, and the ML-DSA-65 signature uses an empty context. Both signatures must verify.
+The ES384 signature is raw `r || s` over SHA-384 of the message, and the ML-DSA-87 signature uses an empty context. Both signatures must verify.
 
 Device sessions confirm sensitive actions with the same two keys instead of a passkey assertion, signing a single-use 60-second server challenge bound to the action:
 
@@ -621,7 +621,7 @@ Both device signatures and the hello MAC cover the same transcript, binding the 
 transcript = "revaulter/v2/pair/hello\n"
            + "server={server}\nuserId={userId}\nsessionId={sessionId}\nanchorFingerprint={fingerprint}\n"
            + "credentialId={credentialId}\ndeviceName={deviceName}\n"
-           + "signP256={signP256}\nkaP256={kaP256}\nsignMldsa65={signMldsa65}\nkemMlkem768={kemMlkem768}\nv=1"
+           + "signEs384={signEs384}\nkaP384={kaP384}\nsignMldsa87={signMldsa87}\nkemMlkem1024={kemMlkem1024}\nv=1"
 
 helloMac = HMAC-SHA-256(macKey, transcript)
 ```
@@ -658,8 +658,8 @@ At a high level:
 3. Server stores and relays that ciphertext
 4. Browser decrypts the request locally when it shows it, and performs the operation after the user approves it
 
-To encrypt a request, the CLI encapsulates a shared secret to the account's static X-Wing public key.  
-X-Wing derives the shared secret from both the ML-KEM-768 and the X25519 secrets, and binds the X25519 ciphertext and public key into it.  
+To encrypt a request, the CLI encapsulates a shared secret to the account's static MLKEM1024-P384 public key.  
+MLKEM1024-P384 derives the shared secret from both the ML-KEM-1024 and the P-384 secrets, and binds the ephemeral P-384 ciphertext and the recipient's P-384 public key into it.  
 The shared secret is expanded with HKDF-SHA-256 (`info = "revaulter/v2/request-enc"`) into an AES-256-GCM key.
 
 The request AAD is deterministic:
@@ -695,11 +695,11 @@ The note, client IP, and OIDC claims all come from the server, so only the verif
 The browser sends the result back to the CLI through a separate transport envelope.
 This path uses:
 
-- X-Wing (ML-KEM-768 and X25519) key encapsulation
+- MLKEM1024-P384 (ML-KEM-1024 and P-384) key encapsulation
 - Key derivation with HKDF-SHA-256
 - Encryption with AES-256-GCM
 
-The CLI generates a new X-Wing key pair for every request, and sends its public key inside the encrypted request payload.
+The CLI generates a new MLKEM1024-P384 key pair for every request, and sends its public key inside the encrypted request payload.
 The browser encapsulates a shared secret to it, and expands it with HKDF into an AES-256-GCM key.
 
 The transport HKDF `info` is:
@@ -726,17 +726,17 @@ sequenceDiagram
     Note over B: decrypt request payload locally
     Note over B: derive operation or signing key from primaryKey
     Note over B: perform the requested encrypt, decrypt, or sign operation
-    Note over B: encapsulate to the CLI's X-Wing transport key
-    Note over B: HKDF(X-Wing secret) -> transport AES key
+    Note over B: encapsulate to the CLI's MLKEM1024-P384 transport key
+    Note over B: HKDF(MLKEM1024-P384 secret) -> transport AES key
     Note over B: encrypt result with AES-256-GCM
     B->>S: transport envelope
     S-->>CLI: same envelope
     Note over CLI: decrypt envelope locally
 ```
 
-Because X-Wing combines both shared secrets, an attacker has to break both X25519 and ML-KEM-768 to read a request or a response.
+Because MLKEM1024-P384 combines both shared secrets, an attacker has to break both P-384 and ML-KEM-1024 to read a request or a response.
 
-Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byte nonce, and a ciphertext at least as long as the 16-byte tag. The server and every client reject anything else.
+Request and response envelopes must have a 1,665-byte MLKEM1024-P384 ciphertext, a 12-byte nonce, and a ciphertext at least as long as the 16-byte tag. The server and every client reject anything else.
 
 ## Algorithms in use
 
@@ -750,12 +750,12 @@ Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byt
 | Application sign operation | ES256 (ECDSA P-256), Ed25519, or Ed25519ph (via `@noble/curves`); ML-DSA-44, ML-DSA-65, or ML-DSA-87 (via `@noble/post-quantum`) |
 | Published signing key ID | RFC 7638 JWK thumbprint (SHA-256, base64url) |
 | Anchor signatures | ES384 (ECDSA P-384, via WebCrypto) and ML-DSA-87 (via `@noble/post-quantum`), both required |
-| Request key agreement | X-Wing (ML-KEM-768 and X25519), via `@noble/post-quantum` in the browser |
+| Request key agreement | MLKEM1024-P384 (ML-KEM-1024 and ECDH P-384), via `@noble/post-quantum` in the browser |
 | Request payload AEAD | AES-256-GCM |
-| Response transport key agreement | X-Wing (ML-KEM-768 and X25519) |
+| Response transport key agreement | MLKEM1024-P384 (ML-KEM-1024 and ECDH P-384) |
 | Response transport AEAD | AES-256-GCM |
-| Device key encapsulation | MLKEM768-P256 (ML-KEM-768 and ECDH P-256, Secure Enclave) |
-| Device login and confirmation | ECDSA P-256 and ML-DSA-65 (Secure Enclave), both required |
+| Device key encapsulation | MLKEM1024-P384 (ML-KEM-1024 and ECDH P-384) |
+| Device login and confirmation | ES384 (ECDSA P-384) and ML-DSA-87, both required |
 | Pairing authentication | HMAC-SHA-256 (derived from the pairing secret via HKDF-SHA-256) |
 
 ## Security properties and consequences
@@ -769,5 +769,5 @@ Request and response envelopes must have a 1120-byte X-Wing ciphertext, a 12-byt
 - A successful unwrap authenticates the wrapper contents, the passkey-derived PRF input, and the optional password in one step
 - Wrapping keys, static request keys, transport keys, and operation keys each use their own HKDF `info` string, so they are independent of each other
 - The user ID and request metadata are part of the AAD or the HKDF `info`, so keys and ciphertexts can't be reused across contexts
-- Device key unwrapping requires both the P-256 and ML-KEM-768 shared secrets, and device authentication requires both P-256 and ML-DSA-65 signatures
+- Device key unwrapping requires both the P-384 and ML-KEM-1024 shared secrets, and device authentication requires both ES384 and ML-DSA-87 signatures
 - The server can't register a rogue device because clients only wrap keys for device keys authenticated by a pairing MAC or an anchor attestation

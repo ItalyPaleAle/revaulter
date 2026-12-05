@@ -37,32 +37,32 @@ const (
 )
 
 var getDummyDevicePublicKeys = sync.OnceValues(func() (*protocolv2.ParsedDevicePublicKeys, error) {
-	signP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signEs384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	kaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	kaPriv, err := ecdh.P384().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	signMldsa, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	signMldsa, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return nil, err
 	}
-	kemPriv, err := mlkem.GenerateKey768()
+	kemPriv, err := mlkem.GenerateKey1024()
 	if err != nil {
 		return nil, err
 	}
 
 	return &protocolv2.ParsedDevicePublicKeys{
-		SignP256:    &signP256.PublicKey,
-		KaP256:      kaPriv.PublicKey(),
-		SignMldsa65: signMldsa.PublicKey(),
-		KemMlkem768: kemPriv.EncapsulationKey(),
+		SignEs384:    &signEs384.PublicKey,
+		KaP384:       kaPriv.PublicKey(),
+		SignMldsa87:  signMldsa.PublicKey(),
+		KemMlkem1024: kemPriv.EncapsulationKey(),
 	}, nil
 })
 
-func verifyDummyDeviceLogin(userID string, credentialID string, challenge string, sigP256 []byte, sigMldsa65 []byte) {
+func verifyDummyDeviceLogin(userID string, credentialID string, challenge string, sigEs384 []byte, sigMldsa87 []byte) {
 	dummyKeys, err := getDummyDevicePublicKeys()
 	if err != nil {
 		return
@@ -73,7 +73,7 @@ func verifyDummyDeviceLogin(userID string, credentialID string, challenge string
 		CredentialID: credentialID,
 		UserID:       userID,
 		V:            protocolv2.DeviceLoginVersion,
-	}, sigP256, sigMldsa65)
+	}, sigEs384, sigMldsa87)
 }
 
 type v2DeviceLoginChallengePayload struct {
@@ -147,20 +147,20 @@ func (s *Server) RouteV2AuthDeviceLoginFinish(c *gin.Context) {
 		return
 	}
 
-	sigP256, err := protocolv2.DecodeBase64Signature(req.SignatureP256, protocolv2.P256SignatureSize)
+	sigEs384, err := protocolv2.DecodeBase64Signature(req.SignatureEs384, protocolv2.ES384SignatureSize)
 	if err != nil {
-		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid signatureP256: %v", err))
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid signatureEs384: %v", err))
 		return
 	}
-	sigMldsa65, err := protocolv2.DecodeBase64Signature(req.SignatureMldsa65, protocolv2.MLDSA65SignatureSize)
+	sigMldsa87, err := protocolv2.DecodeBase64Signature(req.SignatureMldsa87, protocolv2.MLDSA87SignatureSize)
 	if err != nil {
-		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid signatureMldsa65: %v", err))
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid signatureMldsa87: %v", err))
 		return
 	}
 
 	// Finish the login
 	var attempt deviceLoginAttempt
-	res, err := s.deviceLoginFinish(c, &req, sigP256, sigMldsa65, &attempt)
+	res, err := s.deviceLoginFinish(c, &req, sigEs384, sigMldsa87, &attempt)
 	if err != nil {
 		logging.LogFromContext(c.Request.Context()).WarnContext(c.Request.Context(), "Device login failed",
 			slog.String("clientIp", c.ClientIP()),
@@ -215,7 +215,7 @@ type deviceLoginAttempt struct {
 	deviceVerified bool
 }
 
-func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFinishRequest, sigP256 []byte, sigMldsa65 []byte, attempt *deviceLoginAttempt) (loginFinishRes, error) {
+func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFinishRequest, sigEs384 []byte, sigMldsa87 []byte, attempt *deviceLoginAttempt) (loginFinishRes, error) {
 	ctx := c.Request.Context()
 
 	// Consume the single-use challenge and retrieve its payload
@@ -235,7 +235,7 @@ func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFi
 
 	// The challenge was issued for one credential
 	if payload.UserID == "" || payload.Challenge == "" || payload.CredentialID != req.CredentialID {
-		verifyDummyDeviceLogin("invalid-user", req.CredentialID, "invalid-challenge", sigP256, sigMldsa65)
+		verifyDummyDeviceLogin("invalid-user", req.CredentialID, "invalid-challenge", sigEs384, sigMldsa87)
 		return loginFinishRes{}, invalidLoginResponseError
 	}
 
@@ -252,7 +252,7 @@ func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFi
 			return deviceLoginState{}, rErr
 		}
 		if user == nil || user.Status != "active" || !user.Ready {
-			verifyDummyDeviceLogin(payload.UserID, payload.CredentialID, payload.Challenge, sigP256, sigMldsa65)
+			verifyDummyDeviceLogin(payload.UserID, payload.CredentialID, payload.Challenge, sigEs384, sigMldsa87)
 			return deviceLoginState{}, invalidLoginResponseError
 		}
 
@@ -261,7 +261,7 @@ func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFi
 			return deviceLoginState{}, rErr
 		}
 		if cred == nil || cred.CredentialType != protocolv2.CredentialTypeDevice {
-			verifyDummyDeviceLogin(user.ID, payload.CredentialID, payload.Challenge, sigP256, sigMldsa65)
+			verifyDummyDeviceLogin(user.ID, payload.CredentialID, payload.Challenge, sigEs384, sigMldsa87)
 			return deviceLoginState{}, invalidLoginResponseError
 		}
 		attempt.userID = user.ID
@@ -278,7 +278,7 @@ func (s *Server) deviceLoginFinish(c *gin.Context, req *protocolv2.DeviceLoginFi
 			CredentialID: cred.CredentialID,
 			UserID:       user.ID,
 			V:            protocolv2.DeviceLoginVersion,
-		}, sigP256, sigMldsa65)
+		}, sigEs384, sigMldsa87)
 		if rErr != nil {
 			logging.LogFromContext(ctx).WarnContext(ctx, "Device login signature verification failed",
 				slog.String("userId", user.ID),

@@ -7,69 +7,69 @@ import (
 	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/revaulter/internal/mlkem768p256"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 )
 
-// testDevice holds the four private keys of a device credential, as the Secure Enclave would
+// testDevice holds the four private keys of a device credential
 type testDevice struct {
-	signP256    *ecdsa.PrivateKey
-	kaP256      *ecdh.PrivateKey
-	signMldsa65 *mldsa.PrivateKey
-	kem         *mlkem.DecapsulationKey768
+	signEs384   *ecdsa.PrivateKey
+	kaP384      *ecdh.PrivateKey
+	signMldsa87 *mldsa.PrivateKey
+	kem         *mlkem.DecapsulationKey1024
 	public      DevicePublicKeys
 }
 
 func newTestDevice(t testing.TB) *testDevice {
 	t.Helper()
 
-	signP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signEs384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	kaP256, err := ecdh.P256().GenerateKey(rand.Reader)
+	kaP384, err := ecdh.P384().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signMldsa65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	signMldsa87, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
-	kem, err := mlkem.GenerateKey768()
+	kem, err := mlkem.GenerateKey1024()
 	require.NoError(t, err)
 
-	signP256Bytes, err := signP256.PublicKey.Bytes()
+	signEs384Bytes, err := signEs384.PublicKey.Bytes()
 	require.NoError(t, err)
 
 	return &testDevice{
-		signP256:    signP256,
-		kaP256:      kaP256,
-		signMldsa65: signMldsa65,
+		signEs384:   signEs384,
+		kaP384:      kaP384,
+		signMldsa87: signMldsa87,
 		kem:         kem,
 		public: DevicePublicKeys{
-			SignP256:    base64.RawURLEncoding.EncodeToString(signP256Bytes),
-			KaP256:      base64.RawURLEncoding.EncodeToString(kaP256.PublicKey().Bytes()),
-			SignMldsa65: base64.RawURLEncoding.EncodeToString(signMldsa65.PublicKey().Bytes()),
-			KemMlkem768: base64.RawURLEncoding.EncodeToString(kem.EncapsulationKey().Bytes()),
+			SignEs384:    base64.RawURLEncoding.EncodeToString(signEs384Bytes),
+			KaP384:       base64.RawURLEncoding.EncodeToString(kaP384.PublicKey().Bytes()),
+			SignMldsa87:  base64.RawURLEncoding.EncodeToString(signMldsa87.PublicKey().Bytes()),
+			KemMlkem1024: base64.RawURLEncoding.EncodeToString(kem.EncapsulationKey().Bytes()),
 		},
 	}
 }
 
-// sign returns the raw r||s P-256 signature and the ML-DSA-65 signature of msg, in the formats CryptoKit produces
-func (d *testDevice) sign(t *testing.T, msg []byte) (sigP256 []byte, sigMldsa65 []byte) {
+// sign returns the raw r||s ES384 signature and the ML-DSA-87 signature of msg, in the formats CryptoKit produces
+func (d *testDevice) sign(t *testing.T, msg []byte) (sigEs384 []byte, sigMldsa87 []byte) {
 	t.Helper()
 
-	digest := sha256.Sum256(msg)
-	r, s, err := ecdsa.Sign(rand.Reader, d.signP256, digest[:])
+	digest := sha512.Sum384(msg)
+	r, s, err := ecdsa.Sign(rand.Reader, d.signEs384, digest[:])
 	require.NoError(t, err)
-	sigP256 = make([]byte, P256SignatureSize)
-	r.FillBytes(sigP256[:P256SignatureSize/2])
-	s.FillBytes(sigP256[P256SignatureSize/2:])
+	sigEs384 = make([]byte, ES384SignatureSize)
+	r.FillBytes(sigEs384[:ES384SignatureSize/2])
+	s.FillBytes(sigEs384[ES384SignatureSize/2:])
 
-	sigMldsa65, err = d.signMldsa65.Sign(rand.Reader, msg, nil)
+	sigMldsa87, err = d.signMldsa87.Sign(rand.Reader, msg, nil)
 	require.NoError(t, err)
 
-	return sigP256, sigMldsa65
+	return sigEs384, sigMldsa87
 }
 
 func (d *testDevice) parsed(t *testing.T) *ParsedDevicePublicKeys {
@@ -96,17 +96,17 @@ func TestDevicePublicKeysParse(t *testing.T) {
 	t.Run("accepts valid keys", func(t *testing.T) {
 		keys, err := d.public.Parse()
 		require.NoError(t, err)
-		require.True(t, keys.SignP256.Equal(&d.signP256.PublicKey))
-		require.True(t, keys.KaP256.Equal(d.kaP256.PublicKey()))
-		require.True(t, keys.SignMldsa65.Equal(d.signMldsa65.PublicKey()))
-		require.Equal(t, d.kem.EncapsulationKey().Bytes(), keys.KemMlkem768.Bytes())
+		require.True(t, keys.SignEs384.Equal(&d.signEs384.PublicKey))
+		require.True(t, keys.KaP384.Equal(d.kaP384.PublicKey()))
+		require.True(t, keys.SignMldsa87.Equal(d.signMldsa87.PublicKey()))
+		require.Equal(t, d.kem.EncapsulationKey().Bytes(), keys.KemMlkem1024.Bytes())
 	})
 
-	notOnCurve := make([]byte, P256PublicKeySize)
+	notOnCurve := make([]byte, P384PublicKeySize)
 	notOnCurve[0] = 0x04
 	notOnCurve[1] = 0x01
 
-	compressed := make([]byte, P256PublicKeySize)
+	compressed := make([]byte, P384PublicKeySize)
 	compressed[0] = 0x02
 
 	tests := []struct {
@@ -114,16 +114,16 @@ func TestDevicePublicKeysParse(t *testing.T) {
 		mutate func(k *DevicePublicKeys)
 		errMsg string
 	}{
-		{"empty signP256", func(k *DevicePublicKeys) { k.SignP256 = "" }, "signP256 is empty"},
-		{"signP256 not base64url", func(k *DevicePublicKeys) { k.SignP256 = "not base64!" }, "signP256 is not valid base64url"},
-		{"signP256 wrong size", func(k *DevicePublicKeys) { k.SignP256 = base64.RawURLEncoding.EncodeToString(make([]byte, 33)) }, "signP256 must be 65 bytes"},
-		{"signP256 not on the curve", func(k *DevicePublicKeys) { k.SignP256 = base64.RawURLEncoding.EncodeToString(notOnCurve) }, "signP256 is not a valid P-256 public key"},
-		{"kaP256 not uncompressed", func(k *DevicePublicKeys) { k.KaP256 = base64.RawURLEncoding.EncodeToString(compressed) }, "kaP256 is not a valid P-256 public key"},
-		{"same key for signing and key agreement", func(k *DevicePublicKeys) { k.KaP256 = k.SignP256 }, "must be different keys"},
-		{"signMldsa65 wrong size", func(k *DevicePublicKeys) {
-			k.SignMldsa65 = base64.RawURLEncoding.EncodeToString(make([]byte, MLDSA87PublicKeySize))
-		}, "signMldsa65 must be 1952 bytes"},
-		{"kemMlkem768 wrong size", func(k *DevicePublicKeys) { k.KemMlkem768 = base64.RawURLEncoding.EncodeToString(make([]byte, 1568)) }, "kemMlkem768 must be 1184 bytes"},
+		{"empty signEs384", func(k *DevicePublicKeys) { k.SignEs384 = "" }, "signEs384 is empty"},
+		{"signEs384 not base64url", func(k *DevicePublicKeys) { k.SignEs384 = "not base64!" }, "signEs384 is not valid base64url"},
+		{"signEs384 wrong size", func(k *DevicePublicKeys) { k.SignEs384 = base64.RawURLEncoding.EncodeToString(make([]byte, 65)) }, "signEs384 must be 97 bytes"},
+		{"signEs384 not on the curve", func(k *DevicePublicKeys) { k.SignEs384 = base64.RawURLEncoding.EncodeToString(notOnCurve) }, "signEs384 is not a valid P-384 public key"},
+		{"kaP384 not uncompressed", func(k *DevicePublicKeys) { k.KaP384 = base64.RawURLEncoding.EncodeToString(compressed) }, "kaP384 is not a valid P-384 public key"},
+		{"same key for signing and key agreement", func(k *DevicePublicKeys) { k.KaP384 = k.SignEs384 }, "must be different keys"},
+		{"signMldsa87 wrong size", func(k *DevicePublicKeys) {
+			k.SignMldsa87 = base64.RawURLEncoding.EncodeToString(make([]byte, 1952))
+		}, "signMldsa87 must be 2592 bytes"},
+		{"kemMlkem1024 wrong size", func(k *DevicePublicKeys) { k.KemMlkem1024 = base64.RawURLEncoding.EncodeToString(make([]byte, 1184)) }, "kemMlkem1024 must be 1568 bytes"},
 	}
 
 	for _, tc := range tests {
@@ -147,10 +147,10 @@ func TestDevicePublicKeysHash(t *testing.T) {
 	// Changing any one key changes the hash
 	other := newTestDevice(t)
 	mutations := map[string]func(k *DevicePublicKeys){
-		"signP256":    func(k *DevicePublicKeys) { k.SignP256 = other.public.SignP256 },
-		"kaP256":      func(k *DevicePublicKeys) { k.KaP256 = other.public.KaP256 },
-		"signMldsa65": func(k *DevicePublicKeys) { k.SignMldsa65 = other.public.SignMldsa65 },
-		"kemMlkem768": func(k *DevicePublicKeys) { k.KemMlkem768 = other.public.KemMlkem768 },
+		"signEs384":    func(k *DevicePublicKeys) { k.SignEs384 = other.public.SignEs384 },
+		"kaP384":       func(k *DevicePublicKeys) { k.KaP384 = other.public.KaP384 },
+		"signMldsa87":  func(k *DevicePublicKeys) { k.SignMldsa87 = other.public.SignMldsa87 },
+		"kemMlkem1024": func(k *DevicePublicKeys) { k.KemMlkem1024 = other.public.KemMlkem1024 },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
@@ -160,9 +160,9 @@ func TestDevicePublicKeysHash(t *testing.T) {
 		})
 	}
 
-	// Swapping the two P-256 keys must not produce the same hash
+	// Swapping the two P-384 keys must not produce the same hash
 	swapped := d.public
-	swapped.SignP256, swapped.KaP256 = swapped.KaP256, swapped.SignP256
+	swapped.SignEs384, swapped.KaP384 = swapped.KaP384, swapped.SignEs384
 	require.NotEqual(t, base, swapped.Hash())
 }
 
@@ -170,37 +170,37 @@ func TestVerifyDeviceLogin(t *testing.T) {
 	d := newTestDevice(t)
 	keys := d.parsed(t)
 	payload := testDeviceLoginPayload()
-	sigP256, sigMldsa65 := d.sign(t, CanonicalDeviceLoginMessage(payload))
+	sigEs384, sigMldsa87 := d.sign(t, CanonicalDeviceLoginMessage(payload))
 
 	t.Run("accepts both signatures", func(t *testing.T) {
-		err := VerifyDeviceLogin(keys, payload, sigP256, sigMldsa65)
+		err := VerifyDeviceLogin(keys, payload, sigEs384, sigMldsa87)
 		require.NoError(t, err)
 	})
 
-	t.Run("rejects a wrong P-256 signature", func(t *testing.T) {
-		bad := append([]byte(nil), sigP256...)
+	t.Run("rejects a wrong ES384 signature", func(t *testing.T) {
+		bad := append([]byte(nil), sigEs384...)
 		bad[10] ^= 0x01
-		err := VerifyDeviceLogin(keys, payload, bad, sigMldsa65)
+		err := VerifyDeviceLogin(keys, payload, bad, sigMldsa87)
 		require.Error(t, err)
-		require.ErrorContains(t, err, "P-256")
-		require.NotContains(t, err.Error(), "ML-DSA-65")
+		require.ErrorContains(t, err, "ES384")
+		require.NotContains(t, err.Error(), "ML-DSA-87")
 	})
 
-	t.Run("rejects a wrong ML-DSA-65 signature", func(t *testing.T) {
-		bad := append([]byte(nil), sigMldsa65...)
+	t.Run("rejects a wrong ML-DSA-87 signature", func(t *testing.T) {
+		bad := append([]byte(nil), sigMldsa87...)
 		bad[10] ^= 0x01
-		err := VerifyDeviceLogin(keys, payload, sigP256, bad)
+		err := VerifyDeviceLogin(keys, payload, sigEs384, bad)
 		require.Error(t, err)
-		require.ErrorContains(t, err, "ML-DSA-65")
-		require.NotContains(t, err.Error(), "P-256")
+		require.ErrorContains(t, err, "ML-DSA-87")
+		require.NotContains(t, err.Error(), "ES384")
 	})
 
-	t.Run("rejects a DER-encoded P-256 signature", func(t *testing.T) {
-		digest := sha256.Sum256(CanonicalDeviceLoginMessage(payload))
-		der, err := ecdsa.SignASN1(rand.Reader, d.signP256, digest[:])
+	t.Run("rejects a DER-encoded ES384 signature", func(t *testing.T) {
+		digest := sha512.Sum384(CanonicalDeviceLoginMessage(payload))
+		der, err := ecdsa.SignASN1(rand.Reader, d.signEs384, digest[:])
 		require.NoError(t, err)
 
-		err = VerifyDeviceLogin(keys, payload, der, sigMldsa65)
+		err = VerifyDeviceLogin(keys, payload, der, sigMldsa87)
 		require.Error(t, err)
 		require.ErrorContains(t, err, "wrong length")
 	})
@@ -208,27 +208,27 @@ func TestVerifyDeviceLogin(t *testing.T) {
 	t.Run("rejects signatures over a different challenge", func(t *testing.T) {
 		other := *payload
 		other.Challenge = base64.RawURLEncoding.EncodeToString([]byte("another challenge of 32 bytes!!!"))
-		err := VerifyDeviceLogin(keys, &other, sigP256, sigMldsa65)
+		err := VerifyDeviceLogin(keys, &other, sigEs384, sigMldsa87)
 		require.Error(t, err)
-		require.ErrorContains(t, err, "P-256")
-		require.ErrorContains(t, err, "ML-DSA-65")
+		require.ErrorContains(t, err, "ES384")
+		require.ErrorContains(t, err, "ML-DSA-87")
 	})
 
 	t.Run("rejects another device's keys", func(t *testing.T) {
-		err := VerifyDeviceLogin(newTestDevice(t).parsed(t), payload, sigP256, sigMldsa65)
+		err := VerifyDeviceLogin(newTestDevice(t).parsed(t), payload, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 
 	t.Run("rejects an unknown version", func(t *testing.T) {
 		other := *payload
 		other.V = 2
-		err := VerifyDeviceLogin(keys, &other, sigP256, sigMldsa65)
+		err := VerifyDeviceLogin(keys, &other, sigEs384, sigMldsa87)
 		require.Error(t, err)
 		require.ErrorContains(t, err, "unsupported device login version")
 	})
 
 	t.Run("rejects nil keys", func(t *testing.T) {
-		err := VerifyDeviceLogin(nil, payload, sigP256, sigMldsa65)
+		err := VerifyDeviceLogin(nil, payload, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 }
@@ -253,8 +253,8 @@ func TestDeviceUnlockKey(t *testing.T) {
 	pub, err := d.parsed(t).UnlockKey()
 	require.NoError(t, err)
 
-	// A wrapper encapsulated to the unlock key opens with the device's two separate keys, as the Secure Enclave holds them
-	priv, err := mlkem768p256.NewPrivateKeyFromKeys(d.kem, d.kaP256)
+	// A wrapper encapsulated to the unlock key opens with the device's two separate keys
+	priv, err := mlkem1024p384.NewPrivateKeyFromKeys(d.kem, d.kaP384)
 	require.NoError(t, err)
 	require.Equal(t, priv.PublicKey().Bytes(), pub.Bytes())
 
@@ -275,35 +275,35 @@ func TestVerifyDeviceReauth(t *testing.T) {
 		UserID:       "user-123",
 		V:            DeviceReauthVersion,
 	}
-	sigP256, sigMldsa65 := d.sign(t, CanonicalDeviceReauthMessage(payload))
+	sigEs384, sigMldsa87 := d.sign(t, CanonicalDeviceReauthMessage(payload))
 
 	t.Run("accepts both signatures", func(t *testing.T) {
-		err := VerifyDeviceReauth(keys, payload, sigP256, sigMldsa65)
+		err := VerifyDeviceReauth(keys, payload, sigEs384, sigMldsa87)
 		require.NoError(t, err)
 	})
 
 	t.Run("rejects signatures for another action", func(t *testing.T) {
 		other := *payload
 		other.Action = "delete-credential"
-		err := VerifyDeviceReauth(keys, &other, sigP256, sigMldsa65)
+		err := VerifyDeviceReauth(keys, &other, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 
 	t.Run("rejects a login signature", func(t *testing.T) {
-		loginP256, loginMldsa65 := d.sign(t, CanonicalDeviceLoginMessage(&DeviceLoginPayload{
+		loginEs384, loginMldsa87 := d.sign(t, CanonicalDeviceLoginMessage(&DeviceLoginPayload{
 			Challenge:    payload.Challenge,
 			CredentialID: payload.CredentialID,
 			UserID:       payload.UserID,
 			V:            DeviceLoginVersion,
 		}))
-		err := VerifyDeviceReauth(keys, payload, loginP256, loginMldsa65)
+		err := VerifyDeviceReauth(keys, payload, loginEs384, loginMldsa87)
 		require.Error(t, err)
 	})
 
 	t.Run("rejects an unknown version", func(t *testing.T) {
 		other := *payload
 		other.V = 2
-		err := VerifyDeviceReauth(keys, &other, sigP256, sigMldsa65)
+		err := VerifyDeviceReauth(keys, &other, sigEs384, sigMldsa87)
 		require.ErrorContains(t, err, "unsupported device reauth version")
 	})
 }

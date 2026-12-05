@@ -74,3 +74,61 @@ func TestDecodeBase64URLCanonical(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeBase64URL256(t *testing.T) {
+	// Include bytes that encode to '-' and '_' in base64url
+	validData := make([]byte, 32)
+	for i := range validData {
+		validData[i] = byte(0xfb - i)
+	}
+	validEncoded := base64.RawURLEncoding.EncodeToString(validData)
+
+	t.Run("valid 32 bytes", func(t *testing.T) {
+		out, err := DecodeBase64URL256(validEncoded)
+		require.NoError(t, err)
+		assert.Equal(t, validData, out)
+	})
+
+	lengthErrors := []struct {
+		name    string
+		in      string
+		wantMsg string
+	}{
+		{
+			name:    "empty",
+			in:      "",
+			wantMsg: "expected 32 bytes, got 0",
+		},
+		{
+			name:    "too short (31 bytes)",
+			in:      base64.RawURLEncoding.EncodeToString(validData[:31]),
+			wantMsg: "expected 32 bytes, got 31",
+		},
+		{
+			name:    "too long (33 bytes)",
+			in:      base64.RawURLEncoding.EncodeToString(append(append([]byte(nil), validData...), 0x01)),
+			wantMsg: "expected 32 bytes, got 33",
+		},
+	}
+	for _, tt := range lengthErrors {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := DecodeBase64URL256(tt.in)
+			require.ErrorContains(t, err, tt.wantMsg)
+			assert.Nil(t, out)
+		})
+	}
+
+	decodeErrors := map[string]string{
+		"padding":           base64.URLEncoding.EncodeToString(validData),
+		"standard alphabet": base64.RawStdEncoding.EncodeToString(validData),
+		"invalid character": validEncoded[:10] + "!" + validEncoded[11:],
+		"invalid length":    validEncoded[:5],
+	}
+	for name, in := range decodeErrors {
+		t.Run(name, func(t *testing.T) {
+			out, err := DecodeBase64URL256(in)
+			require.Error(t, err)
+			assert.Nil(t, out)
+		})
+	}
+}

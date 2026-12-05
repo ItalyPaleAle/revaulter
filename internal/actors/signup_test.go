@@ -73,10 +73,10 @@ func TestSignupActor(t *testing.T) {
 		// The user ID in the input is replaced with the signup's
 		// There are no users yet, so the first-user-only check passes
 		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{
-			UserID:                "ignored",
-			WrappedPrimaryKey:     "wrapped-key",
-			RequestEncXwingPubkey: "xwing",
-			PubkeyBundleVersion:   3,
+			UserID:              "ignored",
+			WrappedPrimaryKey:   "wrapped-key",
+			RequestEncPubkey:    "request-enc",
+			PubkeyBundleVersion: 3,
 		}, signupTestAudit(db.AuditAuthFinalizeSignup, userID), true)
 		require.NoError(t, err)
 
@@ -86,7 +86,7 @@ func TestSignupActor(t *testing.T) {
 		assert.True(t, user.Ready)
 		assert.Equal(t, "Alice", user.DisplayName)
 		assert.Equal(t, signupID, user.WebAuthnUserID)
-		assert.Equal(t, "xwing", user.RequestEncXwingPubkey)
+		assert.Equal(t, "request-enc", user.RequestEncPubkey)
 		assert.Len(t, auditEvents(t, h, userID, db.AuditAuthFinalizeSignup), 1)
 
 		creds, err := h.db.AuthStore().ListCredentials(t.Context(), userID)

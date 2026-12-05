@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -39,4 +40,16 @@ func DecodeBase64URLCanonical(in string) ([]byte, error) {
 	}
 
 	return out, nil
+}
+
+// DecodeBase64URL256 decodes an unpadded base64url string and enforces a length of 32 bytes
+func DecodeBase64URL256(s string) ([]byte, error) {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 32 {
+		return nil, fmt.Errorf("expected 32 bytes, got %d", len(b))
+	}
+	return b, nil
 }

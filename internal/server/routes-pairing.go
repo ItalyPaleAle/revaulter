@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	maxPairingHelloBodySize        = 16 << 10
-	maxPairingDeviceStatusBodySize = 4 << 10
+	maxPairingHelloBodySize        = 32 << 10 // 32KB
+	maxPairingDeviceStatusBodySize = 4 << 10  // 4KB
 	maxPairingUserIDLength         = 128
 )
 
@@ -189,9 +189,9 @@ func (s *Server) pairingHello(c *gin.Context, pairing actors.PairingClient, p *a
 
 		// Validate already checked the signature sizes
 		// The signatures are checked before the collision, so only the device that answered the session learns whether its credential ID is taken
-		sigP256, _ := base64.RawURLEncoding.DecodeString(hello.SignatureP256)
-		sigMldsa65, _ := base64.RawURLEncoding.DecodeString(hello.SignatureMldsa65)
-		rErr = protocolv2.VerifyPairingHelloSignatures(keys, &transcript, sigP256, sigMldsa65)
+		sigEs384, _ := base64.RawURLEncoding.DecodeString(hello.SignatureEs384)
+		sigMldsa87, _ := base64.RawURLEncoding.DecodeString(hello.SignatureMldsa87)
+		rErr = protocolv2.VerifyPairingHelloSignatures(keys, &transcript, sigEs384, sigMldsa87)
 		if rErr != nil {
 			return struct{}{}, NewResponseErrorf(http.StatusBadRequest, "hello signature verification failed: %v", rErr)
 		}
@@ -445,7 +445,7 @@ func parsePairingCompleteRequest(req *protocolv2.PairingCompleteRequest) (pairin
 		return pairingCompleteVals{}, err
 	}
 
-	// The device unwraps the primary key with its Secure Enclave keys, so the wrapper must be a device envelope
+	// The device unwraps the primary key with its device keys, so the wrapper must be a device envelope
 	_, err = parseDeviceWrappedPrimaryKey(req.WrappedPrimaryKey)
 	if err != nil {
 		return pairingCompleteVals{}, NewResponseErrorf(http.StatusBadRequest, "invalid wrappedPrimaryKey: %v", err)

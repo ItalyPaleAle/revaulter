@@ -151,7 +151,7 @@ When [running multiple replicas](/docs/multiple-replicas/), `sessionSigningKey` 
 Passkeys only work over HTTPS. You have two options:
 
 1. **Reverse proxy** (recommended): terminate TLS at a reverse proxy, such as Caddy, Traefik, or Nginx, and forward plain HTTP to Revaulter. Set `trustedProxies` to the proxy's address, so Revaulter sees the clients' real IP addresses, which it uses for IP restrictions, rate limiting, and the audit log.
-2. **Direct TLS**: provide certificates with `tlsPath` (a directory containing `tls-cert.pem` and `tls-key.pem`), or with `tlsCertPEM` and `tlsKeyPEM`. Revaulter watches the `tlsPath` directory and reloads certificates automatically when they change.
+2. **Direct TLS**: provide certificates with `tlsPath` (a directory containing `tls-cert.pem` and `tls-key.pem`), or with `tlsCertPEM` and `tlsKeyPEM`. Revaulter watches the `tlsPath` directory and reloads certificates automatically when they change. Direct TLS enforces TLS 1.3 with a hybrid post-quantum key exchange.
 
 ## Docker Compose example
 

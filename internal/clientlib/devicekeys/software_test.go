@@ -9,7 +9,7 @@ import (
 	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"math/big"
 	"testing"
@@ -39,49 +39,49 @@ func TestSoftwareKeys(t *testing.T) {
 		assert.Equal(t, public, loadedPublic)
 	})
 
-	t.Run("P-256 signature", func(t *testing.T) {
+	t.Run("ES384 signature", func(t *testing.T) {
 		msg := []byte("message")
-		sig, err := keys.SignP256(msg)
+		sig, err := keys.SignES384(msg)
 		require.NoError(t, err)
-		require.Len(t, sig, protocolv2.P256SignatureSize)
+		require.Len(t, sig, protocolv2.ES384SignatureSize)
 
-		digest := sha256.Sum256(msg)
-		r := new(big.Int).SetBytes(sig[:32])
-		s := new(big.Int).SetBytes(sig[32:])
-		assert.True(t, ecdsa.Verify(parsed.SignP256, digest[:], r, s))
+		digest := sha512.Sum384(msg)
+		r := new(big.Int).SetBytes(sig[:p384ScalarSize])
+		s := new(big.Int).SetBytes(sig[p384ScalarSize:])
+		assert.True(t, ecdsa.Verify(parsed.SignEs384, digest[:], r, s))
 	})
 
-	t.Run("ML-DSA-65 signature", func(t *testing.T) {
+	t.Run("ML-DSA-87 signature", func(t *testing.T) {
 		msg := []byte("message")
-		sig, err := keys.SignMLDSA65(msg)
+		sig, err := keys.SignMLDSA87(msg)
 		require.NoError(t, err)
 
-		err = mldsa.Verify(parsed.SignMldsa65, msg, sig, nil)
+		err = mldsa.Verify(parsed.SignMldsa87, msg, sig, nil)
 		require.NoError(t, err)
 	})
 
-	t.Run("ECDH", func(t *testing.T) {
-		ephemeral, err := ecdh.P256().GenerateKey(rand.Reader)
+	t.Run("P-384 ECDH", func(t *testing.T) {
+		ephemeral, err := ecdh.P384().GenerateKey(rand.Reader)
 		require.NoError(t, err)
 
-		got, err := keys.ECDH(ephemeral.PublicKey().Bytes())
+		got, err := keys.ECDHP384(ephemeral.PublicKey().Bytes())
 		require.NoError(t, err)
-		expected, err := ephemeral.ECDH(parsed.KaP256)
+		expected, err := ephemeral.ECDH(parsed.KaP384)
 		require.NoError(t, err)
 		assert.Equal(t, expected, got)
 
-		_, err = keys.ECDH(make([]byte, 65))
+		_, err = keys.ECDHP384(make([]byte, protocolv2.P384PublicKeySize))
 		require.Error(t, err)
 	})
 
-	t.Run("ML-KEM-768 decapsulation", func(t *testing.T) {
-		ss, ct := parsed.KemMlkem768.Encapsulate()
+	t.Run("ML-KEM-1024 decapsulation", func(t *testing.T) {
+		ss, ct := parsed.KemMlkem1024.Encapsulate()
 
-		got, err := keys.Decapsulate(ct)
+		got, err := keys.DecapsulateMLKEM1024(ct)
 		require.NoError(t, err)
 		assert.Equal(t, ss, got)
 
-		_, err = keys.Decapsulate(ct[:10])
+		_, err = keys.DecapsulateMLKEM1024(ct[:10])
 		require.Error(t, err)
 	})
 
@@ -102,34 +102,34 @@ func TestSoftwareKeys(t *testing.T) {
 			})
 		}
 
-		// A zero scalar is not a valid P-256 key
+		// A zero scalar is not a valid P-384 key
 		zeroScalar := append([]byte(nil), handles...)
-		clear(zeroScalar[len(softwareHandlesPrefix) : len(softwareHandlesPrefix)+p256ScalarSize])
+		clear(zeroScalar[len(softwareHandlesPrefix) : len(softwareHandlesPrefix)+p384ScalarSize])
 		_, err := LoadSoftwareKeys(zeroScalar)
 		require.Error(t, err)
 	})
 }
 
 func TestSoftwareKeysPublicKeysEncoding(t *testing.T) {
-	signP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signEs384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	kaP256, err := ecdh.P256().GenerateKey(rand.Reader)
+	kaP384, err := ecdh.P384().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signMldsa65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	signMldsa87, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
-	kem, err := mlkem.GenerateKey768()
+	kem, err := mlkem.GenerateKey1024()
 	require.NoError(t, err)
 
-	keys, err := newSoftwareKeys(signP256, kaP256, signMldsa65, kem)
+	keys, err := newSoftwareKeys(signEs384, kaP384, signMldsa87, kem)
 	require.NoError(t, err)
 
 	// Uncompressed points and raw encodings, as CryptoKit's x963Representation and rawRepresentation
 	public, err := keys.PublicKeys()
 	require.NoError(t, err)
-	kaBytes, err := base64.RawURLEncoding.DecodeString(public.KaP256)
+	kaBytes, err := base64.RawURLEncoding.DecodeString(public.KaP384)
 	require.NoError(t, err)
-	assert.Equal(t, kaP256.PublicKey().Bytes(), kaBytes)
-	kemBytes, err := base64.RawURLEncoding.DecodeString(public.KemMlkem768)
+	assert.Equal(t, kaP384.PublicKey().Bytes(), kaBytes)
+	kemBytes, err := base64.RawURLEncoding.DecodeString(public.KemMlkem1024)
 	require.NoError(t, err)
 	assert.Equal(t, kem.EncapsulationKey().Bytes(), kemBytes)
 }

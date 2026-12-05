@@ -45,7 +45,7 @@ type User struct {
 	Status                       string
 	WebAuthnUserID               string
 	RequestKey                   string
-	RequestEncXwingPubkey        string
+	RequestEncPubkey             string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -58,9 +58,9 @@ type User struct {
 	RequestOIDC                  []RequestOIDCIssuer
 }
 
-// HasRequestEncKey reports whether the user has a current-version X-Wing request key bundle
+// HasRequestEncKey reports whether the user has a current-version request key bundle
 func (u *User) HasRequestEncKey() bool {
-	return u.RequestEncXwingPubkey != "" && u.PubkeyBundleVersion == protocolv2.PubkeyBundleVersion
+	return u.RequestEncPubkey != "" && u.PubkeyBundleVersion == protocolv2.PubkeyBundleVersion
 }
 
 type AuthCredentialRecord struct {
@@ -122,7 +122,7 @@ type FinalizeSignupInput struct {
 	UserID                       string
 	WrappedPrimaryKey            string
 	WrappedAnchorKey             string
-	RequestEncXwingPubkey        string
+	RequestEncPubkey             string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -135,7 +135,7 @@ type FinalizeSignupInput struct {
 
 type SetPubkeyBundleInput struct {
 	UserID                       string
-	RequestEncXwingPubkey        string
+	RequestEncPubkey             string
 	PubkeyBundleSignatureEs384   string
 	PubkeyBundleSignatureMldsa87 string
 	PubkeyBundleVersion          int64
@@ -245,11 +245,11 @@ func (s *AuthStore) getUser(ctx context.Context, column string, value string) (*
 // Keep the two lists and userColumnCount in sync with each other and with scanUser
 const (
 	// userColumns is for queries on v2_users alone
-	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_xwing_pubkey, ` +
+	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_pubkey, ` +
 		`anchor_es384_public_key, anchor_mldsa87_public_key, pubkey_bundle_signature_es384, pubkey_bundle_signature_mldsa87, ` +
 		`pubkey_bundle_version, wrapped_key_epoch, allowed_ips, ready, request_key_enabled, request_oidc_enabled, request_oidc`
 	// userColumnsAliasU is for queries that join v2_users with the alias "u"
-	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_xwing_pubkey, ` +
+	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_pubkey, ` +
 		`u.anchor_es384_public_key, u.anchor_mldsa87_public_key, u.pubkey_bundle_signature_es384, u.pubkey_bundle_signature_mldsa87, ` +
 		`u.pubkey_bundle_version, u.wrapped_key_epoch, u.allowed_ips, u.ready, u.request_key_enabled, u.request_oidc_enabled, u.request_oidc`
 	// userColumnCount is the number of columns in the lists above
@@ -267,7 +267,7 @@ func scanUser(scanner interface{ Scan(dest ...any) error }, extra ...any) (*User
 	)
 	dest := make([]any, 0, userColumnCount+len(extra))
 	dest = append(dest,
-		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncXwingPubkey,
+		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncPubkey,
 		&user.AnchorEs384PublicKey, &user.AnchorMldsa87PublicKey, &user.PubkeyBundleSignatureEs384, &user.PubkeyBundleSignatureMldsa87,
 		&user.PubkeyBundleVersion, &user.WrappedKeyEpoch, &allowedIPsCSV, &user.Ready, &user.RequestAuthMethods.RequestKey, &user.RequestAuthMethods.OIDC, &requestOIDC,
 	)
@@ -499,7 +499,7 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	updatedUser, err := scanUser(s.db.
 		QueryRow(ctx,
 			`UPDATE v2_users
-			SET request_enc_xwing_pubkey = $1,
+			SET request_enc_pubkey = $1,
 				anchor_es384_public_key = $2,
 				anchor_mldsa87_public_key = $3,
 				pubkey_bundle_signature_es384 = $4,
@@ -509,7 +509,7 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 				updated_at = $7
 			WHERE id = $8 AND ready = false
 			RETURNING `+userColumns,
-			in.RequestEncXwingPubkey,
+			in.RequestEncPubkey,
 			in.AnchorEs384PublicKey, in.AnchorMldsa87PublicKey,
 			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
 			in.PubkeyBundleVersion, now, in.UserID,
@@ -550,21 +550,21 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	return updatedUser, nil
 }
 
-// SetPubkeyBundle sets the X-Wing request key and bundle signatures for an active, ready user without a key
+// SetPubkeyBundle sets the request key and bundle signatures for an active, ready user without a key
 // Returns ErrUserNotFound if the user is missing or inactive, or ErrPubkeyBundleAlreadySet if a key is already set
 func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput) (*User, error) {
 	now := time.Now().Unix()
 	updatedUser, err := scanUser(s.db.
 		QueryRow(ctx,
 			`UPDATE v2_users
-			SET request_enc_xwing_pubkey = $1,
+			SET request_enc_pubkey = $1,
 				pubkey_bundle_signature_es384 = $2,
 				pubkey_bundle_signature_mldsa87 = $3,
 				pubkey_bundle_version = $4,
 				updated_at = $5
-			WHERE id = $6 AND status = 'active' AND ready = true AND request_enc_xwing_pubkey = ''
+			WHERE id = $6 AND status = 'active' AND ready = true AND request_enc_pubkey = ''
 			RETURNING `+userColumns,
-			in.RequestEncXwingPubkey,
+			in.RequestEncPubkey,
 			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
 			in.PubkeyBundleVersion, now, in.UserID,
 		),

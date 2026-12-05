@@ -27,10 +27,10 @@ import (
 	"github.com/italypaleale/revaulter/internal/actors"
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 type v2AuthRegisterBeginRequest struct {
@@ -100,9 +100,10 @@ type v2AuthLoginFinishResponse struct {
 }
 
 type v2AuthFinalizeSignupRequest struct {
-	// Base64url-encoded X-Wing public key that clients encrypt requests to
-	RequestEncXwingPubkey string `json:"requestEncXwingPubkey"`
-	WrappedPrimaryKey     string `json:"wrappedPrimaryKey,omitempty"`
+	// Algorithm and base64url-encoded public key that clients encrypt requests to
+	RequestEncAlg     string `json:"requestEncAlg"`
+	RequestEncPubkey  string `json:"requestEncPubkey"`
+	WrappedPrimaryKey string `json:"wrappedPrimaryKey,omitempty"`
 
 	// Hybrid anchor (long-lived identity root)
 	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey"`
@@ -122,7 +123,8 @@ type v2AuthFinalizeSignupRequest struct {
 
 // v2AuthSetPubkeyBundleRequest is the body of POST /v2/auth/pubkey-bundle
 type v2AuthSetPubkeyBundleRequest struct {
-	RequestEncXwingPubkey        string `json:"requestEncXwingPubkey"`
+	RequestEncAlg                string `json:"requestEncAlg"`
+	RequestEncPubkey             string `json:"requestEncPubkey"`
 	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
 	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
 	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
@@ -750,7 +752,11 @@ func (s *Server) RouteV2AuthFinalizeSignup(c *gin.Context) {
 }
 
 func validateV2AuthFinalizeSignupRequest(req *v2AuthFinalizeSignupRequest) error {
-	err := validateRequestEncXwingPubkey(req.RequestEncXwingPubkey)
+	if req.RequestEncAlg != protocolv2.TransportAlg {
+		return NewResponseError(http.StatusBadRequest, "unsupported requestEncAlg")
+	}
+
+	err := validateRequestEncPubkey(req.RequestEncPubkey)
 	if err != nil {
 		return err
 	}
@@ -996,7 +1002,12 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 		return
 	}
 
-	err = validateRequestEncXwingPubkey(req.RequestEncXwingPubkey)
+	if req.RequestEncAlg != protocolv2.TransportAlg {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "unsupported requestEncAlg"))
+		return
+	}
+
+	err = validateRequestEncPubkey(req.RequestEncPubkey)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
@@ -1022,7 +1033,7 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 			return struct{}{}, noSessionResponseError
 		}
 
-		if user.RequestEncXwingPubkey != "" && user.RequestEncXwingPubkey != req.RequestEncXwingPubkey {
+		if user.RequestEncPubkey != "" && user.RequestEncPubkey != req.RequestEncPubkey {
 			return struct{}{}, db.ErrPubkeyBundleAlreadySet
 		}
 
@@ -1039,7 +1050,8 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 
 		rErr = protocolv2.VerifyHybridBundle(anchorEs384Pub, mldsa87PubBytes, &protocolv2.PubkeyBundlePayload{
 			UserID:                 user.ID,
-			RequestEncXwingPubkey:  req.RequestEncXwingPubkey,
+			RequestEncAlg:          req.RequestEncAlg,
+			RequestEncPubkey:       req.RequestEncPubkey,
 			AnchorEs384Crv:         es384JWK.Crv,
 			AnchorEs384Kty:         es384JWK.Kty,
 			AnchorEs384X:           es384JWK.X,
@@ -1052,13 +1064,13 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 		}
 
 		// Treat retries with the same verified key as idempotent
-		if user.RequestEncXwingPubkey != "" {
+		if user.RequestEncPubkey != "" {
 			return struct{}{}, nil
 		}
 
 		_, rErr = tx.AuthStore().SetPubkeyBundle(ctx, db.SetPubkeyBundleInput{
 			UserID:                       user.ID,
-			RequestEncXwingPubkey:        req.RequestEncXwingPubkey,
+			RequestEncPubkey:             req.RequestEncPubkey,
 			PubkeyBundleSignatureEs384:   req.PubkeyBundleSignatureEs384,
 			PubkeyBundleSignatureMldsa87: req.PubkeyBundleSignatureMldsa87,
 			PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
@@ -1095,21 +1107,21 @@ func (s *Server) RouteV2AuthSetPubkeyBundle(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// validateRequestEncXwingPubkey checks that pubkey is an unpadded canonical base64url X-Wing public key
+// validateRequestEncPubkey checks that pubkey is an unpadded canonical base64url MLKEM1024-P384 public key
 // Canonical encoding is required because anchor signatures cover the raw string
-func validateRequestEncXwingPubkey(pubkey string) error {
+func validateRequestEncPubkey(pubkey string) error {
 	if pubkey == "" {
-		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey is required")
+		return NewResponseError(http.StatusBadRequest, "requestEncPubkey is required")
 	}
 
 	b, err := utils.DecodeBase64URLCanonical(pubkey)
 	if err != nil {
-		return NewResponseError(http.StatusBadRequest, "requestEncXwingPubkey must be encoded as canonical base64url without padding")
+		return NewResponseError(http.StatusBadRequest, "requestEncPubkey must be encoded as canonical base64url without padding")
 	}
 
-	_, err = xwing.NewPublicKey(b)
+	_, err = mlkem1024p384.NewPublicKey(b)
 	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncXwingPubkey: %v", err)
+		return NewResponseErrorf(http.StatusBadRequest, "invalid requestEncPubkey: %v", err)
 	}
 
 	return nil
@@ -1380,7 +1392,7 @@ func parseDeviceWrappedKeyUpdates(req *v2AuthUpdateWrappedKeyRequest, primaryPas
 		}
 		seen[d.CredentialID] = struct{}{}
 
-		// Devices unwrap with their Secure Enclave keys, so they need a device envelope with matching password protection
+		// Devices unwrap with their device keys, so they need a device envelope with matching password protection
 		dEnv, err := parseDeviceWrappedPrimaryKey(d.WrappedPrimaryKey)
 		if err != nil {
 			return nil, NewResponseErrorf(http.StatusBadRequest, "devices[%d]: invalid wrappedPrimaryKey: %v", i, err)
@@ -2746,7 +2758,7 @@ func (s *Server) finalizeSetup(c *gin.Context, vals finalizeSetupVals) (finalize
 		UserID:                       vals.userID,
 		WrappedPrimaryKey:            vals.req.WrappedPrimaryKey,
 		WrappedAnchorKey:             vals.req.WrappedAnchorKey,
-		RequestEncXwingPubkey:        vals.req.RequestEncXwingPubkey,
+		RequestEncPubkey:             vals.req.RequestEncPubkey,
 		AnchorEs384PublicKey:         vals.req.AnchorEs384PublicKey,
 		AnchorMldsa87PublicKey:       vals.req.AnchorMldsa87PublicKey,
 		PubkeyBundleSignatureEs384:   vals.req.PubkeyBundleSignatureEs384,
@@ -2796,7 +2808,8 @@ func verifySignupPubkeyBundle(vals finalizeSetupVals) (int64, error) {
 
 	bundlePayload := &protocolv2.PubkeyBundlePayload{
 		UserID:                 vals.userID,
-		RequestEncXwingPubkey:  vals.req.RequestEncXwingPubkey,
+		RequestEncAlg:          vals.req.RequestEncAlg,
+		RequestEncPubkey:       vals.req.RequestEncPubkey,
 		AnchorEs384Crv:         es384JWK.Crv,
 		AnchorEs384Kty:         es384JWK.Kty,
 		AnchorEs384X:           es384JWK.X,

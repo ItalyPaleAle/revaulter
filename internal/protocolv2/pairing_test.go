@@ -45,9 +45,9 @@ func testPairingHello(t *testing.T, payload PairingPayload, d *testDevice) (*Pai
 	}
 	transcript := NewPairingTranscript(payload.Server, payload.UserID, payload.SessionID, payload.AnchorFingerprint, hello)
 
-	sigP256, sigMldsa65 := d.sign(t, CanonicalPairingHelloMessage(&transcript))
-	hello.SignatureP256 = b64(sigP256)
-	hello.SignatureMldsa65 = b64(sigMldsa65)
+	sigEs384, sigMldsa87 := d.sign(t, CanonicalPairingHelloMessage(&transcript))
+	hello.SignatureEs384 = b64(sigEs384)
+	hello.SignatureMldsa87 = b64(sigMldsa87)
 
 	macKey, err := payload.MACKey()
 	require.NoError(t, err)
@@ -192,15 +192,15 @@ func TestPairingHello(t *testing.T) {
 	macKey, err := payload.MACKey()
 	require.NoError(t, err)
 
-	sigP256 := mustDecodeB64(t, hello.SignatureP256)
-	sigMldsa65 := mustDecodeB64(t, hello.SignatureMldsa65)
+	sigEs384 := mustDecodeB64(t, hello.SignatureEs384)
+	sigMldsa87 := mustDecodeB64(t, hello.SignatureMldsa87)
 	mac := mustDecodeB64(t, hello.MAC)
 
 	t.Run("valid hello", func(t *testing.T) {
 		keys, err := hello.Validate()
 		require.NoError(t, err)
 
-		err = VerifyPairingHelloSignatures(keys, &transcript, sigP256, sigMldsa65)
+		err = VerifyPairingHelloSignatures(keys, &transcript, sigEs384, sigMldsa87)
 		require.NoError(t, err)
 
 		err = VerifyPairingHelloMAC(macKey, &transcript, mac)
@@ -214,8 +214,8 @@ func TestPairingHello(t *testing.T) {
 		"anchor":            func(tr *PairingTranscript) { tr.AnchorFingerprint = strings.Repeat("0", 64) },
 		"credential ID":     func(tr *PairingTranscript) { tr.CredentialID = randomB64(t, DeviceCredentialIDSize) },
 		"device name":       func(tr *PairingTranscript) { tr.DeviceName = "MacBook Pro" },
-		"key agreement key": func(tr *PairingTranscript) { tr.KaP256 = newTestDevice(t).public.KaP256 },
-		"ML-KEM key":        func(tr *PairingTranscript) { tr.KemMlkem768 = newTestDevice(t).public.KemMlkem768 },
+		"key agreement key": func(tr *PairingTranscript) { tr.KaP384 = newTestDevice(t).public.KaP384 },
+		"ML-KEM key":        func(tr *PairingTranscript) { tr.KemMlkem1024 = newTestDevice(t).public.KemMlkem1024 },
 	}
 	for name, mutate := range mutations {
 		t.Run("tampered "+name, func(t *testing.T) {
@@ -225,7 +225,7 @@ func TestPairingHello(t *testing.T) {
 			err := VerifyPairingHelloMAC(macKey, &tampered, mac)
 			require.Error(t, err)
 
-			err = VerifyPairingHelloSignatures(d.parsed(t), &tampered, sigP256, sigMldsa65)
+			err = VerifyPairingHelloSignatures(d.parsed(t), &tampered, sigEs384, sigMldsa87)
 			require.Error(t, err)
 		})
 	}
@@ -253,7 +253,7 @@ func TestPairingHello(t *testing.T) {
 		err := VerifyPairingHelloMAC(macKey, &other, mac)
 		require.Error(t, err)
 
-		err = VerifyPairingHelloSignatures(d.parsed(t), &other, sigP256, sigMldsa65)
+		err = VerifyPairingHelloSignatures(d.parsed(t), &other, sigEs384, sigMldsa87)
 		require.Error(t, err)
 	})
 }
@@ -272,9 +272,9 @@ func TestPairingHelloValidate(t *testing.T) {
 		{"newline in device name", func(h *PairingHello) { h.DeviceName = "iPhone\nv=2" }, "control character"},
 		{"invalid UTF-8 device name", func(h *PairingHello) { h.DeviceName = "\xff" }, "not valid UTF-8"},
 		{"short credential ID", func(h *PairingHello) { h.CredentialID = randomB64(t, 8) }, "credentialId must be 16 bytes"},
-		{"invalid public keys", func(h *PairingHello) { h.PublicKeys.KaP256 = h.PublicKeys.SignP256 }, "must be different keys"},
-		{"DER P-256 signature size", func(h *PairingHello) { h.SignatureP256 = randomB64(t, 72) }, "signatureP256 must be 64 bytes"},
-		{"ML-DSA-87 signature size", func(h *PairingHello) { h.SignatureMldsa65 = randomB64(t, MLDSA87SignatureSize) }, "signatureMldsa65 must be 3309 bytes"},
+		{"invalid public keys", func(h *PairingHello) { h.PublicKeys.KaP384 = h.PublicKeys.SignEs384 }, "must be different keys"},
+		{"DER ES384 signature size", func(h *PairingHello) { h.SignatureEs384 = randomB64(t, 104) }, "signatureEs384 must be 96 bytes"},
+		{"ML-DSA-65 signature size", func(h *PairingHello) { h.SignatureMldsa87 = randomB64(t, 3309) }, "signatureMldsa87 must be 4627 bytes"},
 		{"short MAC", func(h *PairingHello) { h.MAC = randomB64(t, 16) }, "mac must be 32 bytes"},
 	}
 
@@ -409,19 +409,19 @@ func FuzzPairingHelloValidate(f *testing.F) {
 		DeviceName:       "iPhone 17 Pro",
 		CredentialID:     b64(make([]byte, DeviceCredentialIDSize)),
 		PublicKeys:       d.public,
-		SignatureP256:    b64(make([]byte, P256SignatureSize)),
-		SignatureMldsa65: b64(make([]byte, MLDSA65SignatureSize)),
+		SignatureEs384:   b64(make([]byte, ES384SignatureSize)),
+		SignatureMldsa87: b64(make([]byte, MLDSA87SignatureSize)),
 		MAC:              b64(make([]byte, PairingMACSize)),
 	}
-	f.Add(hello.DeviceName, hello.CredentialID, hello.PublicKeys.SignP256, hello.PublicKeys.KaP256, hello.SignatureP256, hello.MAC)
+	f.Add(hello.DeviceName, hello.CredentialID, hello.PublicKeys.SignEs384, hello.PublicKeys.KaP384, hello.SignatureEs384, hello.MAC)
 
-	f.Fuzz(func(t *testing.T, name, credID, signP256, kaP256, sigP256, mac string) {
+	f.Fuzz(func(t *testing.T, name, credID, signEs384, kaP384, sigEs384, mac string) {
 		h := PairingHello{
 			DeviceName:       name,
 			CredentialID:     credID,
-			PublicKeys:       DevicePublicKeys{SignP256: signP256, KaP256: kaP256, SignMldsa65: d.public.SignMldsa65, KemMlkem768: d.public.KemMlkem768},
-			SignatureP256:    sigP256,
-			SignatureMldsa65: hello.SignatureMldsa65,
+			PublicKeys:       DevicePublicKeys{SignEs384: signEs384, KaP384: kaP384, SignMldsa87: d.public.SignMldsa87, KemMlkem1024: d.public.KemMlkem1024},
+			SignatureEs384:   sigEs384,
+			SignatureMldsa87: hello.SignatureMldsa87,
 			MAC:              mac,
 		}
 		_, err := h.Validate()

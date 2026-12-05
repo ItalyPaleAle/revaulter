@@ -12,23 +12,23 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
-// TransportKeyPair is the ephemeral X-Wing key pair the client generates for each operation
+// TransportKeyPair is the ephemeral MLKEM1024-P384 key pair the client generates for each operation
 // The browser encrypts its response to this key, so the server never sees the plaintext result
 type TransportKeyPair struct {
-	Private *xwing.PrivateKey
-	Public  string // base64url-encoded X-Wing public key
+	Private *mlkem1024p384.PrivateKey
+	Public  string // base64url-encoded MLKEM1024-P384 public key
 }
 
-// NewTransportKeyPair generates a new ephemeral X-Wing (MLKEM768-X25519) transport key pair
+// NewTransportKeyPair generates a new ephemeral MLKEM1024-P384 transport key pair
 func NewTransportKeyPair() (*TransportKeyPair, error) {
-	priv, err := xwing.GenerateKey()
+	priv, err := mlkem1024p384.GenerateKey()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate X-Wing transport key: %w", err)
+		return nil, fmt.Errorf("failed to generate MLKEM1024-P384 transport key: %w", err)
 	}
 
 	return &TransportKeyPair{
@@ -74,7 +74,7 @@ func DecryptResponseEnvelope(state string, kp *TransportKeyPair, env *protocolv2
 
 	sharedSecret, err := kp.Private.Decapsulate(kemCiphertext)
 	if err != nil {
-		return nil, fmt.Errorf("X-Wing decapsulation failed: %w", err)
+		return nil, fmt.Errorf("MLKEM1024-P384 decapsulation failed: %w", err)
 	}
 
 	key, err := DeriveTransportKey(sharedSecret, state)
@@ -95,7 +95,7 @@ func DecryptResponseEnvelope(state string, kp *TransportKeyPair, env *protocolv2
 	return plain, nil
 }
 
-// DeriveTransportKey derives the response AES-256-GCM key from the X-Wing shared secret
+// DeriveTransportKey derives the response AES-256-GCM key from the MLKEM1024-P384 shared secret
 func DeriveTransportKey(sharedSecret []byte, state string) ([]byte, error) {
 	key, err := hkdf.Key(sha256.New, sharedSecret, nil, "revaulter/v2/transport/"+state, 32)
 	if err != nil {
@@ -104,7 +104,7 @@ func DeriveTransportKey(sharedSecret []byte, state string) ([]byte, error) {
 	return key, nil
 }
 
-// DeriveRequestEncKey derives the request AES-256-GCM key from the X-Wing shared secret
+// DeriveRequestEncKey derives the request AES-256-GCM key from the MLKEM1024-P384 shared secret
 func DeriveRequestEncKey(sharedSecret []byte) ([]byte, error) {
 	key, err := hkdf.Key(sha256.New, sharedSecret, nil, "revaulter/v2/request-enc", 32)
 	if err != nil {
@@ -113,9 +113,9 @@ func DeriveRequestEncKey(sharedSecret []byte) ([]byte, error) {
 	return key, nil
 }
 
-// EncryptRequestPayload encrypts the inner request payload to the user's X-Wing request key
+// EncryptRequestPayload encrypts the inner request payload to the user's MLKEM1024-P384 request key
 func EncryptRequestPayload(
-	peer *xwing.PublicKey,
+	peer *mlkem1024p384.PublicKey,
 	payload protocolv2.RequestPayloadInner,
 	aad []byte,
 ) (kemCiphertextB64 string, nonceB64 string, ciphertextB64 string, err error) {
@@ -125,7 +125,7 @@ func EncryptRequestPayload(
 
 	sharedSecret, kemCiphertext, err := peer.Encapsulate()
 	if err != nil {
-		return "", "", "", fmt.Errorf("X-Wing encapsulation failed: %w", err)
+		return "", "", "", fmt.Errorf("MLKEM1024-P384 encapsulation failed: %w", err)
 	}
 
 	aesKey, err := DeriveRequestEncKey(sharedSecret)

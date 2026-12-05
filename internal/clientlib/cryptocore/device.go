@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/italypaleale/revaulter/internal/clientlib/devicekeys"
-	"github.com/italypaleale/revaulter/internal/mlkem768p256"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -23,10 +23,10 @@ type WrappedKeys struct {
 	WrappedAnchorKey  string
 }
 
-// DeviceSignatures are a device's P-256 and ML-DSA-65 signatures over the same message, each base64url-encoded
+// DeviceSignatures are a device's ES384 and ML-DSA-87 signatures over the same message, each base64url-encoded
 type DeviceSignatures struct {
-	P256    string
-	MLDSA65 string
+	ES384   string
+	MLDSA87 string
 }
 
 // NewDeviceCredentialID returns a random ID for a new device credential
@@ -41,7 +41,7 @@ func NewDeviceCredentialID() (string, error) {
 }
 
 // WrapForDevice wraps the primary key and the anchor secret for a device, using only its public keys
-// It encapsulates a fresh secret to the device's MLKEM768-P256 unlock key, which only that device can decapsulate
+// It encapsulates a fresh secret to the device's MLKEM1024-P384 unlock key, which only that device can decapsulate
 // The secret is bound to the user and credential IDs, so the wrapper can't be moved to another credential
 // password is empty when the wrappers don't use one, and cost is then ignored
 func WrapForDevice(primaryKey []byte, anchor *Anchor, userID string, credentialID string, publicKeys *protocolv2.DevicePublicKeys, password string, cost Argon2idCost) (*WrappedKeys, error) {
@@ -73,7 +73,7 @@ func WrapForDevice(primaryKey []byte, anchor *Anchor, userID string, credentialI
 
 	sharedSecret, kemCt, err := unlockKey.Encapsulate()
 	if err != nil {
-		return nil, fmt.Errorf("MLKEM768-P256 encapsulation failed: %w", err)
+		return nil, fmt.Errorf("MLKEM1024-P384 encapsulation failed: %w", err)
 	}
 	defer clear(sharedSecret)
 
@@ -120,7 +120,7 @@ func WrapForDevice(primaryKey []byte, anchor *Anchor, userID string, credentialI
 	}, nil
 }
 
-// deriveDeviceSecret derives a device wrapper's secret from the MLKEM768-P256 shared secret
+// deriveDeviceSecret derives a device wrapper's secret from the MLKEM1024-P384 shared secret
 func deriveDeviceSecret(sharedSecret []byte, userID string, credentialID string) ([]byte, error) {
 	if userID == "" || strings.ContainsAny(userID, "\r\n") {
 		return nil, errors.New("invalid userId")
@@ -175,15 +175,15 @@ func (u *DeviceUnlocker) UnlockSecret(env *protocolv2.WrappedPrimaryKeyEnvelope)
 
 	sharedSecret, err := unlockKey.Decapsulate(kemCt)
 	if err != nil {
-		return nil, fmt.Errorf("MLKEM768-P256 decapsulation failed: %w", err)
+		return nil, fmt.Errorf("MLKEM1024-P384 decapsulation failed: %w", err)
 	}
 	defer clear(sharedSecret)
 
 	return deriveDeviceSecret(sharedSecret, u.userID, u.credentialID)
 }
 
-// deviceUnlockKey returns the device's MLKEM768-P256 private key, whose two component keys run on the device keys
-func deviceUnlockKey(keys devicekeys.DeviceKeys) (*mlkem768p256.PrivateKey, error) {
+// deviceUnlockKey returns the device's MLKEM1024-P384 private key, whose two component keys run on the device keys
+func deviceUnlockKey(keys devicekeys.DeviceKeys) (*mlkem1024p384.PrivateKey, error) {
 	publicKeys, err := keys.PublicKeys()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the device public keys: %w", err)
@@ -196,16 +196,22 @@ func deviceUnlockKey(keys devicekeys.DeviceKeys) (*mlkem768p256.PrivateKey, erro
 		return nil, fmt.Errorf("invalid device public keys: %w", err)
 	}
 
-	return mlkem768p256.NewPrivateKeyFromKeys(
-		deviceMLKEM{keys: keys, ek: parsed.KemMlkem768},
-		deviceP256{keys: keys, pub: parsed.KaP256},
+	return mlkem1024p384.NewPrivateKeyFromKeys(
+		deviceMLKEM{
+			keys: keys,
+			ek:   parsed.KemMlkem1024,
+		},
+		deviceP384{
+			keys: keys,
+			pub:  parsed.KaP384,
+		},
 	)
 }
 
-// deviceMLKEM runs ML-KEM-768 decapsulation on the device keys
+// deviceMLKEM runs ML-KEM-1024 decapsulation on the device keys
 type deviceMLKEM struct {
 	keys devicekeys.DeviceKeys
-	ek   *mlkem.EncapsulationKey768
+	ek   *mlkem.EncapsulationKey1024
 }
 
 func (k deviceMLKEM) Encapsulator() crypto.Encapsulator {
@@ -213,49 +219,60 @@ func (k deviceMLKEM) Encapsulator() crypto.Encapsulator {
 }
 
 func (k deviceMLKEM) Decapsulate(ciphertext []byte) ([]byte, error) {
-	ss, err := k.keys.Decapsulate(ciphertext)
+	if len(ciphertext) != mlkem.CiphertextSize1024 {
+		return nil, fmt.Errorf("the ML-KEM-1024 ciphertext must be %d bytes, got %d", mlkem.CiphertextSize1024, len(ciphertext))
+	}
+
+	ss, err := k.keys.DecapsulateMLKEM1024(ciphertext)
 	if err != nil {
 		return nil, err
 	}
 	if len(ss) != mlkem.SharedKeySize {
-		return nil, fmt.Errorf("the ML-KEM-768 shared secret must be %d bytes, got %d", mlkem.SharedKeySize, len(ss))
+		return nil, fmt.Errorf("the ML-KEM-1024 shared secret must be %d bytes, got %d", mlkem.SharedKeySize, len(ss))
 	}
 
 	return ss, nil
 }
 
-// deviceP256 runs P-256 key agreement on the device keys
-type deviceP256 struct {
+// deviceP384 runs P-384 key agreement on the device keys
+type deviceP384 struct {
 	keys devicekeys.DeviceKeys
 	pub  *ecdh.PublicKey
 }
 
-func (k deviceP256) PublicKey() *ecdh.PublicKey {
+func (k deviceP384) PublicKey() *ecdh.PublicKey {
 	return k.pub
 }
 
-func (k deviceP256) Curve() ecdh.Curve {
-	return ecdh.P256()
+func (k deviceP384) Curve() ecdh.Curve {
+	return ecdh.P384()
 }
 
-func (k deviceP256) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
+func (k deviceP384) ECDH(remote *ecdh.PublicKey) ([]byte, error) {
 	if remote == nil {
 		return nil, errors.New("the remote public key is missing")
 	}
 
-	ss, err := k.keys.ECDH(remote.Bytes())
+	// Validate the uncompressed ephemeral P-384 point before passing it to platform code
+	peerBytes := remote.Bytes()
+	_, err := ecdh.P384().NewPublicKey(peerBytes)
+	if err != nil {
+		return nil, fmt.Errorf("invalid ephemeral P-384 public key: %w", err)
+	}
+
+	ss, err := k.keys.ECDHP384(peerBytes)
 	if err != nil {
 		return nil, err
 	}
-	if len(ss) != p256SharedSecretSize {
-		return nil, fmt.Errorf("the P-256 shared secret must be %d bytes, got %d", p256SharedSecretSize, len(ss))
+	if len(ss) != p384SharedSecretSize {
+		return nil, fmt.Errorf("the P-384 shared secret must be %d bytes, got %d", p384SharedSecretSize, len(ss))
 	}
 
 	return ss, nil
 }
 
-// p256SharedSecretSize is the size of a P-256 ECDH shared secret, the x-coordinate of the shared point
-const p256SharedSecretSize = 32
+// p384SharedSecretSize is the size of a P-384 ECDH shared secret, the x-coordinate of the shared point
+const p384SharedSecretSize = 48
 
 // SignDeviceLogin signs the challenge of a device login with both device signing keys
 func SignDeviceLogin(keys devicekeys.DeviceKeys, userID string, credentialID string, challenge string) (*DeviceSignatures, error) {
@@ -302,24 +319,24 @@ func signWithDevice(keys devicekeys.DeviceKeys, msg []byte) (*DeviceSignatures, 
 		return nil, errors.New("the device keys are missing")
 	}
 
-	sigP256, err := keys.SignP256(msg)
+	sigEs384, err := keys.SignES384(msg)
 	if err != nil {
-		return nil, fmt.Errorf("P-256 signing failed: %w", err)
+		return nil, fmt.Errorf("ES384 signing failed: %w", err)
 	}
-	if len(sigP256) != protocolv2.P256SignatureSize {
-		return nil, fmt.Errorf("the P-256 signature must be %d bytes, got %d", protocolv2.P256SignatureSize, len(sigP256))
+	if len(sigEs384) != protocolv2.ES384SignatureSize {
+		return nil, fmt.Errorf("the ES384 signature must be %d bytes, got %d", protocolv2.ES384SignatureSize, len(sigEs384))
 	}
 
-	sigMldsa65, err := keys.SignMLDSA65(msg)
+	sigMldsa87, err := keys.SignMLDSA87(msg)
 	if err != nil {
-		return nil, fmt.Errorf("ML-DSA-65 signing failed: %w", err)
+		return nil, fmt.Errorf("ML-DSA-87 signing failed: %w", err)
 	}
-	if len(sigMldsa65) != protocolv2.MLDSA65SignatureSize {
-		return nil, fmt.Errorf("the ML-DSA-65 signature must be %d bytes, got %d", protocolv2.MLDSA65SignatureSize, len(sigMldsa65))
+	if len(sigMldsa87) != protocolv2.MLDSA87SignatureSize {
+		return nil, fmt.Errorf("the ML-DSA-87 signature must be %d bytes, got %d", protocolv2.MLDSA87SignatureSize, len(sigMldsa87))
 	}
 
 	return &DeviceSignatures{
-		P256:    base64.RawURLEncoding.EncodeToString(sigP256),
-		MLDSA65: base64.RawURLEncoding.EncodeToString(sigMldsa65),
+		ES384:   base64.RawURLEncoding.EncodeToString(sigEs384),
+		MLDSA87: base64.RawURLEncoding.EncodeToString(sigMldsa87),
 	}, nil
 }

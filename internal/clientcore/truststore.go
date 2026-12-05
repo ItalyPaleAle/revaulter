@@ -311,10 +311,10 @@ func (ts *TrustStore) checkOrRecordRequestKey(server, userID, keyHash string) (c
 }
 
 // requestKeyHash hashes the exact base64url request key string signed in the pubkey bundle
-func requestKeyHash(xwingPubkey string) string {
+func requestKeyHash(requestEncPubkey string) string {
 	h := sha256.New()
 	h.Write([]byte("revaulter/truststore/request-key\nv=1\n"))
-	h.Write([]byte(xwingPubkey))
+	h.Write([]byte(requestEncPubkey))
 
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -137,7 +137,8 @@ export async function createSignupKeyBundle(params: {
     primaryKey: Uint8Array
     anchor: AnchorKeyPair
     finalizePayload: {
-        requestEncXwingPubkey: string
+        requestEncAlg: string
+        requestEncPubkey: string
         wrappedPrimaryKey: string
         anchorEs384PublicKey: string
         anchorMldsa87PublicKey: string
@@ -210,7 +211,8 @@ export async function createSignupKeyBundle(params: {
         primaryKey,
         anchor,
         finalizePayload: {
-            requestEncXwingPubkey: bundle.requestEncXwingPubkey,
+            requestEncAlg: bundle.requestEncAlg,
+            requestEncPubkey: bundle.requestEncPubkey,
             wrappedPrimaryKey,
             anchorEs384PublicKey,
             anchorMldsa87PublicKey,

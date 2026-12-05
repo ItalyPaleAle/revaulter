@@ -562,6 +562,11 @@ func (s *Server) loadTLSConfig(log *slog.Logger) (tlsConfig *tls.Config, watchFn
 
 	tlsConfig = &tls.Config{
 		MinVersion: minTLSVersion,
+		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
+			tls.SecP256r1MLKEM768,
+			tls.SecP384r1MLKEM1024,
+		},
 	}
 
 	// First, check if we have actual keys

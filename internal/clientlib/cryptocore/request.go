@@ -9,9 +9,9 @@ import (
 	"fmt"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // Errors that make a request impossible to approve, with the messages the web client shows
@@ -140,7 +140,7 @@ func OpenRequest(shown *RequestSummary, req *Request, userID string, primaryKey 
 	return opened, nil
 }
 
-// decryptRequestPayload decrypts the request's payload with the user's X-Wing request key
+// decryptRequestPayload decrypts the request's payload with the user's MLKEM1024-P384 request key
 // Mirrors decryptRequestPayload in client/web/src/lib/crypto.ts
 func decryptRequestPayload(req *Request, userID string, primaryKey []byte) (*requestPayload, error) {
 	kemCiphertext, nonce, ciphertext, err := decodeEnvelope(req.EncryptedRequest.KemCiphertext, req.EncryptedRequest.Nonce, req.EncryptedRequest.Ciphertext)
@@ -155,7 +155,7 @@ func decryptRequestPayload(req *Request, userID string, primaryKey []byte) (*req
 
 	sharedSecret, err := requestKey.Decapsulate(kemCiphertext)
 	if err != nil {
-		return nil, fmt.Errorf("X-Wing decapsulation failed: %w", err)
+		return nil, fmt.Errorf("MLKEM1024-P384 decapsulation failed: %w", err)
 	}
 	defer clear(sharedSecret)
 
@@ -236,15 +236,15 @@ func parseStrictRequestPayload(plaintext []byte) (*requestPayload, error) {
 	return &out, nil
 }
 
-// decodeEnvelope decodes and checks the fields of an X-Wing envelope
+// decodeEnvelope decodes and checks the fields of an MLKEM1024-P384 envelope
 // Mirrors decodeEnvelopeFields in client/web/src/lib/crypto.ts, which requires canonical base64url
 func decodeEnvelope(kemCiphertextB64 string, nonceB64 string, ciphertextB64 string) (kemCiphertext []byte, nonce []byte, ciphertext []byte, err error) {
 	kemCiphertext, err = utils.DecodeBase64URLCanonical(kemCiphertextB64)
 	if err != nil {
 		return nil, nil, nil, errors.New("invalid envelope: the KEM ciphertext is not encoded as base64url")
 	}
-	if len(kemCiphertext) != xwing.CiphertextSize {
-		return nil, nil, nil, fmt.Errorf("invalid envelope: the KEM ciphertext must be %d bytes", xwing.CiphertextSize)
+	if len(kemCiphertext) != mlkem1024p384.CiphertextSize {
+		return nil, nil, nil, fmt.Errorf("invalid envelope: the KEM ciphertext must be %d bytes", mlkem1024p384.CiphertextSize)
 	}
 
 	nonce, err = utils.DecodeBase64URLCanonical(nonceB64)
@@ -270,16 +270,16 @@ func decodeEnvelope(kemCiphertextB64 string, nonceB64 string, ciphertextB64 stri
 	return kemCiphertext, nonce, ciphertext, nil
 }
 
-// parseTransportKey decodes and validates the requester's X-Wing transport key
-func parseTransportKey(b64 string) (*xwing.PublicKey, error) {
+// parseTransportKey decodes and validates the requester's MLKEM1024-P384 transport key
+func parseTransportKey(b64 string) (*mlkem1024p384.PublicKey, error) {
 	raw, err := utils.DecodeBase64URLCanonical(b64)
 	if err != nil {
-		return nil, errors.New("invalid X-Wing transport key: it is not encoded as base64url")
+		return nil, errors.New("invalid MLKEM1024-P384 transport key: it is not encoded as base64url")
 	}
 
-	key, err := xwing.NewPublicKey(raw)
+	key, err := mlkem1024p384.NewPublicKey(raw)
 	if err != nil {
-		return nil, fmt.Errorf("invalid X-Wing transport key: %w", err)
+		return nil, fmt.Errorf("invalid MLKEM1024-P384 transport key: %w", err)
 	}
 
 	return key, nil

@@ -38,7 +38,7 @@ func deviceConfirm(t *testing.T, client *http.Client, token string, userID strin
 	assert.False(t, hasOptions)
 
 	challenge := stringField(t, out, "challenge")
-	sigP256, sigMldsa65 := device.sign(t, protocolv2.CanonicalDeviceReauthMessage(&protocolv2.DeviceReauthPayload{
+	sigEs384, sigMldsa87 := device.sign(t, protocolv2.CanonicalDeviceReauthMessage(&protocolv2.DeviceReauthPayload{
 		Action:       string(action),
 		Challenge:    challenge,
 		CredentialID: device.credentialID,
@@ -48,8 +48,8 @@ func deviceConfirm(t *testing.T, client *http.Client, token string, userID strin
 
 	return map[string]any{
 		"challengeId":      stringField(t, out, "challengeId"),
-		"signatureP256":    sigP256,
-		"signatureMldsa65": sigMldsa65,
+		"signatureEs384":   sigEs384,
+		"signatureMldsa87": sigMldsa87,
 	}, challenge
 }
 
@@ -160,7 +160,7 @@ func TestServerV2DeviceReauthVerification(t *testing.T) {
 
 	t.Run("a wrong signature is rejected", func(t *testing.T) {
 		reauth, _ := deviceConfirm(t, client, token, alice.user.ID, device, reauthActionAllowedIPs)
-		_, reauth["signatureMldsa65"] = newTestDeviceKeys(t).sign(t, []byte("not the confirmation message"))
+		_, reauth["signatureMldsa87"] = newTestDeviceKeys(t).sign(t, []byte("not the confirmation message"))
 		status, out := setIPs(t, reauth, withBearer(token))
 		require.Equal(t, http.StatusForbidden, status, out)
 		assert.Contains(t, reasons(t), reauthDeniedVerificationFailed)
@@ -170,15 +170,15 @@ func TestServerV2DeviceReauthVerification(t *testing.T) {
 		reauth, challenge := deviceConfirm(t, client, token, alice.user.ID, device, reauthActionAllowedIPs)
 
 		// The device signs the right challenge, but for another action
-		sigP256, sigMldsa65 := device.sign(t, protocolv2.CanonicalDeviceReauthMessage(&protocolv2.DeviceReauthPayload{
+		sigEs384, sigMldsa87 := device.sign(t, protocolv2.CanonicalDeviceReauthMessage(&protocolv2.DeviceReauthPayload{
 			Action:       string(reauthActionRegenerateRequestKey),
 			Challenge:    challenge,
 			CredentialID: device.credentialID,
 			UserID:       alice.user.ID,
 			V:            protocolv2.DeviceReauthVersion,
 		}))
-		reauth["signatureP256"] = sigP256
-		reauth["signatureMldsa65"] = sigMldsa65
+		reauth["signatureEs384"] = sigEs384
+		reauth["signatureMldsa87"] = sigMldsa87
 		status, out := setIPs(t, reauth, withBearer(token))
 		require.Equal(t, http.StatusForbidden, status, out)
 	})
@@ -192,7 +192,7 @@ func TestServerV2DeviceReauthVerification(t *testing.T) {
 
 	t.Run("signatures are required", func(t *testing.T) {
 		reauth, _ := deviceConfirm(t, client, token, alice.user.ID, device, reauthActionAllowedIPs)
-		delete(reauth, "signatureMldsa65")
+		delete(reauth, "signatureMldsa87")
 		status, out := setIPs(t, reauth, withBearer(token))
 		require.Equal(t, http.StatusForbidden, status, out)
 	})

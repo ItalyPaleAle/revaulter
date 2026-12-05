@@ -82,7 +82,8 @@ func newFakeAccountWithTransport(t *testing.T, password string, wrap func(api.Tr
 		t: t,
 		bundle: api.PubkeyBundle{
 			UserID:                       testUserID,
-			RequestEncXwingPubkey:        requestKey,
+			RequestEncAlg:                protocolv2.TransportAlg,
+			RequestEncPubkey:             requestKey,
 			AnchorEs384PublicKey:         jwk.CanonicalBody(),
 			AnchorMldsa87PublicKey:       base64.RawURLEncoding.EncodeToString(anchor.MLDSA87PublicKey()),
 			PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
@@ -510,11 +511,11 @@ type failOnceDeviceKeys struct {
 	failECDH bool
 }
 
-func (d *failOnceDeviceKeys) ECDH(ephemeralPublicKey []byte) ([]byte, error) {
+func (d *failOnceDeviceKeys) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
 	if d.failECDH {
 		return nil, assert.AnError
 	}
-	return d.DeviceKeys.ECDH(ephemeralPublicKey)
+	return d.DeviceKeys.ECDHP384(ephemeralPublicKey)
 }
 
 func TestUnlockDropsExpiredPendingDeviceOnHardwareFailure(t *testing.T) {
@@ -758,7 +759,8 @@ func TestRemoveAccountLocalRetainsCleanupUntilKeysDeleted(t *testing.T) {
 	f.wrapped = wrapped
 	f.bundle = api.PubkeyBundle{
 		UserID:                       testUserID,
-		RequestEncXwingPubkey:        reqKey,
+		RequestEncAlg:                protocolv2.TransportAlg,
+		RequestEncPubkey:             reqKey,
 		AnchorEs384PublicKey:         jwk.CanonicalBody(),
 		AnchorMldsa87PublicKey:       base64.RawURLEncoding.EncodeToString(anchor.MLDSA87PublicKey()),
 		PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,

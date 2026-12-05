@@ -20,8 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // TestServerV2SignupFlow runs a full signup over HTTP: the user stays in the revaulter.signup actor until finalize-signup creates it in the database
@@ -231,6 +231,35 @@ func TestServerV2RegisterValidatesDisplayName(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.StatusCode, "register/begin failed: %v", res.Body)
 }
 
+func TestServerV2AuthRejectsUnsupportedRequestEncAlg(t *testing.T) {
+	setTestConfig(t, "v2-unsupported-request-enc-alg.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	sessionCookie, user := seedV2SessionCookie(t, srv, "user-request-enc-alg", "Request Enc Alg")
+
+	for _, alg := range []string{"xwing+a256gcm", ""} {
+		finalizeBody := newSignupTestFinalizeBody(t, user.ID, "cred-request-enc-alg", "test")
+		finalizeBody["requestEncAlg"] = alg
+		res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/finalize-signup", finalizeBody, sessionCookie)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, "finalize-signup with requestEncAlg %q", alg)
+		require.Equal(t, "unsupported requestEncAlg", res.Body["error"], "finalize-signup with requestEncAlg %q", alg)
+
+		bundleBody := map[string]any{
+			"requestEncAlg":                alg,
+			"requestEncPubkey":             finalizeBody["requestEncPubkey"],
+			"pubkeyBundleSignatureEs384":   finalizeBody["pubkeyBundleSignatureEs384"],
+			"pubkeyBundleSignatureMldsa87": finalizeBody["pubkeyBundleSignatureMldsa87"],
+			"pubkeyBundleVersion":          protocolv2.PubkeyBundleVersion,
+		}
+		res = doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/pubkey-bundle", bundleBody, sessionCookie)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, "pubkey-bundle with requestEncAlg %q", alg)
+		require.Equal(t, "unsupported requestEncAlg", res.Body["error"], "pubkey-bundle with requestEncAlg %q", alg)
+	}
+}
+
 // TestServerV2LoginDiscardsPRFResults checks that login/finish verifies the assertion without the PRF output, which the web client keeps in the browser
 // Older clients still send the PRF output in several encodings, so the server must discard it rather than reject the login
 func TestServerV2LoginDiscardsPRFResults(t *testing.T) {
@@ -305,7 +334,7 @@ func newSignupTestFinalizeBody(t *testing.T, userID string, credentialID string,
 	t.Helper()
 
 	// Request key
-	requestKey, err := xwing.GenerateKey()
+	requestKey, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
 	requestKeyPub := base64.RawURLEncoding.EncodeToString(requestKey.PublicKey().Bytes())
 
@@ -337,7 +366,8 @@ func newSignupTestFinalizeBody(t *testing.T, userID string, credentialID string,
 	attestSigEs, attestSigMl := signHybridMessage(t, anchor, protocolv2.CanonicalAttestationMessage(attestation))
 
 	return map[string]any{
-		"requestEncXwingPubkey":        requestKeyPub,
+		"requestEncAlg":                protocolv2.TransportAlg,
+		"requestEncPubkey":             requestKeyPub,
 		"wrappedPrimaryKey":            testValidWrappedPrimaryKeyEnvelope(t),
 		"anchorEs384PublicKey":         anchor.Es384JWKBody,
 		"anchorMldsa87PublicKey":       anchor.Mldsa87PubBase64,

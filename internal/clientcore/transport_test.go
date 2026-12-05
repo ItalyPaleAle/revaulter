@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 func TestDecryptV2ResponseEnvelope(t *testing.T) {
@@ -44,7 +44,7 @@ func TestNewTransportKeyPair(t *testing.T) {
 
 	pub, err := base64.RawURLEncoding.DecodeString(kp.Public)
 	require.NoError(t, err)
-	require.Len(t, pub, xwing.PublicKeySize)
+	require.Len(t, pub, mlkem1024p384.PublicKeySize)
 	require.Equal(t, kp.Private.PublicKey().Bytes(), pub)
 
 	kp2, err := NewTransportKeyPair()
@@ -53,7 +53,7 @@ func TestNewTransportKeyPair(t *testing.T) {
 }
 
 func TestEncryptRequestPayload(t *testing.T) {
-	requestKey, err := xwing.GenerateKey()
+	requestKey, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
 
 	inner := protocolv2.RequestPayloadInner{

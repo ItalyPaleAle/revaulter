@@ -489,7 +489,7 @@ func (a *Account) RemoveAccount(ctx context.Context) error {
 	return a.RemoveAccountLocal()
 }
 
-// RemoveAccountLocal purges local session state, Secure Enclave keys, anchor pin, and stored account metadata without contacting the server
+// RemoveAccountLocal purges local session state, device keys, anchor pin, and stored account metadata without contacting the server
 func (a *Account) RemoveAccountLocal() error {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()
@@ -665,8 +665,8 @@ func (a *Account) login(ctx context.Context, device devicekeys.DeviceKeys, repla
 	res, err := a.client.DeviceLoginFinish(ctx, &protocolv2.DeviceLoginFinishRequest{
 		ChallengeID:      begin.ChallengeID,
 		CredentialID:     credID,
-		SignatureP256:    sigs.P256,
-		SignatureMldsa65: sigs.MLDSA65,
+		SignatureEs384:   sigs.ES384,
+		SignatureMldsa87: sigs.MLDSA87,
 	})
 	if api.IsUnauthorized(err) {
 		return fmt.Errorf("%w: %w", ErrDeviceLoginFailed, err)
@@ -779,7 +779,7 @@ func (a *Account) withSession(ctx context.Context, call func() error) error {
 	return call()
 }
 
-// withSessionNoRelogin runs call using the cached session without triggering Secure Enclave re-authentication on expiry or 401
+// withSessionNoRelogin runs call using the cached session without triggering device-key re-authentication on expiry or 401
 // If a foreground operation has already replaced the session token, it retries with the newer token rather than clearing it
 func (a *Account) withSessionNoRelogin(call func(token string) error) error {
 	a.lock.Lock()
@@ -974,7 +974,8 @@ func (a *Account) pubkeyBundle(ctx context.Context, keys *cryptocore.UnlockedKey
 	}
 
 	err = a.client.SetPubkeyBundle(ctx, &api.SetPubkeyBundleRequest{
-		RequestEncXwingPubkey:        requestKey,
+		RequestEncAlg:                protocolv2.TransportAlg,
+		RequestEncPubkey:             requestKey,
 		PubkeyBundleSignatureEs384:   sig.ES384,
 		PubkeyBundleSignatureMldsa87: sig.MLDSA87,
 		PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
@@ -1009,7 +1010,7 @@ func storedKeyMismatches(bundle *api.PubkeyBundle, userID string, keys *cryptoco
 	if err != nil {
 		return nil, err
 	}
-	if bundle.RequestEncXwingPubkey != requestKey {
+	if bundle.RequestEncAlg != protocolv2.TransportAlg || bundle.RequestEncPubkey != requestKey {
 		problems = append(problems, "request public key")
 	}
 
@@ -1037,7 +1038,8 @@ func bundleSignatureValid(bundle *api.PubkeyBundle, anchor *cryptocore.Anchor) b
 
 	err = protocolv2.VerifyHybridBundle(anchor.ES384PublicKey(), anchor.MLDSA87PublicKey(), &protocolv2.PubkeyBundlePayload{
 		UserID:                 bundle.UserID,
-		RequestEncXwingPubkey:  bundle.RequestEncXwingPubkey,
+		RequestEncAlg:          bundle.RequestEncAlg,
+		RequestEncPubkey:       bundle.RequestEncPubkey,
 		AnchorEs384Crv:         jwk.Crv,
 		AnchorEs384Kty:         jwk.Kty,
 		AnchorEs384X:           jwk.X,
@@ -1075,8 +1077,8 @@ func (a *Account) confirmWith(ctx context.Context, device devicekeys.DeviceKeys,
 
 	return &api.Reauth{
 		ChallengeID:      challenge.ChallengeID,
-		SignatureP256:    sigs.P256,
-		SignatureMldsa65: sigs.MLDSA65,
+		SignatureEs384:   sigs.ES384,
+		SignatureMldsa87: sigs.MLDSA87,
 	}, challenge.Challenge, nil
 }
 

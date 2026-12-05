@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/italypaleale/revaulter/internal/xwing"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 )
 
 func TestRequestCreateBody_ValidateNote(t *testing.T) {
@@ -91,7 +91,7 @@ func TestResponseEnvelopeValidate(t *testing.T) {
 	valid := func() *ResponseEnvelope {
 		return &ResponseEnvelope{
 			TransportAlg:  TransportAlg,
-			KemCiphertext: b64(xwing.CiphertextSize),
+			KemCiphertext: b64(mlkem1024p384.CiphertextSize),
 			Nonce:         b64(EnvelopeNonceSize),
 			Ciphertext:    b64(EnvelopeTagSize),
 		}

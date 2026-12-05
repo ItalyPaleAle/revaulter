@@ -20,8 +20,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 // newTestClient returns a client that talks to the test server
@@ -39,20 +39,21 @@ func newTestClient(t *testing.T, srv *httptest.Server, requestKey string) *Clien
 	return client
 }
 
-// newTestRequestKey returns a test X-Wing key and an unsigned pubkey response (for NoTrustStore clients)
-func newTestRequestKey(t *testing.T) (*xwing.PrivateKey, map[string]any) {
+// newTestRequestKey returns a test MLKEM1024-P384 key and an unsigned pubkey response (for NoTrustStore clients)
+func newTestRequestKey(t *testing.T) (*mlkem1024p384.PrivateKey, map[string]any) {
 	t.Helper()
 
-	priv, err := xwing.GenerateKey()
+	priv, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
 
 	return priv, map[string]any{
-		"requestEncXwingPubkey": base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
-		"pubkeyBundleVersion":   protocolv2.PubkeyBundleVersion,
+		"requestEncAlg":       protocolv2.TransportAlg,
+		"requestEncPubkey":    base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes()),
+		"pubkeyBundleVersion": protocolv2.PubkeyBundleVersion,
 	}
 }
 
-func decryptTestRequest(priv *xwing.PrivateKey, req operationRequestBody, aad []byte) (*protocolv2.RequestPayloadInner, error) {
+func decryptTestRequest(priv *mlkem1024p384.PrivateKey, req operationRequestBody, aad []byte) (*protocolv2.RequestPayloadInner, error) {
 	kemCT, err := base64.RawURLEncoding.DecodeString(req.KemCiphertext)
 	if err != nil {
 		return nil, err
@@ -92,7 +93,7 @@ func decryptTestRequest(priv *xwing.PrivateKey, req operationRequestBody, aad []
 }
 
 func encryptTestResponse(clientTransportKey string, state string, plaintext, aad []byte) (*protocolv2.ResponseEnvelope, error) {
-	pub, err := ParseRequestEncXwingPubkey(clientTransportKey)
+	pub, err := ParseRequestEncPubkey(clientTransportKey)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +138,7 @@ func testAESGCM(key []byte) cipher.AEAD {
 func testResponseEnvelope() *protocolv2.ResponseEnvelope {
 	return &protocolv2.ResponseEnvelope{
 		TransportAlg:  protocolv2.TransportAlg,
-		KemCiphertext: base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize)),
+		KemCiphertext: base64.RawURLEncoding.EncodeToString(make([]byte, mlkem1024p384.CiphertextSize)),
 		Nonce:         base64.RawURLEncoding.EncodeToString([]byte("123456789012")),
 		Ciphertext:    base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
 	}
@@ -280,8 +281,13 @@ func TestClientRefusesOtherPubkeyBundleVersions(t *testing.T) {
 			errMsg: "upgrade the client",
 		},
 		{
+			name:   "unsupported requestEncAlg",
+			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 3, "requestEncAlg": "xwing+a256gcm", "requestEncPubkey": "AAAA"},
+			errMsg: "unsupported requestEncAlg",
+		},
+		{
 			name:   "invalid key",
-			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 3, "requestEncXwingPubkey": "AAAA"},
+			resp:   map[string]any{"userId": "user-1", "pubkeyBundleVersion": 3, "requestEncAlg": protocolv2.TransportAlg, "requestEncPubkey": "AAAA"},
 			errMsg: "invalid request public key",
 		},
 	}
@@ -738,7 +744,7 @@ func TestClientGetResultRejectsMalformedEnvelope(t *testing.T) {
 	}{
 		{name: "transport algorithm from an older release", modify: func(env *protocolv2.ResponseEnvelope) { env.TransportAlg = "ecdh-p256+mlkem768+a256gcm" }, errMsg: "unsupported transportAlg"},
 		{name: "short KEM ciphertext", modify: func(env *protocolv2.ResponseEnvelope) {
-			env.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, xwing.CiphertextSize-1))
+			env.KemCiphertext = base64.RawURLEncoding.EncodeToString(make([]byte, mlkem1024p384.CiphertextSize-1))
 		}, errMsg: "kemCiphertext must be"},
 		{name: "short nonce", modify: func(env *protocolv2.ResponseEnvelope) {
 			env.Nonce = base64.RawURLEncoding.EncodeToString(make([]byte, 8))
@@ -746,7 +752,7 @@ func TestClientGetResultRejectsMalformedEnvelope(t *testing.T) {
 		{name: "ciphertext shorter than the tag", modify: func(env *protocolv2.ResponseEnvelope) {
 			env.Ciphertext = base64.RawURLEncoding.EncodeToString(make([]byte, 15))
 		}, errMsg: "ciphertext must be"},
-		{name: "low-order X25519 point", modify: func(env *protocolv2.ResponseEnvelope) {}, errMsg: "low order point"},
+		{name: "invalid P-384 point", modify: func(env *protocolv2.ResponseEnvelope) {}, errMsg: "invalid P-384 ciphertext"},
 		{name: "envelope encrypted to another key", modify: func(env *protocolv2.ResponseEnvelope) {
 			other, err := NewTransportKeyPair()
 			require.NoError(t, err)

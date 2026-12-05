@@ -38,7 +38,7 @@ func deviceLoginBegin(t *testing.T, client *http.Client, userID string, credenti
 func signDeviceLogin(t *testing.T, device *testDeviceKeys, userID string, challengeID string, challenge string) protocolv2.DeviceLoginFinishRequest {
 	t.Helper()
 
-	sigP256, sigMldsa65 := device.sign(t, protocolv2.CanonicalDeviceLoginMessage(&protocolv2.DeviceLoginPayload{
+	sigEs384, sigMldsa87 := device.sign(t, protocolv2.CanonicalDeviceLoginMessage(&protocolv2.DeviceLoginPayload{
 		Challenge:    challenge,
 		CredentialID: device.credentialID,
 		UserID:       userID,
@@ -48,8 +48,8 @@ func signDeviceLogin(t *testing.T, device *testDeviceKeys, userID string, challe
 	return protocolv2.DeviceLoginFinishRequest{
 		ChallengeID:      challengeID,
 		CredentialID:     device.credentialID,
-		SignatureP256:    sigP256,
-		SignatureMldsa65: sigMldsa65,
+		SignatureEs384:   sigEs384,
+		SignatureMldsa87: sigMldsa87,
 	}
 }
 
@@ -137,14 +137,14 @@ func TestServerV2DeviceLogin(t *testing.T) {
 		challengeID, challenge := deviceLoginBegin(t, client, "user-alice", device.credentialID)
 		req := signDeviceLogin(t, device, "user-alice", challengeID, challenge)
 		forged := signDeviceLogin(t, other, "user-alice", challengeID, challenge)
-		req.SignatureP256 = forged.SignatureP256
+		req.SignatureEs384 = forged.SignatureEs384
 		status, _ := finish(t, req)
 		require.Equal(t, http.StatusUnauthorized, status)
 
 		challengeID, challenge = deviceLoginBegin(t, client, "user-alice", device.credentialID)
 		req = signDeviceLogin(t, device, "user-alice", challengeID, challenge)
 		forged = signDeviceLogin(t, other, "user-alice", challengeID, challenge)
-		req.SignatureMldsa65 = forged.SignatureMldsa65
+		req.SignatureMldsa87 = forged.SignatureMldsa87
 		status, _ = finish(t, req)
 		require.Equal(t, http.StatusUnauthorized, status)
 	})
@@ -246,14 +246,14 @@ func TestServerV2DeviceLoginInvalidInput(t *testing.T) {
 		})
 	}
 
-	validP256 := base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.P256SignatureSize))
-	validMldsa65 := base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.MLDSA65SignatureSize))
+	validEs384 := base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.ES384SignatureSize))
+	validMldsa87 := base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.MLDSA87SignatureSize))
 	finishCases := map[string]protocolv2.DeviceLoginFinishRequest{
-		"missing challengeId":     {CredentialID: device.credentialID, SignatureP256: validP256, SignatureMldsa65: validMldsa65},
-		"missing credentialId":    {ChallengeID: "x", SignatureP256: validP256, SignatureMldsa65: validMldsa65},
-		"short P-256 signature":   {ChallengeID: "x", CredentialID: device.credentialID, SignatureP256: validP256[:20], SignatureMldsa65: validMldsa65},
-		"short ML-DSA signature":  {ChallengeID: "x", CredentialID: device.credentialID, SignatureP256: validP256, SignatureMldsa65: validMldsa65[:20]},
-		"non-base64url signature": {ChallengeID: "x", CredentialID: device.credentialID, SignatureP256: "!!!", SignatureMldsa65: validMldsa65},
+		"missing challengeId":     {CredentialID: device.credentialID, SignatureEs384: validEs384, SignatureMldsa87: validMldsa87},
+		"missing credentialId":    {ChallengeID: "x", SignatureEs384: validEs384, SignatureMldsa87: validMldsa87},
+		"short ES384 signature":   {ChallengeID: "x", CredentialID: device.credentialID, SignatureEs384: validEs384[:20], SignatureMldsa87: validMldsa87},
+		"short ML-DSA signature":  {ChallengeID: "x", CredentialID: device.credentialID, SignatureEs384: validEs384, SignatureMldsa87: validMldsa87[:20]},
+		"non-base64url signature": {ChallengeID: "x", CredentialID: device.credentialID, SignatureEs384: "!!!", SignatureMldsa87: validMldsa87},
 	}
 	for name, req := range finishCases {
 		t.Run("finish "+name, func(t *testing.T) {
@@ -317,7 +317,7 @@ func TestServerV2DeviceSessionBoundariesAndRevocation(t *testing.T) {
 		challengeID, challenge := deviceLoginBegin(t, client, alice.user.ID, device.credentialID)
 		req := signDeviceLogin(t, device, alice.user.ID, challengeID, challenge)
 		forged := signDeviceLogin(t, other, alice.user.ID, challengeID, challenge)
-		req.SignatureP256 = forged.SignatureP256
+		req.SignatureEs384 = forged.SignatureEs384
 
 		status, out := doV2JSON(t, client, http.MethodPost, "/v2/auth/device/login/finish", req, nil)
 		require.Equal(t, http.StatusUnauthorized, status)

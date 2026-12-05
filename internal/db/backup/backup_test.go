@@ -59,7 +59,7 @@ func canonicalFixture() fixtureBackup {
 				{"some_setting", "some-value", "etag-1"},
 			}),
 			tableFixture("v2_users", [][]any{
-				{fxUserAID, "Alice", "active", "wa-A", "rk-A", "es384-A", "mldsa-A", "sig-es-A", "sig-mldsa-A", int64(1), "10.0.0.0/8", true, ts, ts, int64(1), true, true, `[{"id":"oidc-1","issuer":"https://token.actions.githubusercontent.com","audience":"https://revaulter.example.com","subject":"repo:example/app:*","createdAt":1700000000}]`, "xwing-A"},
+				{fxUserAID, "Alice", "active", "wa-A", "rk-A", "es384-A", "mldsa-A", "sig-es-A", "sig-mldsa-A", int64(1), "10.0.0.0/8", true, ts, ts, int64(1), true, true, `[{"id":"oidc-1","issuer":"https://token.actions.githubusercontent.com","audience":"https://revaulter.example.com","subject":"repo:example/app:*","createdAt":1700000000}]`, "request-enc-A"},
 				{fxUserBID, "Bob", "active", "wa-B", "rk-B", "", "", "", "", int64(2), "", false, ts - 100, ts - 50, int64(2), true, false, `[]`, ""},
 			}),
 			tableFixture("v2_published_signing_keys", [][]any{
@@ -668,7 +668,7 @@ func runRestoreBeforeDroppedColumns(t *testing.T, conn *db.DB) {
 	require.NotNil(t, user)
 	require.Equal(t, "Alice", user.DisplayName)
 	require.Equal(t, "es384-A", user.AnchorEs384PublicKey)
-	require.Empty(t, user.RequestEncXwingPubkey)
+	require.Empty(t, user.RequestEncPubkey)
 	require.Empty(t, user.PubkeyBundleSignatureEs384)
 	require.EqualValues(t, 0, user.PubkeyBundleVersion)
 

@@ -261,7 +261,7 @@ func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 
 		CredentialWrappedKeyEpoch: user.WrappedKeyEpoch,
 	}
-	if user.RequestEncXwingPubkey != "" {
+	if user.RequestEncPubkey != "" {
 		info.PubkeyBundleVersion = user.PubkeyBundleVersion
 	}
 

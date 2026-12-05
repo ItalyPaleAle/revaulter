@@ -1,5 +1,5 @@
--- Replace P-256 and ML-KEM-768 request keys with a single X-Wing (MLKEM768-X25519) key
-ALTER TABLE v2_users ADD COLUMN request_enc_xwing_pubkey TEXT NOT NULL DEFAULT '';
+-- Replace P-256 and ML-KEM-768 request keys with a single hybrid request key
+ALTER TABLE v2_users ADD COLUMN request_enc_pubkey text NOT NULL DEFAULT '';
 ALTER TABLE v2_users DROP COLUMN request_enc_ecdh_pubkey;
 ALTER TABLE v2_users DROP COLUMN request_enc_mlkem_pubkey;
 

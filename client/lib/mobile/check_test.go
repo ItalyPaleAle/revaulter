@@ -31,7 +31,7 @@ func TestCheckDeviceKeys(t *testing.T) {
 		require.ErrorContains(t, err, "failed to unwrap")
 	})
 
-	t.Run("mismatched P-256 signing key", func(t *testing.T) {
+	t.Run("mismatched ES384 signing key", func(t *testing.T) {
 		other, err := devicekeys.GenerateSoftwareKeys()
 		require.NoError(t, err)
 
@@ -39,7 +39,7 @@ func TestCheckDeviceKeys(t *testing.T) {
 		require.ErrorContains(t, err, "signature verification failed")
 	})
 
-	t.Run("mismatched ML-DSA-65 signing key", func(t *testing.T) {
+	t.Run("mismatched ML-DSA-87 signing key", func(t *testing.T) {
 		other, err := devicekeys.GenerateSoftwareKeys()
 		require.NoError(t, err)
 
@@ -58,8 +58,8 @@ type brokenECDH struct {
 	*devicekeys.SoftwareKeys
 }
 
-func (b brokenECDH) ECDH(ephemeralPublicKey []byte) ([]byte, error) {
-	secret, err := b.SoftwareKeys.ECDH(ephemeralPublicKey)
+func (b brokenECDH) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
+	secret, err := b.SoftwareKeys.ECDHP384(ephemeralPublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +76,8 @@ type otherSigner struct {
 	other *devicekeys.SoftwareKeys
 }
 
-func (o otherSigner) SignP256(message []byte) ([]byte, error) {
-	return o.other.SignP256(message)
+func (o otherSigner) SignES384(message []byte) ([]byte, error) {
+	return o.other.SignES384(message)
 }
 
 type otherMLDSASigner struct {
@@ -86,16 +86,16 @@ type otherMLDSASigner struct {
 	other *devicekeys.SoftwareKeys
 }
 
-func (o otherMLDSASigner) SignMLDSA65(message []byte) ([]byte, error) {
-	return o.other.SignMLDSA65(message)
+func (o otherMLDSASigner) SignMLDSA87(message []byte) ([]byte, error) {
+	return o.other.SignMLDSA87(message)
 }
 
 type brokenDecapsulate struct {
 	*devicekeys.SoftwareKeys
 }
 
-func (b brokenDecapsulate) Decapsulate(ciphertext []byte) ([]byte, error) {
-	secret, err := b.SoftwareKeys.Decapsulate(ciphertext)
+func (b brokenDecapsulate) DecapsulateMLKEM1024(ciphertext []byte) ([]byte, error) {
+	secret, err := b.SoftwareKeys.DecapsulateMLKEM1024(ciphertext)
 	if err != nil {
 		return nil, err
 	}

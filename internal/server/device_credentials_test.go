@@ -9,7 +9,7 @@ import (
 	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -84,13 +84,13 @@ func addTestDeviceCredential(t *testing.T, srv *Server, in db.AddCredentialInput
 	require.NoError(t, err)
 }
 
-// testDeviceKeys holds the four private keys of a device credential, standing in for the Secure Enclave
+// testDeviceKeys holds the four private keys of a device credential
 type testDeviceKeys struct {
 	credentialID string
-	signP256     *ecdsa.PrivateKey
-	kaP256       *ecdh.PrivateKey
-	signMldsa65  *mldsa.PrivateKey
-	kem          *mlkem.DecapsulationKey768
+	signEs384    *ecdsa.PrivateKey
+	kaP384       *ecdh.PrivateKey
+	signMldsa87  *mldsa.PrivateKey
+	kem          *mlkem.DecapsulationKey1024
 	public       protocolv2.DevicePublicKeys
 }
 
@@ -101,45 +101,45 @@ func newTestDeviceKeys(t *testing.T) *testDeviceKeys {
 	_, err := rand.Read(credentialID)
 	require.NoError(t, err)
 
-	signP256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signEs384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
-	kaP256, err := ecdh.P256().GenerateKey(rand.Reader)
+	kaP384, err := ecdh.P384().GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signMldsa65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	signMldsa87, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
-	kem, err := mlkem.GenerateKey768()
+	kem, err := mlkem.GenerateKey1024()
 	require.NoError(t, err)
 
-	signP256Bytes, err := signP256.PublicKey.Bytes()
+	signEs384Bytes, err := signEs384.PublicKey.Bytes()
 	require.NoError(t, err)
 
 	return &testDeviceKeys{
 		credentialID: base64.RawURLEncoding.EncodeToString(credentialID),
-		signP256:     signP256,
-		kaP256:       kaP256,
-		signMldsa65:  signMldsa65,
+		signEs384:    signEs384,
+		kaP384:       kaP384,
+		signMldsa87:  signMldsa87,
 		kem:          kem,
 		public: protocolv2.DevicePublicKeys{
-			SignP256:    base64.RawURLEncoding.EncodeToString(signP256Bytes),
-			KaP256:      base64.RawURLEncoding.EncodeToString(kaP256.PublicKey().Bytes()),
-			SignMldsa65: base64.RawURLEncoding.EncodeToString(signMldsa65.PublicKey().Bytes()),
-			KemMlkem768: base64.RawURLEncoding.EncodeToString(kem.EncapsulationKey().Bytes()),
+			SignEs384:    base64.RawURLEncoding.EncodeToString(signEs384Bytes),
+			KaP384:       base64.RawURLEncoding.EncodeToString(kaP384.PublicKey().Bytes()),
+			SignMldsa87:  base64.RawURLEncoding.EncodeToString(signMldsa87.PublicKey().Bytes()),
+			KemMlkem1024: base64.RawURLEncoding.EncodeToString(kem.EncapsulationKey().Bytes()),
 		},
 	}
 }
 
-// sign returns the base64url raw r||s P-256 signature and ML-DSA-65 signature of msg, in the formats CryptoKit produces
-func (d *testDeviceKeys) sign(t *testing.T, msg []byte) (sigP256 string, sigMldsa65 string) {
+// sign returns the base64url raw r||s ES384 signature and ML-DSA-87 signature of msg, in the formats CryptoKit produces
+func (d *testDeviceKeys) sign(t *testing.T, msg []byte) (sigEs384 string, sigMldsa87 string) {
 	t.Helper()
 
-	digest := sha256.Sum256(msg)
-	r, s, err := ecdsa.Sign(rand.Reader, d.signP256, digest[:])
+	digest := sha512.Sum384(msg)
+	r, s, err := ecdsa.Sign(rand.Reader, d.signEs384, digest[:])
 	require.NoError(t, err)
-	sig := make([]byte, protocolv2.P256SignatureSize)
-	r.FillBytes(sig[:protocolv2.P256SignatureSize/2])
-	s.FillBytes(sig[protocolv2.P256SignatureSize/2:])
+	sig := make([]byte, protocolv2.ES384SignatureSize)
+	r.FillBytes(sig[:protocolv2.ES384SignatureSize/2])
+	s.FillBytes(sig[protocolv2.ES384SignatureSize/2:])
 
-	mlSig, err := d.signMldsa65.Sign(rand.Reader, msg, nil)
+	mlSig, err := d.signMldsa87.Sign(rand.Reader, msg, nil)
 	require.NoError(t, err)
 
 	return base64.RawURLEncoding.EncodeToString(sig), base64.RawURLEncoding.EncodeToString(mlSig)
@@ -178,7 +178,7 @@ func TestLoadWebAuthnUserSkipsDeviceCredentials(t *testing.T) {
 		UserID:       "user-alice",
 		CredentialID: "device-1",
 		DisplayName:  "iPhone",
-		PublicKey:    `{"signP256":"a","kaP256":"b","signMldsa65":"c","kemMlkem768":"d"}`,
+		PublicKey:    `{"signEs384":"a","kaP384":"b","signMldsa87":"c","kemMlkem1024":"d"}`,
 	})
 
 	// Two credentials are stored, but only the passkey is a WebAuthn credential
@@ -275,10 +275,10 @@ func TestServerV2ListCredentialsTypes(t *testing.T) {
 	assert.Equal(t, "test-es384-signature", dev["attestationSignatureEs384"])
 	assert.Equal(t, "test-mldsa87-signature", dev["attestationSignatureMldsa87"])
 	assert.Equal(t, map[string]any{
-		"signP256":    device.public.SignP256,
-		"kaP256":      device.public.KaP256,
-		"signMldsa65": device.public.SignMldsa65,
-		"kemMlkem768": device.public.KemMlkem768,
+		"signEs384":    device.public.SignEs384,
+		"kaP384":       device.public.KaP384,
+		"signMldsa87":  device.public.SignMldsa87,
+		"kemMlkem1024": device.public.KemMlkem1024,
 	}, dev["publicKeys"])
 
 	// The wrappers are never listed

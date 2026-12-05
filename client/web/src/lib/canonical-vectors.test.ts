@@ -10,7 +10,7 @@ import {
     decryptRequestPayload,
     decryptTransportEnvelope,
     deriveOperationKeyBytes,
-    deriveRequestEncXwingKeyPair,
+    deriveRequestEncKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     parseWrappedPrimaryKeyEnvelope,
@@ -173,7 +173,7 @@ describe('shared canonical vectors', () => {
     describe('requestEncKey', () => {
         for (const tc of vectors.requestEncKey) {
             it(tc.name, async () => {
-                const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+                const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({
                     userId: tc.userId,
                     primaryKey: base64UrlToBytes(tc.primaryKey),
                 })
@@ -296,8 +296,8 @@ describe('shared canonical vectors', () => {
             it(tc.name, async () => {
                 const primaryKey = base64UrlToBytes(tc.primaryKey)
 
-                const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: tc.userId, primaryKey })
-                expect(publicKeyB64).toBe(tc.requestEncXwingPublicKey)
+                const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: tc.userId, primaryKey })
+                expect(publicKeyB64).toBe(tc.requestEncPublicKey)
 
                 for (const op of tc.operationKeys) {
                     const key = await deriveOperationKeyBytes({

@@ -6,13 +6,11 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/mlkem"
-	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"math/big"
 
-	"github.com/italypaleale/revaulter/internal/mlkem768p256"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/utils"
 )
 
@@ -38,36 +36,36 @@ const (
 
 // DevicePublicKeys holds the four public keys of a device credential, each base64url-encoded (raw, no padding)
 // The JSON form is what the pairing hello carries and what the server stores for the credential
-// P-256 keys are uncompressed points; the ML-DSA-65 and ML-KEM-768 keys are their raw encodings
+// P-384 keys are uncompressed points, while the ML-DSA-87 and ML-KEM-1024 keys are their raw encodings
 type DevicePublicKeys struct {
-	// P-256 ECDSA key for logins, confirmations, and the pairing hello
-	SignP256 string `json:"signP256"`
-	// P-256 ECDH key, the classical half of the device's MLKEM768-P256 unlock key
-	KaP256 string `json:"kaP256"`
-	// ML-DSA-65 key for logins, confirmations, and the pairing hello
-	SignMldsa65 string `json:"signMldsa65"`
-	// ML-KEM-768 encapsulation key, the post-quantum half of the device's MLKEM768-P256 unlock key
-	KemMlkem768 string `json:"kemMlkem768"`
+	// P-384 ECDSA key for logins, confirmations, and the pairing hello
+	SignEs384 string `json:"signEs384"`
+	// P-384 ECDH key, the classical half of the device's MLKEM1024-P384 unlock key
+	KaP384 string `json:"kaP384"`
+	// ML-DSA-87 key for logins, confirmations, and the pairing hello
+	SignMldsa87 string `json:"signMldsa87"`
+	// ML-KEM-1024 encapsulation key, the post-quantum half of the device's MLKEM1024-P384 unlock key
+	KemMlkem1024 string `json:"kemMlkem1024"`
 }
 
 // devicePublicKeysCanonical is the canonical body of DevicePublicKeys
 // The order is critical: the credential public-key hash covers these exact bytes
 type devicePublicKeysCanonical struct {
-	SignP256    string `key:"signP256"`
-	KaP256      string `key:"kaP256"`
-	SignMldsa65 string `key:"signMldsa65"`
-	KemMlkem768 string `key:"kemMlkem768"`
-	V           int64  `key:"v"`
+	SignEs384    string `key:"signEs384"`
+	KaP384       string `key:"kaP384"`
+	SignMldsa87  string `key:"signMldsa87"`
+	KemMlkem1024 string `key:"kemMlkem1024"`
+	V            int64  `key:"v"`
 }
 
 // CanonicalBody encodes the public keys as ordered key=value lines separated by '\n', with no trailing newline
 func (k DevicePublicKeys) CanonicalBody() string {
 	return canonicalBodyFromTaggedFields(devicePublicKeysCanonical{
-		SignP256:    k.SignP256,
-		KaP256:      k.KaP256,
-		SignMldsa65: k.SignMldsa65,
-		KemMlkem768: k.KemMlkem768,
-		V:           DevicePublicKeysVersion,
+		SignEs384:    k.SignEs384,
+		KaP384:       k.KaP384,
+		SignMldsa87:  k.SignMldsa87,
+		KemMlkem1024: k.KemMlkem1024,
+		V:            DevicePublicKeysVersion,
 	})
 }
 
@@ -79,75 +77,75 @@ func (k DevicePublicKeys) Hash() string {
 
 // ParsedDevicePublicKeys holds the decoded and validated public keys of a device credential
 type ParsedDevicePublicKeys struct {
-	SignP256    *ecdsa.PublicKey
-	KaP256      *ecdh.PublicKey
-	SignMldsa65 *mldsa.PublicKey
-	KemMlkem768 *mlkem.EncapsulationKey768
+	SignEs384    *ecdsa.PublicKey
+	KaP384       *ecdh.PublicKey
+	SignMldsa87  *mldsa.PublicKey
+	KemMlkem1024 *mlkem.EncapsulationKey1024
 }
 
 // Parse decodes and validates the four public keys
 // It rejects off-curve points, wrong-size keys, and a signing key reused for key agreement
 func (k DevicePublicKeys) Parse() (*ParsedDevicePublicKeys, error) {
-	signP256Bytes, err := decodeBase64Field("signP256", k.SignP256, P256PublicKeySize)
+	signEs384Bytes, err := decodeBase64Field("signEs384", k.SignEs384, P384PublicKeySize)
 	if err != nil {
 		return nil, err
 	}
-	signP256, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), signP256Bytes)
+	signEs384, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), signEs384Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("signP256 is not a valid P-256 public key: %w", err)
+		return nil, fmt.Errorf("signEs384 is not a valid P-384 public key: %w", err)
 	}
 
-	kaP256Bytes, err := decodeBase64Field("kaP256", k.KaP256, P256PublicKeySize)
+	kaP384Bytes, err := decodeBase64Field("kaP384", k.KaP384, P384PublicKeySize)
 	if err != nil {
 		return nil, err
 	}
-	kaP256, err := ecdh.P256().NewPublicKey(kaP256Bytes)
+	kaP384, err := ecdh.P384().NewPublicKey(kaP384Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("kaP256 is not a valid P-256 public key: %w", err)
+		return nil, fmt.Errorf("kaP384 is not a valid P-384 public key: %w", err)
 	}
 
 	// Each key has a single purpose, so the same point must not appear twice
-	if subtle.ConstantTimeCompare(signP256Bytes, kaP256Bytes) == 1 {
-		return nil, errors.New("signP256 and kaP256 must be different keys")
+	if subtle.ConstantTimeCompare(signEs384Bytes, kaP384Bytes) == 1 {
+		return nil, errors.New("signEs384 and kaP384 must be different keys")
 	}
 
-	mldsaBytes, err := decodeBase64Field("signMldsa65", k.SignMldsa65, MLDSA65PublicKeySize)
+	mldsaBytes, err := decodeBase64Field("signMldsa87", k.SignMldsa87, MLDSA87PublicKeySize)
 	if err != nil {
 		return nil, err
 	}
-	signMldsa65, err := mldsa.NewPublicKey(mldsa.MLDSA65(), mldsaBytes)
+	signMldsa87, err := mldsa.NewPublicKey(mldsa.MLDSA87(), mldsaBytes)
 	if err != nil {
-		return nil, fmt.Errorf("signMldsa65 is not a valid ML-DSA-65 public key: %w", err)
+		return nil, fmt.Errorf("signMldsa87 is not a valid ML-DSA-87 public key: %w", err)
 	}
 
-	mlkemBytes, err := decodeBase64Field("kemMlkem768", k.KemMlkem768, MLKEM768EncapsulationKeySize)
+	mlkemBytes, err := decodeBase64Field("kemMlkem1024", k.KemMlkem1024, MLKEM1024EncapsulationKeySize)
 	if err != nil {
 		return nil, err
 	}
-	kemMlkem768, err := mlkem.NewEncapsulationKey768(mlkemBytes)
+	kemMlkem1024, err := mlkem.NewEncapsulationKey1024(mlkemBytes)
 	if err != nil {
-		return nil, fmt.Errorf("kemMlkem768 is not a valid ML-KEM-768 encapsulation key: %w", err)
+		return nil, fmt.Errorf("kemMlkem1024 is not a valid ML-KEM-1024 encapsulation key: %w", err)
 	}
 
 	return &ParsedDevicePublicKeys{
-		SignP256:    signP256,
-		KaP256:      kaP256,
-		SignMldsa65: signMldsa65,
-		KemMlkem768: kemMlkem768,
+		SignEs384:    signEs384,
+		KaP384:       kaP384,
+		SignMldsa87:  signMldsa87,
+		KemMlkem1024: kemMlkem1024,
 	}, nil
 }
 
-// UnlockKey returns the MLKEM768-P256 public key that the device's wrappers are encapsulated to
-// The KEM encodes it as the ML-KEM-768 key followed by the P-256 key
-func (k *ParsedDevicePublicKeys) UnlockKey() (*mlkem768p256.PublicKey, error) {
-	if k == nil || k.KemMlkem768 == nil || k.KaP256 == nil {
+// UnlockKey returns the MLKEM1024-P384 public key that the device's wrappers are encapsulated to
+// The KEM encodes it as the ML-KEM-1024 key followed by the P-384 key
+func (k *ParsedDevicePublicKeys) UnlockKey() (*mlkem1024p384.PublicKey, error) {
+	if k == nil || k.KemMlkem1024 == nil || k.KaP384 == nil {
 		return nil, errors.New("device public keys are incomplete")
 	}
 
-	b := make([]byte, 0, mlkem768p256.PublicKeySize)
-	b = append(b, k.KemMlkem768.Bytes()...)
-	b = append(b, k.KaP256.Bytes()...)
-	return mlkem768p256.NewPublicKey(b)
+	b := make([]byte, 0, mlkem1024p384.PublicKeySize)
+	b = append(b, k.KemMlkem1024.Bytes()...)
+	b = append(b, k.KaP384.Bytes()...)
+	return mlkem1024p384.NewPublicKey(b)
 }
 
 // DeviceLoginPayload is the canonical payload a device signs with both signing keys to log in
@@ -172,7 +170,7 @@ func CanonicalDeviceLoginMessage(payload *DeviceLoginPayload) []byte {
 // VerifyDeviceLogin verifies both of a device's signatures over the login message, and the error names each one that failed
 //
 // SECURITY: Callers must build the payload from server-side state (the issued challenge and the stored credential and user IDs), and load the keys from the stored credential, never from the request
-func VerifyDeviceLogin(keys *ParsedDevicePublicKeys, payload *DeviceLoginPayload, sigP256 []byte, sigMldsa65 []byte) error {
+func VerifyDeviceLogin(keys *ParsedDevicePublicKeys, payload *DeviceLoginPayload, sigEs384 []byte, sigMldsa87 []byte) error {
 	if payload.V != DeviceLoginVersion {
 		return fmt.Errorf("unsupported device login version %d", payload.V)
 	}
@@ -181,7 +179,7 @@ func VerifyDeviceLogin(keys *ParsedDevicePublicKeys, payload *DeviceLoginPayload
 		return err
 	}
 
-	return verifyDeviceSignatures(keys, CanonicalDeviceLoginMessage(payload), sigP256, sigMldsa65)
+	return verifyDeviceSignatures(keys, CanonicalDeviceLoginMessage(payload), sigEs384, sigMldsa87)
 }
 
 // DeviceReauthPayload is the canonical payload a device signs with both signing keys to confirm a sensitive action
@@ -208,7 +206,7 @@ func CanonicalDeviceReauthMessage(payload *DeviceReauthPayload) []byte {
 // VerifyDeviceReauth verifies both of a device's signatures over the confirmation message, and the error names each one that failed
 //
 // SECURITY: Callers must build the payload from server-side state (the issued action and challenge, and the session's credential and user IDs), and load the keys from the stored credential, never from the request
-func VerifyDeviceReauth(keys *ParsedDevicePublicKeys, payload *DeviceReauthPayload, sigP256 []byte, sigMldsa65 []byte) error {
+func VerifyDeviceReauth(keys *ParsedDevicePublicKeys, payload *DeviceReauthPayload, sigEs384 []byte, sigMldsa87 []byte) error {
 	if payload.V != DeviceReauthVersion {
 		return fmt.Errorf("unsupported device reauth version %d", payload.V)
 	}
@@ -217,63 +215,41 @@ func VerifyDeviceReauth(keys *ParsedDevicePublicKeys, payload *DeviceReauthPaylo
 		return err
 	}
 
-	return verifyDeviceSignatures(keys, CanonicalDeviceReauthMessage(payload), sigP256, sigMldsa65)
+	return verifyDeviceSignatures(keys, CanonicalDeviceReauthMessage(payload), sigEs384, sigMldsa87)
 }
 
-// verifyDeviceSignatures checks the P-256 and ML-DSA-65 signatures of a device over the same message
-func verifyDeviceSignatures(keys *ParsedDevicePublicKeys, msg []byte, sigP256 []byte, sigMldsa65 []byte) error {
+// verifyDeviceSignatures checks the ES384 and ML-DSA-87 signatures of a device over the same message
+func verifyDeviceSignatures(keys *ParsedDevicePublicKeys, msg []byte, sigEs384 []byte, sigMldsa87 []byte) error {
 	if keys == nil {
 		return errors.New("device public keys are nil")
 	}
 
-	p256Err := verifyP256(keys.SignP256, msg, sigP256)
-	mldsaErr := verifyMLDSA65(keys.SignMldsa65, msg, sigMldsa65)
-	if p256Err == nil && mldsaErr == nil {
+	es384Err := verifyES384(keys.SignEs384, msg, sigEs384)
+	mldsaErr := verifyDeviceMLDSA87(keys.SignMldsa87, msg, sigMldsa87)
+	if es384Err == nil && mldsaErr == nil {
 		return nil
 	}
 
 	var errs []error
-	if p256Err != nil {
-		errs = append(errs, fmt.Errorf("P-256: %w", p256Err))
+	if es384Err != nil {
+		errs = append(errs, fmt.Errorf("ES384: %w", es384Err))
 	}
 	if mldsaErr != nil {
-		errs = append(errs, fmt.Errorf("ML-DSA-65: %w", mldsaErr))
+		errs = append(errs, fmt.Errorf("ML-DSA-87: %w", mldsaErr))
 	}
 	return errors.Join(errs...)
 }
 
-// verifyP256 accepts a raw r||s signature over SHA-256(msg), the format CryptoKit's P256.Signing produces
-func verifyP256(pub *ecdsa.PublicKey, msg []byte, sig []byte) error {
+// verifyDeviceMLDSA87 verifies a pure ML-DSA-87 signature with an empty context string
+func verifyDeviceMLDSA87(pub *mldsa.PublicKey, msg []byte, sig []byte) error {
 	if pub == nil {
 		return errors.New("public key is nil")
 	}
-	if pub.Curve != elliptic.P256() {
-		return errors.New("public key is not on P-256")
+	if pub.Parameters() != mldsa.MLDSA87() {
+		return errors.New("public key is not ML-DSA-87")
 	}
-	if len(sig) != P256SignatureSize {
-		return fmt.Errorf("signature has wrong length %d, expected %d", len(sig), P256SignatureSize)
-	}
-
-	r := new(big.Int).SetBytes(sig[:P256SignatureSize/2])
-	s := new(big.Int).SetBytes(sig[P256SignatureSize/2:])
-	digest := sha256.Sum256(msg)
-	if !ecdsa.Verify(pub, digest[:], r, s) {
-		return errSignatureVerification
-	}
-
-	return nil
-}
-
-// verifyMLDSA65 verifies a pure ML-DSA-65 signature with an empty context string
-func verifyMLDSA65(pub *mldsa.PublicKey, msg []byte, sig []byte) error {
-	if pub == nil {
-		return errors.New("public key is nil")
-	}
-	if pub.Parameters() != mldsa.MLDSA65() {
-		return errors.New("public key is not ML-DSA-65")
-	}
-	if len(sig) != MLDSA65SignatureSize {
-		return fmt.Errorf("signature has wrong length %d, expected %d", len(sig), MLDSA65SignatureSize)
+	if len(sig) != MLDSA87SignatureSize {
+		return fmt.Errorf("signature has wrong length %d, expected %d", len(sig), MLDSA87SignatureSize)
 	}
 
 	err := mldsa.Verify(pub, msg, sig, nil)
@@ -284,9 +260,9 @@ func verifyMLDSA65(pub *mldsa.PublicKey, msg []byte, sig []byte) error {
 	return nil
 }
 
-// DeviceUnlockPayload is the canonical body of the HKDF info that derives a device wrapper's secret from the MLKEM768-P256 shared secret
+// DeviceUnlockPayload is the canonical body of the HKDF info that derives a device wrapper's secret from the MLKEM1024-P384 shared secret
 // It binds the secret to the user and credential, so a wrapper can't be moved to another credential
-// The KEM combiner already binds the ciphertext and the device's P-256 key
+// The KEM combiner already binds the ciphertext and the device's P-384 key
 type DeviceUnlockPayload struct {
 	CredentialID string `key:"credentialId"`
 	UserID       string `key:"userId"`

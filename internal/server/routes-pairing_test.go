@@ -99,7 +99,7 @@ func (pt *pairingTest) helloFor(t *testing.T, device *testDeviceKeys, server str
 		PublicKeys:   device.public,
 	}
 	transcript := protocolv2.NewPairingTranscript(server, pt.userID, sessionID, pt.anchorFingerprint(t), &hello)
-	hello.SignatureP256, hello.SignatureMldsa65 = device.sign(t, protocolv2.CanonicalPairingHelloMessage(&transcript))
+	hello.SignatureEs384, hello.SignatureMldsa87 = device.sign(t, protocolv2.CanonicalPairingHelloMessage(&transcript))
 	hello.MAC = base64.RawURLEncoding.EncodeToString(protocolv2.PairingHelloMAC(pt.macKey, &transcript))
 
 	return hello
@@ -347,7 +347,7 @@ func TestServerV2PairingHelloChecks(t *testing.T) {
 	t.Run("signatures from other keys", func(t *testing.T) {
 		hello := pt.hello(t, pt.device)
 		forged := pt.hello(t, newTestDeviceKeys(t))
-		hello.SignatureMldsa65 = forged.SignatureMldsa65
+		hello.SignatureMldsa87 = forged.SignatureMldsa87
 
 		status, _ := pt.sendHello(t, hello)
 		require.Equal(t, http.StatusBadRequest, status)
@@ -366,7 +366,7 @@ func TestServerV2PairingHelloChecks(t *testing.T) {
 
 	t.Run("malformed keys", func(t *testing.T) {
 		hello := pt.hello(t, pt.device)
-		hello.PublicKeys.KemMlkem768 = base64.RawURLEncoding.EncodeToString([]byte("short"))
+		hello.PublicKeys.KemMlkem1024 = base64.RawURLEncoding.EncodeToString([]byte("short"))
 
 		status, _ := pt.sendHello(t, hello)
 		require.Equal(t, http.StatusBadRequest, status)

@@ -206,7 +206,8 @@ func (a *Anchor) PubkeyBundle(userID string, requestEncPublicKey string) (*proto
 
 	return &protocolv2.PubkeyBundlePayload{
 		UserID:                 userID,
-		RequestEncXwingPubkey:  requestEncPublicKey,
+		RequestEncAlg:          protocolv2.TransportAlg,
+		RequestEncPubkey:       requestEncPublicKey,
 		AnchorEs384Crv:         jwk.Crv,
 		AnchorEs384Kty:         jwk.Kty,
 		AnchorEs384X:           jwk.X,

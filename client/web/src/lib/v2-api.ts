@@ -59,7 +59,8 @@ export async function v2LoginFinish(args: { challengeId: string; credential: unk
 
 /** Finalizes signup by storing the user's wrapped keys, anchor, signed pubkey bundle, and first-credential attestation */
 export async function v2FinalizeSignup(args: {
-    requestEncXwingPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     wrappedPrimaryKey?: string
     anchorEs384PublicKey: string
     anchorMldsa87PublicKey: string
@@ -72,7 +73,8 @@ export async function v2FinalizeSignup(args: {
     attestationSignatureMldsa87: string
 }) {
     const body: Record<string, unknown> = {
-        requestEncXwingPubkey: args.requestEncXwingPubkey,
+        requestEncAlg: args.requestEncAlg,
+        requestEncPubkey: args.requestEncPubkey,
         anchorEs384PublicKey: args.anchorEs384PublicKey,
         anchorMldsa87PublicKey: args.anchorMldsa87PublicKey,
         pubkeyBundleSignatureEs384: args.pubkeyBundleSignatureEs384,
@@ -169,7 +171,8 @@ export async function v2PubkeyBundle() {
 
 /** Publishes the signed v3 pubkey bundle once for accounts created before v3 */
 export async function v2SetPubkeyBundle(args: {
-    requestEncXwingPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     pubkeyBundleSignatureEs384: string
     pubkeyBundleSignatureMldsa87: string
     pubkeyBundleVersion: number

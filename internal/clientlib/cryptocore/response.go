@@ -14,7 +14,7 @@ import (
 // responseResultType is the result type of every response envelope
 const responseResultType = "bytes"
 
-// EncryptResponse encrypts a response to the requester's X-Wing transport key, bound to the request state
+// EncryptResponse encrypts a response to the requester's MLKEM1024-P384 transport key, bound to the request state
 // Mirrors encryptTransportEnvelope in client/web/src/lib/crypto.ts
 func EncryptResponse(state string, clientTransportKey string, plaintext []byte, aad []byte) (*protocolv2.ResponseEnvelope, error) {
 	peer, err := parseTransportKey(clientTransportKey)
@@ -24,7 +24,7 @@ func EncryptResponse(state string, clientTransportKey string, plaintext []byte, 
 
 	sharedSecret, kemCiphertext, err := peer.Encapsulate()
 	if err != nil {
-		return nil, fmt.Errorf("X-Wing encapsulation failed: %w", err)
+		return nil, fmt.Errorf("MLKEM1024-P384 encapsulation failed: %w", err)
 	}
 	defer clear(sharedSecret)
 

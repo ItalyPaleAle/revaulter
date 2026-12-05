@@ -29,7 +29,8 @@ func testAttestationPayload() *AttestationPayload {
 func testBundlePayload() *PubkeyBundlePayload {
 	return &PubkeyBundlePayload{
 		UserID:                 "user-123",
-		RequestEncXwingPubkey:  base64.RawURLEncoding.EncodeToString([]byte("xwing-pub-bytes")),
+		RequestEncAlg:          TransportAlg,
+		RequestEncPubkey:       base64.RawURLEncoding.EncodeToString([]byte("request-enc-pub-bytes")),
 		AnchorEs384Crv:         "P-384",
 		AnchorEs384Kty:         "EC",
 		AnchorEs384X:           "aaa",
@@ -184,7 +185,8 @@ func TestCanonicalPubkeyBundleMessageStable(t *testing.T) {
 func TestPubkeyBundlePayloadCanonicalBody(t *testing.T) {
 	body := testBundlePayload().CanonicalBody()
 	expected := "userId=user-123\n" +
-		"requestEncXwingPubkey=" + base64.RawURLEncoding.EncodeToString([]byte("xwing-pub-bytes")) + "\n" +
+		"requestEncAlg=" + TransportAlg + "\n" +
+		"requestEncPubkey=" + base64.RawURLEncoding.EncodeToString([]byte("request-enc-pub-bytes")) + "\n" +
 		"anchorEs384Crv=P-384\n" +
 		"anchorEs384Kty=EC\n" +
 		"anchorEs384X=aaa\n" +
@@ -207,11 +209,11 @@ func TestParsePubkeyBundlePayloadRejectsMalformed(t *testing.T) {
 		name string
 		body string
 	}{
-		{"missing-line", strings.Join(strings.Split(good, "\n")[:7], "\n")},
+		{"missing-line", strings.Join(strings.Split(good, "\n")[:8], "\n")},
 		{"extra-line", good + "\nextra=x"},
-		{"wrong-key-order", "requestEncXwingPubkey=x\nuserId=u\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
-		{"missing-equals", "userId u\nrequestEncXwingPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
-		{"non-integer-version", "userId=u\nrequestEncXwingPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=nope"},
+		{"wrong-key-order", "requestEncPubkey=x\nrequestEncAlg=y\nuserId=u\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
+		{"missing-equals", "userId u\nrequestEncAlg=x\nrequestEncPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
+		{"non-integer-version", "userId=u\nrequestEncAlg=x\nrequestEncPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=nope"},
 		// Legacy v1 and v2 bodies
 		{"v2-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=2"},
 		{"v1-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=1"},
@@ -289,10 +291,15 @@ func TestHybridBundleRoundTripAndTamper(t *testing.T) {
 	require.NoError(t, err)
 
 	tamp := *payload
-	tamp.RequestEncXwingPubkey = "malicious"
+	tamp.RequestEncPubkey = "malicious"
 	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &tamp, sigEs, sigMl)
 	require.ErrorContains(t, err, "ES384")
 	require.ErrorContains(t, err, "ML-DSA-87")
+
+	wrongAlg := *payload
+	wrongAlg.RequestEncAlg = "xwing+a256gcm"
+	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &wrongAlg, sigEs, sigMl)
+	require.ErrorContains(t, err, "unsupported requestEncAlg")
 
 	wrongV := *payload
 	wrongV.V = 2
@@ -358,10 +365,10 @@ func TestHybridVerifiersRejectLineBreaks(t *testing.T) {
 	// Sign the payload with the line break included so signature verification alone would pass
 	for _, lineBreak := range []string{"\n", "\r"} {
 		bundle := testBundlePayload()
-		bundle.RequestEncXwingPubkey = bundle.RequestEncXwingPubkey[:4] + lineBreak + bundle.RequestEncXwingPubkey[4:]
+		bundle.RequestEncPubkey = bundle.RequestEncPubkey[:4] + lineBreak + bundle.RequestEncPubkey[4:]
 		msg := CanonicalPubkeyBundleMessage(bundle)
 		err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, bundle, signES384Raw(t, esPriv, msg), signMLDSA87(t, mlPriv, msg))
-		require.ErrorContains(t, err, "requestEncXwingPubkey contains a line break")
+		require.ErrorContains(t, err, "requestEncPubkey contains a line break")
 
 		attestation := testAttestationPayload()
 		attestation.CredentialID += lineBreak

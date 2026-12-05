@@ -80,7 +80,7 @@ var tableHistory = []tableSpec{
 			{name: "request_key_enabled", kind: colKindBool, levels: schemaLevels{addedAt: 4}},
 			{name: "request_oidc_enabled", kind: colKindBool, levels: schemaLevels{addedAt: 4}},
 			{name: "request_oidc", kind: colKindJSON, levels: schemaLevels{addedAt: 4}},
-			{name: "request_enc_xwing_pubkey", kind: colKindText, levels: schemaLevels{addedAt: 7}},
+			{name: "request_enc_pubkey", kind: colKindText, levels: schemaLevels{addedAt: 7}},
 			{name: "request_enc_ecdh_pubkey", kind: colKindText, levels: schemaLevels{addedAt: 1, droppedAt: 7}},
 			{name: "request_enc_mlkem_pubkey", kind: colKindText, levels: schemaLevels{addedAt: 1, droppedAt: 7}},
 		},

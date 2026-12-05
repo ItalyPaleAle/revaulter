@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
 const (
@@ -133,21 +133,21 @@ func DeriveWrappingKey(secret []byte, userID string, password string, params *pr
 	return key, nil
 }
 
-// DeriveRequestEncKey derives the user's X-Wing request key, which the CLI encrypts requests to
-// Mirrors deriveRequestEncXwingKeyPair in client/web/src/lib/crypto.ts
-func DeriveRequestEncKey(primaryKey []byte, userID string) (*xwing.PrivateKey, error) {
+// DeriveRequestEncKey derives the user's MLKEM1024-P384 request key, which the CLI encrypts requests to
+// Mirrors deriveRequestEncKeyPair in client/web/src/lib/crypto.ts
+func DeriveRequestEncKey(primaryKey []byte, userID string) (*mlkem1024p384.PrivateKey, error) {
 	err := checkPrimaryKey(primaryKey)
 	if err != nil {
 		return nil, err
 	}
 
-	seed, err := hkdf.Key(sha256.New, primaryKey, nil, "revaulter/v2/requestEncXwingKey\nuserId="+userID+"\nv=1", xwing.SeedSize)
+	seed, err := hkdf.Key(sha256.New, primaryKey, nil, "revaulter/v2/requestEncKey\nalg=MLKEM1024-P384\nuserId="+userID+"\nv=1", mlkem1024p384.SeedSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to derive the request key seed: %w", err)
 	}
 	defer clear(seed)
 
-	key, err := xwing.NewPrivateKey(seed)
+	key, err := mlkem1024p384.NewPrivateKey(seed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the request key: %w", err)
 	}
@@ -155,7 +155,7 @@ func DeriveRequestEncKey(primaryKey []byte, userID string) (*xwing.PrivateKey, e
 	return key, nil
 }
 
-// RequestEncPublicKey returns the base64url-encoded public half of the user's X-Wing request key, as the pubkey bundle carries it
+// RequestEncPublicKey returns the base64url-encoded public half of the user's MLKEM1024-P384 request key, as the pubkey bundle carries it
 func RequestEncPublicKey(primaryKey []byte, userID string) (string, error) {
 	key, err := DeriveRequestEncKey(primaryKey, userID)
 	if err != nil {

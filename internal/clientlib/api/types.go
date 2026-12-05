@@ -60,7 +60,8 @@ type SessionInfo struct {
 
 type PubkeyBundle struct {
 	UserID                       string `json:"userId"`
-	RequestEncXwingPubkey        string `json:"requestEncXwingPubkey"`
+	RequestEncAlg                string `json:"requestEncAlg"`
+	RequestEncPubkey             string `json:"requestEncPubkey"`
 	AnchorEs384PublicKey         string `json:"anchorEs384PublicKey"`
 	AnchorMldsa87PublicKey       string `json:"anchorMldsa87PublicKey"`
 	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
@@ -69,7 +70,8 @@ type PubkeyBundle struct {
 }
 
 type SetPubkeyBundleRequest struct {
-	RequestEncXwingPubkey        string `json:"requestEncXwingPubkey"`
+	RequestEncAlg                string `json:"requestEncAlg"`
+	RequestEncPubkey             string `json:"requestEncPubkey"`
 	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
 	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
 	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
@@ -115,8 +117,8 @@ type ReauthChallenge struct {
 type Reauth struct {
 	ChallengeID      string          `json:"challengeId"`
 	Credential       json.RawMessage `json:"credential,omitempty"`
-	SignatureP256    string          `json:"signatureP256,omitempty"`
-	SignatureMldsa65 string          `json:"signatureMldsa65,omitempty"`
+	SignatureEs384   string          `json:"signatureEs384,omitempty"`
+	SignatureMldsa87 string          `json:"signatureMldsa87,omitempty"`
 }
 
 type UpdateWrappedKeyRequest struct {

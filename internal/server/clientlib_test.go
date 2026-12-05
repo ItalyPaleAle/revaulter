@@ -159,7 +159,7 @@ func seedClientLibUser(t *testing.T, srv *Server, userID string, password string
 			UserID:                       userID,
 			WrappedPrimaryKey:            wrappedPrimaryKey,
 			WrappedAnchorKey:             wrappedAnchorKey,
-			RequestEncXwingPubkey:        requestPub,
+			RequestEncPubkey:             requestPub,
 			AnchorEs384PublicKey:         jwk.CanonicalBody(),
 			AnchorMldsa87PublicKey:       base64.RawURLEncoding.EncodeToString(anchor.MLDSA87PublicKey()),
 			PubkeyBundleSignatureEs384:   bundleSig.ES384,
@@ -521,8 +521,8 @@ func TestClientLibAPI(t *testing.T) {
 
 		err = client.DeleteCredential(ctx, passkeyID, &api.Reauth{
 			ChallengeID:      challenge.ChallengeID,
-			SignatureP256:    sigs.P256,
-			SignatureMldsa65: sigs.MLDSA65,
+			SignatureEs384:   sigs.ES384,
+			SignatureMldsa87: sigs.MLDSA87,
 		})
 		assert.Equal(t, http.StatusConflict, api.StatusCode(err))
 		assert.ErrorContains(t, err, "An account must keep at least one passkey")
@@ -579,8 +579,8 @@ func deviceAPIClient(t *testing.T, ct *clientLibTest, u *clientLibUser, credenti
 	res, err := client.DeviceLoginFinish(t.Context(), &protocolv2.DeviceLoginFinishRequest{
 		ChallengeID:      begin.ChallengeID,
 		CredentialID:     credentialID,
-		SignatureP256:    sigs.P256,
-		SignatureMldsa65: sigs.MLDSA65,
+		SignatureEs384:   sigs.ES384,
+		SignatureMldsa87: sigs.MLDSA87,
 	})
 	require.NoError(t, err)
 	require.True(t, res.Authenticated)
@@ -743,7 +743,7 @@ func TestClientLibSessionUnlock(t *testing.T) {
 		mallory := seedClientLibUser(t, ct.srv, "user-mallory", "")
 		malloryUser, err := ct.srv.db.AuthStore().GetUserByID(ctx, mallory.userID)
 		require.NoError(t, err)
-		_, err = ct.srv.db.Exec(ctx, `UPDATE v2_users SET request_enc_xwing_pubkey = $1 WHERE id = $2`, malloryUser.RequestEncXwingPubkey, u.userID)
+		_, err = ct.srv.db.Exec(ctx, `UPDATE v2_users SET request_enc_pubkey = $1 WHERE id = $2`, malloryUser.RequestEncPubkey, u.userID)
 		require.NoError(t, err)
 
 		other, err := session.Open(cfg, ct.server, u.userID)
@@ -1196,7 +1196,7 @@ func TestClientLibSessionPubkeyBundleMigration(t *testing.T) {
 	account := ct.pairFromPasskey(t, u, ct.sessionConfig(), "Alice's iPhone")
 
 	// Simulate a pre-v3 account without a published request key bundle
-	_, err := ct.srv.db.Exec(ctx, `UPDATE v2_users SET request_enc_xwing_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 2 WHERE id = $1`, u.userID)
+	_, err := ct.srv.db.Exec(ctx, `UPDATE v2_users SET request_enc_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 2 WHERE id = $1`, u.userID)
 	require.NoError(t, err)
 
 	ct.transport.Reset()

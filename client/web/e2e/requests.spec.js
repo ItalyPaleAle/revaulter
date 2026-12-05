@@ -711,7 +711,8 @@ test('an account created before v3 publishes its request key the first time the 
         const upgraded = await fetchRequestPubkey(request, requestKey)
         expect(upgraded.status).toBe(200)
         const upgradedBundle = JSON.parse(upgraded.text)
-        expect(upgradedBundle.requestEncXwingPubkey).toBe(signupBundle.requestEncXwingPubkey)
+        expect(upgradedBundle.requestEncAlg).toBe(signupBundle.requestEncAlg)
+        expect(upgradedBundle.requestEncPubkey).toBe(signupBundle.requestEncPubkey)
         expect(upgradedBundle.pubkeyBundleVersion).toBe(3)
 
         await waitForListStream(page)

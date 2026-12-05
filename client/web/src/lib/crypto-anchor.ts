@@ -60,7 +60,8 @@ export type AttestationPayload = {
 // Mirrors internal/protocolv2.PubkeyBundlePayload
 export type PubkeyBundlePayload = {
     userId: string
-    requestEncXwingPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     anchorEs384Crv: string
     anchorEs384Kty: string
     anchorEs384X: string
@@ -350,7 +351,8 @@ export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): 
     // Field order must match internal/protocolv2.PubkeyBundlePayload
     return [
         `userId=${payload.userId}`,
-        `requestEncXwingPubkey=${payload.requestEncXwingPubkey}`,
+        `requestEncAlg=${payload.requestEncAlg}`,
+        `requestEncPubkey=${payload.requestEncPubkey}`,
         `anchorEs384Crv=${payload.anchorEs384Crv}`,
         `anchorEs384Kty=${payload.anchorEs384Kty}`,
         `anchorEs384X=${payload.anchorEs384X}`,

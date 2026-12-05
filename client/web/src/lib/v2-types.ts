@@ -1,5 +1,5 @@
 export type V2ResponseEnvelope = {
-    transportAlg: 'xwing+a256gcm'
+    transportAlg: 'mlkem1024p384+a256gcm'
     kemCiphertext: string
     nonce: string
     ciphertext: string
@@ -180,7 +180,8 @@ export type V2AuthSessionInfo = {
 /** The public key bundle the server presents to the CLI, signed by the user's anchor */
 export type V2PubkeyBundle = {
     userId: string
-    requestEncXwingPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     anchorEs384PublicKey: string
     anchorMldsa87PublicKey: string
     pubkeyBundleVersion: number

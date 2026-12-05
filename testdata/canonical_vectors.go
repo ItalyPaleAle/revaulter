@@ -88,7 +88,7 @@ type RequestEncAadVector struct {
 	Aad       string `json:"aad"`
 }
 
-// RequestEncKeyVector is a primary key and the X-Wing request key derived from it
+// RequestEncKeyVector is a primary key and the MLKEM1024-P384 request key derived from it
 // Binary values are base64url-encoded
 type RequestEncKeyVector struct {
 	Name       string `json:"name"`
@@ -227,12 +227,12 @@ type WrappingKeyVector struct {
 
 // DerivationVector is a primary key and the public keys and operation keys the web client derives from it
 type DerivationVector struct {
-	Name                     string                `json:"name"`
-	UserID                   string                `json:"userId"`
-	PrimaryKey               string                `json:"primaryKey"`
-	RequestEncXwingPublicKey string                `json:"requestEncXwingPublicKey"`
-	OperationKeys            []OperationKeyVector  `json:"operationKeys"`
-	SigningKeys              []SigningKeyJwkVector `json:"signingKeys"`
+	Name                string                `json:"name"`
+	UserID              string                `json:"userId"`
+	PrimaryKey          string                `json:"primaryKey"`
+	RequestEncPublicKey string                `json:"requestEncPublicKey"`
+	OperationKeys       []OperationKeyVector  `json:"operationKeys"`
+	SigningKeys         []SigningKeyJwkVector `json:"signingKeys"`
 }
 
 type OperationKeyVector struct {

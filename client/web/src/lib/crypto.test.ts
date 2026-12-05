@@ -1,32 +1,32 @@
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { argon2id } from '@awasm/noble'
 import { ed25519, ed25519ph } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
 import { bytesToHex } from '@noble/curves/utils.js'
 
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
 import { describe, expect, it } from 'vitest'
 
 import {
     computeSigningKeyThumbprint,
-    decodeXwingPublicKey,
+    decodeMlkem1024P384PublicKey,
     decryptRequestPayload,
     decryptTransportEnvelope,
     deriveOperationKeyBytes,
-    deriveRequestEncXwingKeyPair,
+    deriveRequestEncKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     encryptTransportEnvelope,
     generatePrimaryKey,
     MAX_ENVELOPE_CIPHERTEXT_SIZE,
+    MLKEM1024_P384_CIPHERTEXT_SIZE,
+    MLKEM1024_P384_PUBLIC_KEY_SIZE,
     parseWrappedPrimaryKeyEnvelope,
     signDigestEd25519ph,
     signDigestEs256,
     signingJwkToPem,
     signingJwkToSshPublicKey,
     signMessageEd25519,
+    TRANSPORT_ALG,
     unwrapPrimaryKey,
     wrapPrimaryKey,
 } from '$lib/crypto'
@@ -36,20 +36,11 @@ import type { V2EcP256SigningJwk, V2Ed25519SigningJwk } from '$lib/v2-types'
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
 
-const LOW_ORDER_X25519_POINTS = (
-    JSON.parse(
-        readFileSync(
-            join(dirname(fileURLToPath(import.meta.url)), '../../../../testdata/x25519-low-order-points.json'),
-            'utf8'
-        )
-    ) as { points: string[] }
-).points.map((h) => Uint8Array.from(h.match(/../g) ?? [], (b) => Number.parseInt(b, 16)))
-
-function invalidXwingPublicKeys(): Record<string, string> {
-    const valid = ml_kem768_x25519.keygen().publicKey
+function invalidMlkem1024P384PublicKeys(): Record<string, string> {
+    const valid = ml_kem1024_p384.keygen().publicKey
     const out: Record<string, string> = {}
 
-    // Set the first 12-bit ML-KEM-768 coefficient to unreduced values (0xFFF and q = 3329)
+    // Set the first 12-bit ML-KEM-1024 coefficient to unreduced values (0xFFF and q = 3329)
     const unreducedMax = valid.slice()
     unreducedMax[0] = 0xff
     unreducedMax[1] |= 0x0f
@@ -59,11 +50,20 @@ function invalidXwingPublicKeys(): Record<string, string> {
     unreducedQ[1] = (unreducedQ[1] & 0xf0) | 0x0d
     out['ML-KEM coefficient 3329'] = bytesToBase64Url(unreducedQ)
 
-    for (const point of LOW_ORDER_X25519_POINTS) {
-        const lowOrder = valid.slice()
-        lowOrder.set(point, 1184)
-        out[`low-order X25519 point ${bytesToHex(point)}`] = bytesToBase64Url(lowOrder)
-    }
+    // Off-curve P-384 point (y set to 0)
+    const offCurve = valid.slice()
+    offCurve.fill(0, 1568 + 1 + 48)
+    out['off-curve P-384 point'] = bytesToBase64Url(offCurve)
+
+    // Compressed P-384 point prefix
+    const compressed = valid.slice()
+    compressed[1568] = 0x02
+    out['compressed P-384 point'] = bytesToBase64Url(compressed)
+
+    // Point at infinity
+    const infinity = valid.slice()
+    infinity.fill(0, 1568)
+    out['P-384 point at infinity'] = bytesToBase64Url(infinity)
 
     return out
 }
@@ -488,44 +488,44 @@ describe('deriveOperationKeyBytes', () => {
     })
 })
 
-describe('deriveRequestEncXwingKeyPair', () => {
+describe('deriveRequestEncKeyPair', () => {
     it('is deterministic', async () => {
         const params = { userId: 'user-1', primaryKey: TEST_PRIMARY_KEY }
-        const kp1 = await deriveRequestEncXwingKeyPair(params)
-        const kp2 = await deriveRequestEncXwingKeyPair(params)
+        const kp1 = await deriveRequestEncKeyPair(params)
+        const kp2 = await deriveRequestEncKeyPair(params)
         expect(kp1.publicKeyB64).toBe(kp2.publicKeyB64)
         expect(bytesToHex(kp1.secretKey)).toBe(bytesToHex(kp2.secretKey))
     })
 
     it('produces different keys for different users', async () => {
-        const kp1 = await deriveRequestEncXwingKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncXwingKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
+        const kp1 = await deriveRequestEncKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
+        const kp2 = await deriveRequestEncKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
         expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
     it('produces different keys for different primary keys', async () => {
-        const kp1 = await deriveRequestEncXwingKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncXwingKeyPair({
+        const kp1 = await deriveRequestEncKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
+        const kp2 = await deriveRequestEncKeyPair({
             userId: 'user-1',
             primaryKey: new Uint8Array(32).fill(0xcc),
         })
         expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
-    it('returns a 32-byte seed and a 1216-byte X-Wing public key', async () => {
-        const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+    it('returns a 32-byte seed and a 1665-byte MLKEM1024-P384 public key', async () => {
+        const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({
             userId: 'u',
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(secretKey.length).toBe(32)
-        expect(base64UrlToBytes(publicKeyB64).length).toBe(1216)
-        expect(bytesToBase64Url(ml_kem768_x25519.getPublicKey(secretKey))).toBe(publicKeyB64)
+        expect(base64UrlToBytes(publicKeyB64).length).toBe(MLKEM1024_P384_PUBLIC_KEY_SIZE)
+        expect(bytesToBase64Url(ml_kem1024_p384.getPublicKey(secretKey))).toBe(publicKeyB64)
     })
 })
 
 describe('decryptRequestPayload', () => {
     async function encryptRequest(publicKeyB64: string, inner: object, aad: Uint8Array) {
-        const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(base64UrlToBytes(publicKeyB64))
+        const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(base64UrlToBytes(publicKeyB64))
         const hkdfKey = await crypto.subtle.importKey('raw', sharedSecret, 'HKDF', false, ['deriveKey'])
         const aesKey = await crypto.subtle.deriveKey(
             {
@@ -553,10 +553,10 @@ describe('decryptRequestPayload', () => {
     }
 
     const aad = new TextEncoder().encode('algorithm=A256GCM\nkeyLabel=disk-key\noperation=encrypt\nv=1')
-    const transportKey = bytesToBase64Url(ml_kem768_x25519.keygen().publicKey)
+    const transportKey = bytesToBase64Url(ml_kem1024_p384.keygen().publicKey)
 
     it('decrypts a request encrypted to the request key', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
 
         const inner = await decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
@@ -577,13 +577,13 @@ describe('decryptRequestPayload', () => {
     })
 
     it('rejects envelope fields of the wrong size', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
         const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
 
         await expect(
-            decryptRequestPayload({ ...params, ...env, kemCiphertext: bytesToBase64Url(new Uint8Array(1088)) })
-        ).rejects.toThrow('KEM ciphertext must be 1120 bytes')
+            decryptRequestPayload({ ...params, ...env, kemCiphertext: bytesToBase64Url(new Uint8Array(1568)) })
+        ).rejects.toThrow(`KEM ciphertext must be ${MLKEM1024_P384_CIPHERTEXT_SIZE} bytes`)
         await expect(
             decryptRequestPayload({ ...params, ...env, nonce: bytesToBase64Url(new Uint8Array(16)) })
         ).rejects.toThrow('nonce must be 12 bytes')
@@ -592,11 +592,11 @@ describe('decryptRequestPayload', () => {
         ).rejects.toThrow('ciphertext must be at least 16 bytes')
     })
 
-    it('rejects a low-order X25519 point', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+    it('rejects an invalid P-384 point in the KEM ciphertext', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
         const kemCiphertext = base64UrlToBytes(env.kemCiphertext)
-        kemCiphertext.fill(0, 1088)
+        kemCiphertext.fill(0, 1568)
 
         await expect(
             decryptRequestPayload({
@@ -611,7 +611,7 @@ describe('decryptRequestPayload', () => {
 
     it('rejects envelope fields that are not canonical base64url', async () => {
         const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
 
         // A 12-byte nonce plus one character decodes to 12 bytes with a lenient decoder
@@ -628,7 +628,7 @@ describe('decryptRequestPayload', () => {
 
     it('rejects an oversized ciphertext', async () => {
         const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
 
         await expect(
@@ -643,20 +643,20 @@ describe('decryptRequestPayload', () => {
         ).rejects.toThrow('cannot be larger than 300 KB')
     })
 
-    it('rejects a request whose transport key is not a valid X-Wing key', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+    it('rejects a request whose transport key is not a valid MLKEM1024-P384 key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
 
-        for (const [name, clientTransportKey] of Object.entries(invalidXwingPublicKeys())) {
+        for (const [name, clientTransportKey] of Object.entries(invalidMlkem1024P384PublicKeys())) {
             const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
             await expect(
                 decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env }),
                 name
-            ).rejects.toThrow('Invalid X-Wing public key')
+            ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
         }
     })
 
     it('rejects a request whose transport key is not canonical base64url', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const valid = base64UrlToBytes(transportKey)
         const nonCanonical = [
             `${transportKey.slice(0, 100)}\n${transportKey.slice(100)}`,
@@ -668,12 +668,12 @@ describe('decryptRequestPayload', () => {
             const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
             await expect(
                 decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
-            ).rejects.toThrow('Invalid X-Wing public key')
+            ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
         }
     })
 
     it('rejects a payload that does not have the expected shape', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const payloads: object[] = [
             [],
             { value: 'aGVsbG8' },
@@ -691,37 +691,37 @@ describe('decryptRequestPayload', () => {
         }
     })
 
-    it('rejects a request whose transport key is not an X-Wing key', async () => {
-        const { publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+    it('rejects a request whose transport key has the wrong size', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
         const env = await encryptRequest(
             publicKeyB64,
-            { value: 'aGVsbG8', clientTransportKey: bytesToBase64Url(new Uint8Array(65)) },
+            { value: 'aGVsbG8', clientTransportKey: bytesToBase64Url(new Uint8Array(1216)) },
             aad
         )
 
         await expect(decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })).rejects.toThrow(
-            'Invalid X-Wing public key'
+            'Invalid MLKEM1024-P384 public key'
         )
     })
 })
 
-describe('decodeXwingPublicKey', () => {
+describe('decodeMlkem1024P384PublicKey', () => {
     it('accepts a valid key', () => {
-        const { publicKey } = ml_kem768_x25519.keygen()
-        expect(decodeXwingPublicKey(bytesToBase64Url(publicKey))).toEqual(publicKey)
+        const { publicKey } = ml_kem1024_p384.keygen()
+        expect(decodeMlkem1024P384PublicKey(bytesToBase64Url(publicKey))).toEqual(publicKey)
     })
 
     it('rejects keys that requests cannot be encrypted to', () => {
-        for (const [name, key] of Object.entries(invalidXwingPublicKeys())) {
-            expect(() => decodeXwingPublicKey(key), name).toThrow('Invalid X-Wing public key')
+        for (const [name, key] of Object.entries(invalidMlkem1024P384PublicKeys())) {
+            expect(() => decodeMlkem1024P384PublicKey(key), name).toThrow('Invalid MLKEM1024-P384 public key')
         }
     })
 })
 
 describe('transport envelope encrypt/decrypt round-trip', () => {
-    it('encrypts and decrypts with X-Wing', async () => {
-        // Simulate the CLI, which generates a new X-Wing transport key for each request
-        const transport = ml_kem768_x25519.keygen()
+    it('encrypts and decrypts with MLKEM1024-P384', async () => {
+        // Simulate the CLI, which generates a new MLKEM1024-P384 transport key for each request
+        const transport = ml_kem1024_p384.keygen()
 
         const plaintext = new TextEncoder().encode('secret response data')
         const aad = new TextEncoder().encode('algorithm=A256GCM\noperation=encrypt\nstate=test-state\nv=1')
@@ -734,8 +734,8 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
             aad
         )
 
-        expect(envelope.transportAlg).toBe('xwing+a256gcm')
-        expect(base64UrlToBytes(envelope.kemCiphertext).length).toBe(1120)
+        expect(envelope.transportAlg).toBe(TRANSPORT_ALG)
+        expect(base64UrlToBytes(envelope.kemCiphertext).length).toBe(MLKEM1024_P384_CIPHERTEXT_SIZE)
         expect(base64UrlToBytes(envelope.nonce).length).toBe(12)
         expect(envelope.ciphertext).toBeTruthy()
 
@@ -746,7 +746,7 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
     })
 
     it('rejects envelope with wrong state', async () => {
-        const transport = ml_kem768_x25519.keygen()
+        const transport = ml_kem1024_p384.keygen()
         const envelope = await encryptTransportEnvelope(
             'state-A',
             bytesToBase64Url(transport.publicKey),
@@ -757,19 +757,19 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
         await expect(decryptTransportEnvelope('state-B', transport.secretKey, envelope)).rejects.toThrow()
     })
 
-    it('rejects transport keys that are not X-Wing keys', async () => {
+    it('rejects transport keys that are not MLKEM1024-P384 keys', async () => {
         await expect(
             encryptTransportEnvelope(
                 'state-A',
-                bytesToBase64Url(new Uint8Array(1184)),
+                bytesToBase64Url(new Uint8Array(1568)),
                 new TextEncoder().encode('data')
             )
-        ).rejects.toThrow('Invalid X-Wing public key')
+        ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
 
-        const lowOrder = ml_kem768_x25519.keygen().publicKey
-        lowOrder.fill(0, 1184)
+        const infinity = ml_kem1024_p384.keygen().publicKey
+        infinity.fill(0, 1568)
         await expect(
-            encryptTransportEnvelope('state-A', bytesToBase64Url(lowOrder), new TextEncoder().encode('data'))
+            encryptTransportEnvelope('state-A', bytesToBase64Url(infinity), new TextEncoder().encode('data'))
         ).rejects.toThrow()
     })
 })

@@ -8,12 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/utils"
-	"github.com/italypaleale/revaulter/internal/xwing"
 )
 
-// TransportAlg is the requestEncAlg and transportAlg identifier for X-Wing + HKDF-SHA256 + AES-256-GCM envelopes
-const TransportAlg = "xwing+a256gcm"
+// TransportAlg is the requestEncAlg and transportAlg identifier for MLKEM1024-P384 + HKDF-SHA256 + AES-256-GCM envelopes
+// Note: changing it requires bumping PubkeyBundleVersion too, so stored bundles signed for the old algorithm stop being served instead of failing signature verification
+// The same change needs a migration that clears the stored request keys, or POST /v2/auth/pubkey-bundle must allow replacing a key with an older bundle version
+const TransportAlg = "mlkem1024p384+a256gcm"
 
 // AES-256-GCM nonce and tag byte lengths for request and response envelopes
 const (
@@ -231,8 +233,8 @@ func ValidateEnvelopeFields(kemCiphertext, nonce, ciphertext string) (kemCiphert
 	if err != nil {
 		return "", "", "", errors.New("invalid kemCiphertext format")
 	}
-	if len(kemCiphertextBytes) != xwing.CiphertextSize {
-		return "", "", "", fmt.Errorf("kemCiphertext must be %d bytes", xwing.CiphertextSize)
+	if len(kemCiphertextBytes) != mlkem1024p384.CiphertextSize {
+		return "", "", "", fmt.Errorf("kemCiphertext must be %d bytes", mlkem1024p384.CiphertextSize)
 	}
 
 	nonceBytes, err := utils.DecodeBase64String(nonce)

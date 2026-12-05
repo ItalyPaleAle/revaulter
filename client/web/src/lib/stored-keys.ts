@@ -2,7 +2,7 @@
  * Checks the public keys the server stores for the user against the keys the browser derives from the passkey.
  * The CLI encrypts requests to the keys the server presents, so a server or database that swapped them could read requests.
  */
-import { deriveRequestEncXwingKeyPair } from '$lib/crypto'
+import { deriveRequestEncKeyPair, TRANSPORT_ALG } from '$lib/crypto'
 import {
     type AnchorKeyPair,
     anchorEs384JwkToString,
@@ -58,9 +58,9 @@ export async function findStoredKeyMismatches(params: {
     }
 
     // Compare exact strings because the CLI verifies the bundle signature over the raw base64url string
-    const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({ userId, primaryKey })
+    const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({ userId, primaryKey })
     secretKey.fill(0)
-    if (bundle.requestEncXwingPubkey !== publicKeyB64) {
+    if (bundle.requestEncAlg !== TRANSPORT_ALG || bundle.requestEncPubkey !== publicKeyB64) {
         problems.push('request public key')
     }
 
@@ -85,12 +85,14 @@ export function trustCommand(server: string, userId: string, fingerprint: string
 
 function pubkeyBundlePayload(
     userId: string,
-    requestEncXwingPubkey: string,
+    requestEncAlg: string,
+    requestEncPubkey: string,
     anchor: AnchorKeyPair
 ): PubkeyBundlePayload {
     return {
         userId,
-        requestEncXwingPubkey,
+        requestEncAlg,
+        requestEncPubkey,
         anchorEs384Crv: anchor.es384.publicKeyJwk.crv,
         anchorEs384Kty: anchor.es384.publicKeyJwk.kty,
         anchorEs384X: anchor.es384.publicKeyJwk.x,
@@ -100,32 +102,32 @@ function pubkeyBundlePayload(
     }
 }
 
-/** Derives the user's X-Wing request key and signs the v3 pubkey bundle with the anchor */
+/** Derives the user's request key and signs the v3 pubkey bundle with the anchor */
 export async function signRequestEncKeyBundle(params: {
     userId: string
     primaryKey: Uint8Array
     anchor: AnchorKeyPair
-}): Promise<{ requestEncXwingPubkey: string; sigEs384: string; sigMldsa87: string }> {
-    const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+}): Promise<{ requestEncAlg: string; requestEncPubkey: string; sigEs384: string; sigMldsa87: string }> {
+    const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
     secretKey.fill(0)
     const sig = await signPubkeyBundleHybrid(
         params.anchor,
-        pubkeyBundlePayload(params.userId, publicKeyB64, params.anchor)
+        pubkeyBundlePayload(params.userId, TRANSPORT_ALG, publicKeyB64, params.anchor)
     )
 
-    return { requestEncXwingPubkey: publicKeyB64, ...sig }
+    return { requestEncAlg: TRANSPORT_ALG, requestEncPubkey: publicKeyB64, ...sig }
 }
 
 async function bundleSignatureValid(bundle: V2PubkeyBundle, anchor: AnchorKeyPair): Promise<boolean> {
-    if (bundle.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
+    if (bundle.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION || bundle.requestEncAlg !== TRANSPORT_ALG) {
         return false
     }
 
     const body = pubkeyBundlePayloadCanonicalBody(
-        pubkeyBundlePayload(bundle.userId, bundle.requestEncXwingPubkey, anchor)
+        pubkeyBundlePayload(bundle.userId, bundle.requestEncAlg, bundle.requestEncPubkey, anchor)
     )
 
     return verifyHybridSignature(

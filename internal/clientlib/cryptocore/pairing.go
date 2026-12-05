@@ -100,15 +100,15 @@ func (p *PairingInvite) AcceptHello(hello *protocolv2.PairingHello) error {
 		return err
 	}
 
-	sigP256, err := utils.DecodeBase64URLCanonical(hello.SignatureP256)
+	sigEs384, err := utils.DecodeBase64URLCanonical(hello.SignatureEs384)
 	if err != nil {
-		return fmt.Errorf("invalid hello P-256 signature: %w", err)
+		return fmt.Errorf("invalid hello ES384 signature: %w", err)
 	}
-	sigMldsa65, err := utils.DecodeBase64URLCanonical(hello.SignatureMldsa65)
+	sigMldsa87, err := utils.DecodeBase64URLCanonical(hello.SignatureMldsa87)
 	if err != nil {
-		return fmt.Errorf("invalid hello ML-DSA-65 signature: %w", err)
+		return fmt.Errorf("invalid hello ML-DSA-87 signature: %w", err)
 	}
-	err = protocolv2.VerifyPairingHelloSignatures(keys, &transcript, sigP256, sigMldsa65)
+	err = protocolv2.VerifyPairingHelloSignatures(keys, &transcript, sigEs384, sigMldsa87)
 	if err != nil {
 		return fmt.Errorf("the hello's signatures are invalid: %w", err)
 	}
@@ -338,8 +338,8 @@ func (j *PairingJoin) Hello(keys devicekeys.DeviceKeys, credentialID string, dev
 		return nil, errors.New("a hello was already sent for this pairing session")
 	}
 
-	hello.SignatureP256 = sigs.P256
-	hello.SignatureMldsa65 = sigs.MLDSA65
+	hello.SignatureEs384 = sigs.ES384
+	hello.SignatureMldsa87 = sigs.MLDSA87
 	hello.MAC = base64.RawURLEncoding.EncodeToString(protocolv2.PairingHelloMAC(j.macKey, &transcript))
 
 	_, err = hello.Validate()

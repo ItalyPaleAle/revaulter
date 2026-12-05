@@ -179,18 +179,18 @@ func TestAuthStorePasswordCanaryAndAllowedIPs(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				WrappedPrimaryKey:     "canary-1",
-				RequestEncXwingPubkey: "dGVzdC1tbGtlbS1wdWJrZXk",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				WrappedPrimaryKey:   "canary-1",
+				RequestEncPubkey:    "dGVzdC1tbGtlbS1wdWJrZXk",
+				PubkeyBundleVersion: 3,
 			})
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				WrappedPrimaryKey:     "canary-2",
-				RequestEncXwingPubkey: "dGVzdA",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				WrappedPrimaryKey:   "canary-2",
+				RequestEncPubkey:    "dGVzdA",
+				PubkeyBundleVersion: 3,
 			})
 			require.ErrorIs(t, err, ErrAlreadyFinalized)
 
@@ -232,9 +232,9 @@ func TestAuthStoreRegenerateRequestKey(t *testing.T) {
 			// RegenerateRequestKey requires the account to be active and ready;
 			// finalize the signup first.
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				RequestEncXwingPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				RequestEncPubkey:    "mlkem-pub",
+				PubkeyBundleVersion: 3,
 			})
 			require.NoError(t, err)
 
@@ -374,9 +374,9 @@ func TestAuthStoreUpdateDisplayName(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				RequestEncXwingPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				RequestEncPubkey:    "mlkem-pub",
+				PubkeyBundleVersion: 3,
 			})
 			require.NoError(t, err)
 
@@ -426,10 +426,10 @@ func TestAuthStoreUpdateCredentialWrappedKey(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				WrappedPrimaryKey:     "initial-key",
-				RequestEncXwingPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				WrappedPrimaryKey:   "initial-key",
+				RequestEncPubkey:    "mlkem-pub",
+				PubkeyBundleVersion: 3,
 			})
 			require.NoError(t, err)
 
@@ -498,10 +498,10 @@ func TestAuthStoreCredentialWrappedKeyEpochRotation(t *testing.T) {
 			require.NoError(t, err)
 
 			_, err = as.FinalizeSignup(ctx, FinalizeSignupInput{
-				UserID:                "user-1",
-				WrappedPrimaryKey:     "wrapped-1-v1",
-				RequestEncXwingPubkey: "mlkem-pub",
-				PubkeyBundleVersion:   3,
+				UserID:              "user-1",
+				WrappedPrimaryKey:   "wrapped-1-v1",
+				RequestEncPubkey:    "mlkem-pub",
+				PubkeyBundleVersion: 3,
 			})
 			require.NoError(t, err)
 
@@ -760,7 +760,7 @@ func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
 	runDBTest(t, func(t *testing.T, conn *DB) {
 		ctx := t.Context()
 
-		// Migrate to v6 (before X-Wing) and insert a legacy user row
+		// Migrate to v6 (before migration 7) and insert a legacy user row
 		err := RunMigrationsUpTo(ctx, conn, nil, 6)
 		require.NoError(t, err)
 		_, err = conn.Exec(ctx,
@@ -779,7 +779,7 @@ func TestMigrationReplacesRequestKeysOfEarlierReleases(t *testing.T) {
 		user, err := conn.AuthStore().GetUserByID(ctx, "ursula")
 		require.NoError(t, err)
 		require.NotNil(t, user)
-		assert.Empty(t, user.RequestEncXwingPubkey)
+		assert.Empty(t, user.RequestEncPubkey)
 		assert.Empty(t, user.PubkeyBundleSignatureEs384)
 		assert.Empty(t, user.PubkeyBundleSignatureMldsa87)
 		assert.EqualValues(t, 0, user.PubkeyBundleVersion)
@@ -812,7 +812,7 @@ func TestSetPubkeyBundle(t *testing.T) {
 			require.NoError(t, rErr)
 
 			// Rejects unfinalized users (ready = false)
-			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncPubkey: "req-1", PubkeyBundleVersion: 3})
 			require.ErrorIs(t, rErr, ErrUserNotFound)
 
 			_, rErr = as.FinalizeSignup(ctx, FinalizeSignupInput{UserID: "victor", PubkeyBundleVersion: 3})
@@ -820,25 +820,25 @@ func TestSetPubkeyBundle(t *testing.T) {
 
 			user, rErr := as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{
 				UserID:                       "victor",
-				RequestEncXwingPubkey:        "xwing-1",
+				RequestEncPubkey:             "req-1",
 				PubkeyBundleSignatureEs384:   "sig-es",
 				PubkeyBundleSignatureMldsa87: "sig-ml",
 				PubkeyBundleVersion:          3,
 			})
 			require.NoError(t, rErr)
-			assert.Equal(t, "xwing-1", user.RequestEncXwingPubkey)
+			assert.Equal(t, "req-1", user.RequestEncPubkey)
 			assert.Equal(t, "sig-es", user.PubkeyBundleSignatureEs384)
 			assert.Equal(t, "sig-ml", user.PubkeyBundleSignatureMldsa87)
 			assert.EqualValues(t, 3, user.PubkeyBundleVersion)
 
-			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncXwingPubkey: "xwing-2", PubkeyBundleVersion: 3})
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "victor", RequestEncPubkey: "req-2", PubkeyBundleVersion: 3})
 			require.ErrorIs(t, rErr, ErrPubkeyBundleAlreadySet)
 
 			user, rErr = as.GetUserByID(ctx, "victor")
 			require.NoError(t, rErr)
-			assert.Equal(t, "xwing-1", user.RequestEncXwingPubkey)
+			assert.Equal(t, "req-1", user.RequestEncPubkey)
 
-			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "nobody", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+			_, rErr = as.SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "nobody", RequestEncPubkey: "req-1", PubkeyBundleVersion: 3})
 			require.ErrorIs(t, rErr, ErrUserNotFound)
 
 			return nil, nil
@@ -851,20 +851,20 @@ func TestSetPubkeyBundle(t *testing.T) {
 				VALUES ('wendy', 'Wendy', 'disabled', 'wa-wendy', 'rk-wendy', true, 100, 200)`,
 		)
 		require.NoError(t, err)
-		_, err = conn.AuthStore().SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "wendy", RequestEncXwingPubkey: "xwing-1", PubkeyBundleVersion: 3})
+		_, err = conn.AuthStore().SetPubkeyBundle(ctx, SetPubkeyBundleInput{UserID: "wendy", RequestEncPubkey: "req-1", PubkeyBundleVersion: 3})
 		require.ErrorIs(t, err, ErrUserNotFound)
 
 		user, err := conn.AuthStore().GetUserByID(ctx, "wendy")
 		require.NoError(t, err)
 		require.NotNil(t, user)
-		assert.Empty(t, user.RequestEncXwingPubkey)
+		assert.Empty(t, user.RequestEncPubkey)
 	})
 }
 
 func TestUserHasRequestEncKey(t *testing.T) {
-	assert.True(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
+	assert.True(t, (&User{RequestEncPubkey: "req", PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
 
 	assert.False(t, (&User{PubkeyBundleVersion: protocolv2.PubkeyBundleVersion}).HasRequestEncKey())
-	assert.False(t, (&User{RequestEncXwingPubkey: "xwing", PubkeyBundleVersion: 2}).HasRequestEncKey())
+	assert.False(t, (&User{RequestEncPubkey: "req", PubkeyBundleVersion: 2}).HasRequestEncKey())
 	assert.False(t, (&User{}).HasRequestEncKey())
 }

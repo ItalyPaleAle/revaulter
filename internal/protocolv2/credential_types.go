@@ -1,37 +1,31 @@
 package protocolv2
 
 import (
-	"crypto/mldsa"
 	"crypto/mlkem"
 	"errors"
 	"fmt"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/italypaleale/revaulter/internal/mlkem768p256"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/utils"
 )
 
-// Credential types: a passkey is a WebAuthn credential, and a device is a native app's Secure Enclave keys, added by pairing
+// Credential types: a passkey is a WebAuthn credential, and a device is a native app's keys, added by pairing
 const (
 	CredentialTypePasskey = "passkey"
 	CredentialTypeDevice  = "device"
 )
 
-// Fixed sizes of device credential keys, signatures, and IDs
+// Fixed sizes of device credential keys, ciphertexts, and IDs
 const (
-	// P256PublicKeySize is the length of an uncompressed SEC 1 P-256 point, CryptoKit's x963Representation
-	P256PublicKeySize = 65
-	// P256SignatureSize is the length of a raw r||s P-256 signature, CryptoKit's rawRepresentation (ASN.1-DER is rejected)
-	P256SignatureSize = 64
+	// P384PublicKeySize is the length of an uncompressed SEC 1 P-384 point, CryptoKit's x963Representation
+	P384PublicKeySize = 97
 
-	MLDSA65PublicKeySize = mldsa.MLDSA65PublicKeySize // 1952
-	MLDSA65SignatureSize = mldsa.MLDSA65SignatureSize // 3309
+	MLKEM1024EncapsulationKeySize = mlkem.EncapsulationKeySize1024 // 1568
 
-	MLKEM768EncapsulationKeySize = mlkem.EncapsulationKeySize768 // 1184
-
-	// DeviceKEMCiphertextSize is the length of a device envelope's MLKEM768-P256 ciphertext
-	DeviceKEMCiphertextSize = mlkem768p256.CiphertextSize // 1153
+	// DeviceKEMCiphertextSize is the length of a device envelope's MLKEM1024-P384 ciphertext
+	DeviceKEMCiphertextSize = mlkem1024p384.CiphertextSize // 1665
 
 	// DeviceCredentialIDSize is the length of the random credential ID a device generates when pairing
 	DeviceCredentialIDSize = 16

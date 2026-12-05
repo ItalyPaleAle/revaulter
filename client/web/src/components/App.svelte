@@ -266,7 +266,7 @@ async function checkStoredKeys() {
         }
         localAnchorFingerprint = fingerprint
 
-        // Backfill the v3 X-Wing pubkey bundle for accounts created before v3
+        // Backfill the v3 pubkey bundle for accounts created before v3
         if (session && session.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
             // Verify the server's anchor matches ours before publishing a key under it
             if (serverFingerprint !== fingerprint) {
@@ -277,7 +277,8 @@ async function checkStoredKeys() {
             const signed = await signRequestEncKeyBundle({ userId, primaryKey: pk, anchor })
             try {
                 await v2SetPubkeyBundle({
-                    requestEncXwingPubkey: signed.requestEncXwingPubkey,
+                    requestEncAlg: signed.requestEncAlg,
+                    requestEncPubkey: signed.requestEncPubkey,
                     pubkeyBundleSignatureEs384: signed.sigEs384,
                     pubkeyBundleSignatureMldsa87: signed.sigMldsa87,
                     pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,

@@ -287,8 +287,8 @@ type PairingHello struct {
 	DeviceName       string           `json:"deviceName"`
 	CredentialID     string           `json:"credentialId"`
 	PublicKeys       DevicePublicKeys `json:"publicKeys"`
-	SignatureP256    string           `json:"signatureP256"`
-	SignatureMldsa65 string           `json:"signatureMldsa65"`
+	SignatureEs384   string           `json:"signatureEs384"`
+	SignatureMldsa87 string           `json:"signatureMldsa87"`
 	MAC              string           `json:"mac"`
 }
 
@@ -310,12 +310,12 @@ func (h *PairingHello) Validate() (*ParsedDevicePublicKeys, error) {
 		return nil, err
 	}
 
-	_, err = decodeBase64Field("signatureP256", h.SignatureP256, P256SignatureSize)
+	_, err = decodeBase64Field("signatureEs384", h.SignatureEs384, ES384SignatureSize)
 	if err != nil {
 		return nil, err
 	}
 
-	_, err = decodeBase64Field("signatureMldsa65", h.SignatureMldsa65, MLDSA65SignatureSize)
+	_, err = decodeBase64Field("signatureMldsa87", h.SignatureMldsa87, MLDSA87SignatureSize)
 	if err != nil {
 		return nil, err
 	}
@@ -337,10 +337,10 @@ type PairingTranscript struct {
 	AnchorFingerprint string `key:"anchorFingerprint"`
 	CredentialID      string `key:"credentialId"`
 	DeviceName        string `key:"deviceName"`
-	SignP256          string `key:"signP256"`
-	KaP256            string `key:"kaP256"`
-	SignMldsa65       string `key:"signMldsa65"`
-	KemMlkem768       string `key:"kemMlkem768"`
+	SignEs384         string `key:"signEs384"`
+	KaP384            string `key:"kaP384"`
+	SignMldsa87       string `key:"signMldsa87"`
+	KemMlkem1024      string `key:"kemMlkem1024"`
 	V                 int64  `key:"v"`
 }
 
@@ -354,10 +354,10 @@ func NewPairingTranscript(server string, userID string, sessionID string, anchor
 		AnchorFingerprint: anchorFingerprint,
 		CredentialID:      hello.CredentialID,
 		DeviceName:        hello.DeviceName,
-		SignP256:          hello.PublicKeys.SignP256,
-		KaP256:            hello.PublicKeys.KaP256,
-		SignMldsa65:       hello.PublicKeys.SignMldsa65,
-		KemMlkem768:       hello.PublicKeys.KemMlkem768,
+		SignEs384:         hello.PublicKeys.SignEs384,
+		KaP384:            hello.PublicKeys.KaP384,
+		SignMldsa87:       hello.PublicKeys.SignMldsa87,
+		KemMlkem1024:      hello.PublicKeys.KemMlkem1024,
 		V:                 PairingVersion,
 	}
 }
@@ -393,7 +393,7 @@ func VerifyPairingHelloMAC(macKey []byte, t *PairingTranscript, mac []byte) erro
 
 // VerifyPairingHelloSignatures checks that both of the device's signing keys signed the transcript
 // Both the server and the existing client run this check
-func VerifyPairingHelloSignatures(keys *ParsedDevicePublicKeys, t *PairingTranscript, sigP256 []byte, sigMldsa65 []byte) error {
+func VerifyPairingHelloSignatures(keys *ParsedDevicePublicKeys, t *PairingTranscript, sigEs384 []byte, sigMldsa87 []byte) error {
 	if t.V != PairingVersion {
 		return fmt.Errorf("unsupported pairing version %d", t.V)
 	}
@@ -402,7 +402,7 @@ func VerifyPairingHelloSignatures(keys *ParsedDevicePublicKeys, t *PairingTransc
 		return err
 	}
 
-	return verifyDeviceSignatures(keys, CanonicalPairingHelloMessage(t), sigP256, sigMldsa65)
+	return verifyDeviceSignatures(keys, CanonicalPairingHelloMessage(t), sigEs384, sigMldsa87)
 }
 
 // PairingNoncePayload is what the existing client MACs after accepting a hello

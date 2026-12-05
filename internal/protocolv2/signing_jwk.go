@@ -15,7 +15,7 @@ import (
 )
 
 // ECP256SigningJWK is the public JWK format for a published ES256 signing key
-// Unlike ECP256PublicJWK (used for ephemeral transport keys) this permits the optional JWA metadata fields since published keys are long-lived and clients may legitimately set them
+// It permits optional JWA metadata fields since published keys are long-lived and clients may legitimately set them
 type ECP256SigningJWK struct {
 	Kty string `json:"kty"`
 	Crv string `json:"crv"`
@@ -53,12 +53,12 @@ func (j *ECP256SigningJWK) ValidateSigningKey() error {
 
 	// Decode and length-check the coordinates here rather than relying on the caller having invoked ToECDHPublicKey first
 	// Thumbprint() builds its canonical JSON by string concatenation, so it must never see a value containing JSON-significant characters
-	_, err := decodeB64URL256(j.X)
+	_, err := utils.DecodeBase64URL256(j.X)
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'x': %w", err)
 	}
 
-	_, err = decodeB64URL256(j.Y)
+	_, err = utils.DecodeBase64URL256(j.Y)
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'y': %w", err)
 	}
@@ -69,12 +69,12 @@ func (j *ECP256SigningJWK) ValidateSigningKey() error {
 // ToECDHPublicKey converts the signing JWK into a *ecdh.PublicKey (P-256)
 // This also serves as the canonical on-curve check
 func (j *ECP256SigningJWK) ToECDHPublicKey() (*ecdh.PublicKey, error) {
-	x, err := decodeB64URL256(j.X)
+	x, err := utils.DecodeBase64URL256(j.X)
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWK 'x': %w", err)
 	}
 
-	y, err := decodeB64URL256(j.Y)
+	y, err := utils.DecodeBase64URL256(j.Y)
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWK 'y': %w", err)
 	}

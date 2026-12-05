@@ -6,7 +6,7 @@ import { describe, it } from 'vitest'
 import {
     computeSigningKeyThumbprint,
     deriveOperationKeyBytes,
-    deriveRequestEncXwingKeyPair,
+    deriveRequestEncKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     signingJwkToPem,
@@ -115,7 +115,7 @@ async function derivationVectors() {
 
     const out = []
     for (const tc of cases) {
-        const { secretKey, publicKeyB64 } = await deriveRequestEncXwingKeyPair({
+        const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({
             userId: tc.userId,
             primaryKey: tc.primaryKey,
         })
@@ -147,7 +147,7 @@ async function derivationVectors() {
             name: tc.name,
             userId: tc.userId,
             primaryKey: bytesToBase64Url(tc.primaryKey),
-            requestEncXwingPublicKey: publicKeyB64,
+            requestEncPublicKey: publicKeyB64,
             operationKeys,
             signingKeys,
         })

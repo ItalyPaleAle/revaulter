@@ -4,7 +4,7 @@ import { eddsa } from '@noble/curves/abstract/edwards.js'
 import { mapHashToField } from '@noble/curves/abstract/modular.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { p256 } from '@noble/curves/nist.js'
-import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
 import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
 import { deriveMlDsaKeyPair, isMlDsaSigningAlgorithm, mlDsaSigningJwkToSpki, signMessageMlDsa } from '$lib/crypto-mldsa'
 import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
@@ -13,11 +13,11 @@ import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } 
 import type { Argon2idCost, V2RequestPayloadInner, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
 
 /** Mirrors internal/protocolv2.TransportAlg */
-export const TRANSPORT_ALG = 'xwing+a256gcm'
+export const TRANSPORT_ALG = 'mlkem1024p384+a256gcm'
 
-export const XWING_SEED_SIZE = 32
-export const XWING_PUBLIC_KEY_SIZE = 1216
-export const XWING_CIPHERTEXT_SIZE = 1120
+export const MLKEM1024_P384_SEED_SIZE = 32
+export const MLKEM1024_P384_PUBLIC_KEY_SIZE = 1665
+export const MLKEM1024_P384_CIPHERTEXT_SIZE = 1665
 const ENVELOPE_NONCE_SIZE = 12
 const ENVELOPE_TAG_SIZE = 16
 
@@ -30,8 +30,8 @@ function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphe
     ciphertext: Uint8Array
 } {
     const kemCiphertext = decodeEnvelopeField(env.kemCiphertext, 'KEM ciphertext')
-    if (kemCiphertext.length !== XWING_CIPHERTEXT_SIZE) {
-        throw new Error(`Invalid envelope: the KEM ciphertext must be ${XWING_CIPHERTEXT_SIZE} bytes`)
+    if (kemCiphertext.length !== MLKEM1024_P384_CIPHERTEXT_SIZE) {
+        throw new Error(`Invalid envelope: the KEM ciphertext must be ${MLKEM1024_P384_CIPHERTEXT_SIZE} bytes`)
     }
 
     const nonce = decodeEnvelopeField(env.nonce, 'nonce')
@@ -66,25 +66,27 @@ function decodeEnvelopeField(value: string, name: string): Uint8Array {
     }
 }
 
-/** Decodes and validates a canonical base64url X-Wing public key (FIPS 203 ML-KEM-768 check and non-low-order X25519, matching internal/xwing.NewPublicKey) */
-export function decodeXwingPublicKey(publicKeyB64: string): Uint8Array {
+/** Decodes and validates a canonical base64url MLKEM1024-P384 public key (FIPS 203 ML-KEM-1024 check and uncompressed on-curve P-384 point, matching internal/mlkem1024p384.NewPublicKey) */
+export function decodeMlkem1024P384PublicKey(publicKeyB64: string): Uint8Array {
     let publicKey: Uint8Array
     try {
         publicKey = canonicalBase64UrlToBytes(publicKeyB64 ?? '')
     } catch {
-        throw new Error('Invalid X-Wing public key: it is not encoded as base64url')
+        throw new Error('Invalid MLKEM1024-P384 public key: it is not encoded as base64url')
     }
 
-    if (publicKey.length !== XWING_PUBLIC_KEY_SIZE) {
-        throw new Error(`Invalid X-Wing public key: it must be ${XWING_PUBLIC_KEY_SIZE} bytes`)
+    if (publicKey.length !== MLKEM1024_P384_PUBLIC_KEY_SIZE) {
+        throw new Error(`Invalid MLKEM1024-P384 public key: it must be ${MLKEM1024_P384_PUBLIC_KEY_SIZE} bytes`)
     }
 
-    // Noble validates both key halves during encapsulate regardless of randomness, so run a dummy encapsulate and discard the secret
+    // Noble validates both key halves during encapsulate, using scalar 1 for the P-384 candidate
     try {
-        const { sharedSecret } = ml_kem768_x25519.encapsulate(publicKey, new Uint8Array(64))
+        const dummyRand = new Uint8Array(80)
+        dummyRand[79] = 1
+        const { sharedSecret } = ml_kem1024_p384.encapsulate(publicKey, dummyRand)
         sharedSecret.fill(0)
     } catch {
-        throw new Error('Invalid X-Wing public key: it is not a valid ML-KEM-768 and X25519 key')
+        throw new Error('Invalid MLKEM1024-P384 public key: it is not a valid ML-KEM-1024 and P-384 key')
     }
 
     return publicKey
@@ -106,14 +108,14 @@ async function deriveEnvelopeAesKey(sharedSecret: Uint8Array, hkdfInfo: string):
     )
 }
 
-/** Encrypts the response payload to the client's ephemeral X-Wing transport key, bound to the request state */
+/** Encrypts the response payload to the client's ephemeral MLKEM1024-P384 transport key, bound to the request state */
 export async function encryptTransportEnvelope(
     state: string,
     clientTransportKey: string,
     plaintext: Uint8Array,
     aad?: Uint8Array
 ): Promise<V2ResponseEnvelope> {
-    const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(decodeXwingPublicKey(clientTransportKey))
+    const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(decodeMlkem1024P384PublicKey(clientTransportKey))
 
     let aesKey: CryptoKey
     try {
@@ -143,7 +145,7 @@ export async function encryptTransportEnvelope(
     }
 }
 
-/** Decrypts a response envelope using the client's 32-byte X-Wing transport seed and request state */
+/** Decrypts a response envelope using the client's 32-byte MLKEM1024-P384 transport seed and request state */
 export async function decryptTransportEnvelope(
     state: string,
     transportSecretKey: Uint8Array,
@@ -154,7 +156,7 @@ export async function decryptTransportEnvelope(
         throw new Error(`Unsupported transportAlg: ${env.transportAlg}`)
     }
     const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(env)
-    const sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, transportSecretKey)
+    const sharedSecret = ml_kem1024_p384.decapsulate(kemCiphertext, transportSecretKey)
 
     let aesKey: CryptoKey
     try {
@@ -514,33 +516,35 @@ class InfoObj {
     }
 }
 
-/** Derives the 32-byte X-Wing request-encryption seed from the primary key; caller must zero it */
-async function deriveRequestEncXwingSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
+/** Derives the 32-byte MLKEM1024-P384 request-encryption seed from the primary key; caller must zero it */
+async function deriveRequestEncSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
-    const info = new TextEncoder().encode(`revaulter/v2/requestEncXwingKey\nuserId=${params.userId}\nv=1`)
+    const info = new TextEncoder().encode(
+        `revaulter/v2/requestEncKey\nalg=MLKEM1024-P384\nuserId=${params.userId}\nv=1`
+    )
 
     const seedBits = await crypto.subtle.deriveBits(
         { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
         ikm,
-        XWING_SEED_SIZE * 8
+        MLKEM1024_P384_SEED_SIZE * 8
     )
 
     return new Uint8Array(seedBits)
 }
 
 /**
- * Derives the user's deterministic X-Wing request-encryption keypair from the primary key
+ * Derives the user's deterministic MLKEM1024-P384 request-encryption keypair from the primary key
  * Callers must zero `secretKey` when done
  */
-export async function deriveRequestEncXwingKeyPair(params: {
+export async function deriveRequestEncKeyPair(params: {
     userId: string
     primaryKey: Uint8Array
 }): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
-    const seed = await deriveRequestEncXwingSeed(params)
+    const seed = await deriveRequestEncSeed(params)
 
     // keygen returns a copy of seed as secretKey, so zero our local seed
     try {
-        const { secretKey, publicKey } = ml_kem768_x25519.keygen(seed)
+        const { secretKey, publicKey } = ml_kem1024_p384.keygen(seed)
         return {
             secretKey,
             publicKeyB64: bytesToBase64Url(publicKey),
@@ -582,7 +586,7 @@ function parseRequestPayloadInner(plain: ArrayBuffer): V2RequestPayloadInner {
     }
 }
 
-/** Decrypts a request payload envelope with the user's X-Wing request key */
+/** Decrypts a request payload envelope with the user's MLKEM1024-P384 request key */
 export async function decryptRequestPayload(params: {
     userId: string
     primaryKey: Uint8Array
@@ -593,14 +597,14 @@ export async function decryptRequestPayload(params: {
 }): Promise<V2RequestPayloadInner> {
     const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(params)
 
-    const seed = await deriveRequestEncXwingSeed({
+    const seed = await deriveRequestEncSeed({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
     let aesKey: CryptoKey
     let sharedSecret: Uint8Array | undefined
     try {
-        sharedSecret = ml_kem768_x25519.decapsulate(kemCiphertext, seed)
+        sharedSecret = ml_kem1024_p384.decapsulate(kemCiphertext, seed)
         aesKey = await deriveEnvelopeAesKey(sharedSecret, 'revaulter/v2/request-enc')
     } finally {
         seed.fill(0)
@@ -616,7 +620,7 @@ export async function decryptRequestPayload(params: {
     const inner = parseRequestPayloadInner(plain)
 
     // The response is encrypted to this key, so check it before the user approves the request
-    decodeXwingPublicKey(inner.clientTransportKey)
+    decodeMlkem1024P384PublicKey(inner.clientTransportKey)
 
     return inner
 }

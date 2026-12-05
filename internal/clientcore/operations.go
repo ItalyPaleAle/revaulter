@@ -168,7 +168,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	// Build AAD from plaintext metadata
 	aad := BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
 
-	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.Xwing, innerPayload, aad)
+	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.RequestEnc, innerPayload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt request payload: %w", err)
 	}

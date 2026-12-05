@@ -499,7 +499,7 @@ To print only one format, set `REVAULTER_VERIFICATION_CODE` to `emoji` or `text`
 When you run `revaulter-cli encrypt`, `decrypt`, or `sign`, the CLI:
 
 1. Fetches the user's public encryption key from the server, and checks that it's signed by the user's anchor
-2. Generates a new X-Wing (ML-KEM-768 + X25519) key pair, which the browser encrypts the response to
+2. Generates a new MLKEM1024-P384 (ML-KEM-1024 + P-384) key pair, which the browser encrypts the response to
 3. Encrypts the request payload end-to-end to the user's public key, together with a random verification code
 4. Submits the encrypted request to the server
 5. Long-polls for the result, authenticating with the result token the server returned in step 4

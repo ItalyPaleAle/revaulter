@@ -54,45 +54,45 @@ func NewDeviceKeys(keys devicekeys.DeviceKeys) *DeviceKeys {
 	return &DeviceKeys{keys: keys}
 }
 
-func (d *DeviceKeys) publicKey(pick func(signP256, kaP256, signMldsa65, kemMlkem768 string) string) ([]byte, error) {
+func (d *DeviceKeys) publicKey(pick func(signEs384, kaP384, signMldsa87, kemMlkem1024 string) string) ([]byte, error) {
 	pub, err := d.keys.PublicKeys()
 	if err != nil {
 		return nil, err
 	}
 
-	return base64.RawURLEncoding.DecodeString(pick(pub.SignP256, pub.KaP256, pub.SignMldsa65, pub.KemMlkem768))
+	return base64.RawURLEncoding.DecodeString(pick(pub.SignEs384, pub.KaP384, pub.SignMldsa87, pub.KemMlkem1024))
 }
 
-func (d *DeviceKeys) SignP256PublicKey() ([]byte, error) {
+func (d *DeviceKeys) SignES384PublicKey() ([]byte, error) {
 	return d.publicKey(func(k, _, _, _ string) string { return k })
 }
 
-func (d *DeviceKeys) KaP256PublicKey() ([]byte, error) {
+func (d *DeviceKeys) KaP384PublicKey() ([]byte, error) {
 	return d.publicKey(func(_, k, _, _ string) string { return k })
 }
 
-func (d *DeviceKeys) SignMLDSA65PublicKey() ([]byte, error) {
+func (d *DeviceKeys) SignMLDSA87PublicKey() ([]byte, error) {
 	return d.publicKey(func(_, _, k, _ string) string { return k })
 }
 
-func (d *DeviceKeys) KemMLKEM768PublicKey() ([]byte, error) {
+func (d *DeviceKeys) KemMLKEM1024PublicKey() ([]byte, error) {
 	return d.publicKey(func(_, _, _, k string) string { return k })
 }
 
-func (d *DeviceKeys) SignP256(message []byte) ([]byte, error) {
-	return d.keys.SignP256(message)
+func (d *DeviceKeys) SignES384(message []byte) ([]byte, error) {
+	return d.keys.SignES384(message)
 }
 
-func (d *DeviceKeys) SignMLDSA65(message []byte) ([]byte, error) {
-	return d.keys.SignMLDSA65(message)
+func (d *DeviceKeys) SignMLDSA87(message []byte) ([]byte, error) {
+	return d.keys.SignMLDSA87(message)
 }
 
-func (d *DeviceKeys) ECDH(ephemeralPublicKey []byte) ([]byte, error) {
-	return d.keys.ECDH(ephemeralPublicKey)
+func (d *DeviceKeys) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
+	return d.keys.ECDHP384(ephemeralPublicKey)
 }
 
-func (d *DeviceKeys) Decapsulate(ciphertext []byte) ([]byte, error) {
-	return d.keys.Decapsulate(ciphertext)
+func (d *DeviceKeys) DecapsulateMLKEM1024(ciphertext []byte) ([]byte, error) {
+	return d.keys.DecapsulateMLKEM1024(ciphertext)
 }
 
 // Transport implements mobile.Transport using net/http and records canceled request IDs
