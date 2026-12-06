@@ -10,6 +10,7 @@ import SigningKeysTab from '$components/SigningKeysTab.svelte'
 import UserTab from '$components/UserTab.svelte'
 
 import { appVersion } from '$lib/app-version'
+import { type SettingsTab, settingsTabSections, settingsTabs } from '$lib/settings-tabs'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
@@ -19,9 +20,9 @@ import type {
     V2RequestOIDCIssuer,
 } from '$lib/v2-types'
 
-type SettingsTab = 'user' | 'request-auth' | 'ip-restrictions' | 'password' | 'passkeys' | 'signing-keys' | 'audit-log'
-
 interface Props {
+    activeTab: SettingsTab
+    onSelectTab: (tab: SettingsTab) => void
     userId: string
     displayName: string
     requestKey: string
@@ -64,6 +65,8 @@ interface Props {
 }
 
 let {
+    activeTab,
+    onSelectTab,
     userId,
     displayName,
     requestKey,
@@ -99,32 +102,29 @@ let {
     onDeleteSigningKey,
 }: Props = $props()
 
-let activeTab = $state<SettingsTab>('user')
 let mobileMenuOpen = $state(false)
+let previousTab: SettingsTab | null = null
 
-function setActiveTab(val: SettingsTab) {
-    activeTab = val
+// The tab comes from the URL, so it can also change through the browser's back and forward buttons
+// Clear the previous tab's messages whenever it changes, so they don't show up on another tab
+$effect(() => {
+    const tab = activeTab
+    const changed = previousTab !== null && previousTab !== tab
+    previousTab = tab
+    if (!changed) {
+        return
+    }
     mobileMenuOpen = false
     error = null
     success = null
+})
+
+function selectTab(tab: SettingsTab) {
+    mobileMenuOpen = false
+    onSelectTab(tab)
 }
 
-const tabSections: { id: SettingsTab; label: string; icon: string }[][] = [
-    [
-        { id: 'user', label: 'User', icon: 'user' },
-        { id: 'passkeys', label: 'Passkeys', icon: 'shield' },
-        { id: 'password', label: 'Password', icon: 'lock-closed' },
-    ],
-    [{ id: 'signing-keys', label: 'Signing keys', icon: 'lock-keyhole' }],
-    [
-        { id: 'request-auth', label: 'Request auth', icon: 'key-round' },
-        { id: 'ip-restrictions', label: 'Firewall', icon: 'brick-wall-shield' },
-    ],
-    [{ id: 'audit-log', label: 'Audit logs', icon: 'scroll-text' }],
-]
-
-const allTabs = tabSections.flat()
-let activeTabMeta = $derived(allTabs.find((tab) => tab.id === activeTab) ?? allTabs[0])
+let activeTabMeta = $derived(settingsTabs.find((tab) => tab.id === activeTab) ?? settingsTabs[0])
 const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ? appVersion : `v${appVersion}`
 
 // Classes for a menu item, shared by the mobile dropdown and the icon rail
@@ -159,7 +159,7 @@ function tabStateClass(id: SettingsTab): string {
                 aria-label="Settings"
                 class="mt-2 flex flex-col rounded-xl border border-neutral-200 bg-white p-3 md:hidden dark:border-neutral-800 dark:bg-neutral-900"
             >
-                {#each tabSections as section, sectionIdx (sectionIdx)}
+                {#each settingsTabSections as section, sectionIdx (sectionIdx)}
                     <div
                         class={`flex flex-col gap-0.5 ${sectionIdx > 0 ? 'mt-2 border-t border-neutral-200 pt-2 dark:border-neutral-800' : ''}`}
                     >
@@ -168,7 +168,8 @@ function tabStateClass(id: SettingsTab): string {
                                 variant="unstyled"
                                 size="none"
                                 class={`flex w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition ${tabStateClass(tab.id)}`}
-                                onclick={() => setActiveTab(tab.id)}
+                                ariaCurrent={activeTab === tab.id ? 'page' : undefined}
+                                onclick={() => selectTab(tab.id)}
                             >
                                 <Icon icon={tab.icon} title="" size="3.5" />
                                 {tab.label}
@@ -184,7 +185,7 @@ function tabStateClass(id: SettingsTab): string {
             aria-label="Settings"
             class="hidden flex-col items-center rounded-xl border border-neutral-200 bg-white p-1.5 md:flex dark:border-neutral-800 dark:bg-neutral-900"
         >
-            {#each tabSections as section, sectionIdx (sectionIdx)}
+            {#each settingsTabSections as section, sectionIdx (sectionIdx)}
                 <div
                     class={`flex flex-col items-center gap-1 ${sectionIdx > 0 ? 'mt-1.5 border-t border-neutral-200 pt-1.5 dark:border-neutral-800' : ''}`}
                 >
@@ -195,7 +196,8 @@ function tabStateClass(id: SettingsTab): string {
                                 size="icon"
                                 class={tabStateClass(tab.id)}
                                 ariaLabel={tab.label}
-                                onclick={() => setActiveTab(tab.id)}
+                                ariaCurrent={activeTab === tab.id ? 'page' : undefined}
+                                onclick={() => selectTab(tab.id)}
                             >
                                 <Icon icon={tab.icon} title="" size="4" />
                             </Button>
@@ -237,7 +239,7 @@ function tabStateClass(id: SettingsTab): string {
                 {onAddRequestOIDCIssuer}
                 {onDeleteRequestOIDCIssuer}
             />
-        {:else if activeTab === 'ip-restrictions'}
+        {:else if activeTab === 'firewall'}
             <FirewallTab
                 {allowedIpsText}
                 {busy}
@@ -269,7 +271,7 @@ function tabStateClass(id: SettingsTab): string {
                 {onUnpublishSigningKey}
                 {onDeleteSigningKey}
             />
-        {:else if activeTab === 'audit-log'}
+        {:else if activeTab === 'audit-logs'}
             <AuditLogTab />
         {/if}
         {#if error}

@@ -50,7 +50,11 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
 
         // Copy the command that pins the anchor fingerprint from the User tab
         // It's shown only once the browser has checked the keys the server stores against the passkey
-        await page.locator('nav button', { hasText: 'User' }).click()
+        const userTab = page
+            .getByRole('navigation', { name: 'Settings' })
+            .getByRole('button', { name: 'User', exact: true })
+        await userTab.click()
+        await expect(userTab).toHaveAttribute('aria-current', 'page')
         const trustCommand = await page.getByTestId('cli-trust-command').textContent()
         expect(trustCommand).toContain(`--user-id ${auth.session.userId}`)
         await page.getByRole('button', { name: 'Close settings' }).click()

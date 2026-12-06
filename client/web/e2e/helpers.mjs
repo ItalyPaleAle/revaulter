@@ -247,8 +247,13 @@ export async function openSettings(page) {
 
 export async function openSettingsTab(page, tabName) {
     await openSettings(page)
-    // Tab buttons have accessible name like "User User" (icon title + text), so use text selector
-    await page.locator('nav button', { hasText: tabName }).click()
+    // On wide screens the menu shows icons only, so find each tab by its accessible name
+    const tabButton = page
+        .getByRole('navigation', { name: 'Settings' })
+        .getByRole('button', { name: tabName, exact: true })
+    await tabButton.click()
+    // Tabs switch through the URL, so wait until the tab is shown before interacting with it
+    await expect(tabButton).toHaveAttribute('aria-current', 'page')
 }
 
 export async function openAllowedIPs(page) {

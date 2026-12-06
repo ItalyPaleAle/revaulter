@@ -667,8 +667,9 @@ test('regenerating the request key invalidates the old public key endpoint', asy
 
         expect(newKey).not.toBe(oldKey)
 
+        // The old key is no longer valid, so it's rejected like any other invalid credential
         const oldKeyResponse = await fetchRequestPubkey(request, oldKey)
-        expect(oldKeyResponse.status).toBe(404)
+        expect(oldKeyResponse.status).toBe(401)
 
         const newKeyResponse = await fetchRequestPubkey(request, newKey)
         expect(newKeyResponse.status).toBe(200)

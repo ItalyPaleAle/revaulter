@@ -11,6 +11,7 @@ import SettingsRoute from '$components/SettingsRoute.svelte'
 
 import { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import { setReadyViewContext } from '$lib/ready-context'
+import { defaultSettingsTab, isSettingsTab, settingsTabPath } from '$lib/settings-tabs'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
     DerivedSigningKey,
@@ -197,7 +198,29 @@ setReadyViewContext({
 
 const routes = {
     '/': PendingApprovalsView,
-    '/settings': SettingsRoute,
+    // Settings without a tab opens the default one, so each tab has a single URL
+    '/settings': wrap({
+        component: SettingsRoute,
+        conditions: [
+            () => {
+                void replace(settingsTabPath(defaultSettingsTab))
+                return false
+            },
+        ],
+    }),
+    // Unknown tabs go back to the list, like any other unknown path
+    '/settings/:tab': wrap({
+        component: SettingsRoute,
+        conditions: [
+            (detail) => {
+                if (isSettingsTab(detail.params?.tab)) {
+                    return true
+                }
+                void replace('/')
+                return false
+            },
+        ],
+    }),
     '*': wrap({
         component: PendingApprovalsView,
         conditions: [
@@ -214,7 +237,7 @@ let settingsPageOpen = $derived(router.location === '/settings' || router.locati
 
 async function openSettingsPage() {
     if (!settingsPageOpen) {
-        await push('/settings')
+        await push(settingsTabPath(defaultSettingsTab))
     }
 }
 
@@ -255,10 +278,10 @@ async function closeSettingsPage() {
                             ariaLabel="Close settings"
                             onclick={() => void closeSettingsPage()}
                         >
-                            <Icon icon="arrow-left" title="Back" size="4" />
+                            <Icon icon="x" title="Close" size="4" />
                         </Button>
                         <span class="pointer-events-none absolute top-full right-0 z-10 mt-2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-                            Back
+                            Close
                         </span>
                     </span>
                 {:else}

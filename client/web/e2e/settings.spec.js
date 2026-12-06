@@ -16,24 +16,20 @@ test.beforeEach(async ({ page, request }) => {
     await resetBrowserState(page)
 })
 
-test('settings page opens at /#/settings with sidebar tabs and footer links', async ({ page }) => {
+test('settings page opens at /#/settings/user with sidebar tabs and footer links', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
         await openSettings(page)
         const url = new URL(page.url())
         expect(url.pathname).toBe('/')
-        expect(url.hash).toBe('#/settings')
+        expect(url.hash).toBe('#/settings/user')
 
-        // Tab buttons are in the nav element
-        const nav = page.locator('nav')
-        await expect(nav.locator('button', { hasText: 'User' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Passkeys' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Password' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Signing keys' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Request auth' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Firewall' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Audit logs' })).toBeVisible()
+        // On wide screens the menu shows icons only, so tabs are found by their accessible name
+        const nav = page.getByRole('navigation', { name: 'Settings' })
+        for (const name of ['User', 'Passkeys', 'Password', 'Signing keys', 'Request auth', 'Firewall', 'Audit logs']) {
+            await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
+        }
 
         await expect(page.getByText(/^Revaulter\s+/)).toBeVisible()
         await expect(page.getByRole('link', { name: 'Documentation' })).toHaveAttribute(
@@ -49,22 +45,61 @@ test('settings page opens at /#/settings with sidebar tabs and footer links', as
     }
 })
 
+test('each settings tab has its own URL', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettings(page)
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
+
+        const nav = page.getByRole('navigation', { name: 'Settings' })
+        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
+
+        await nav.getByRole('button', { name: 'Firewall', exact: true }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/firewall')
+        await expect(page.getByText('Allowed IPs', { exact: true })).toBeVisible()
+
+        // Browser Back returns to the previous tab
+        await page.goBack()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
+
+        // Opening a tab's URL directly shows that tab
+        await page.evaluate(() => {
+            window.location.hash = '#/settings/audit-logs'
+        })
+        await expect(page.getByText('Audit log', { exact: true })).toBeVisible()
+
+        // Settings without a tab opens the default one
+        await page.evaluate(() => {
+            window.location.hash = '#/settings'
+        })
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/user')
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
 test('settings page navigates back to / and collapses menu on mobile', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
         await openSettings(page)
-        expect(new URL(page.url()).hash).toBe('#/settings')
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
         await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
 
         await page.setViewportSize({ width: 375, height: 667 })
         const menuToggle = page.getByRole('button', { name: 'Toggle settings menu' })
+        const nav = page.getByRole('navigation', { name: 'Settings' })
         await expect(menuToggle).toBeVisible()
-        await expect(page.locator('nav')).toBeHidden()
+        await expect(nav).toBeHidden()
         await menuToggle.click()
-        await expect(page.locator('nav')).toBeVisible()
-        await page.locator('nav button', { hasText: 'Passkeys' }).click()
-        await expect(page.locator('nav')).toBeHidden()
+        await expect(nav).toBeVisible()
+        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
+        await expect(nav).toBeHidden()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
 
         await page.getByRole('button', { name: 'Close settings' }).click()
         const closedUrl = new URL(page.url())
@@ -72,14 +107,14 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         expect(closedUrl.hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
 
-        // Browser Back from /#/settings also returns to /#/ and closes Settings
+        // Browser Back from /#/settings/user also returns to /#/ and closes Settings
         await openSettings(page)
-        expect(new URL(page.url()).hash).toBe('#/settings')
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
         await page.goBack()
         expect(new URL(page.url()).hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
 
-        // Unknown paths, including ones under /settings, go back to the list
+        // Unknown paths, including unknown settings tabs, go back to the list
         for (const hash of ['#/unknown', '#/settings/unknown']) {
             await page.evaluate((h) => {
                 window.location.hash = h
