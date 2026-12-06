@@ -109,6 +109,12 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         expect(closedUrl.hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
 
+        // The logo also closes Settings
+        await openSettings(page)
+        await page.getByRole('button', { name: 'Back to pending approvals' }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
         // Browser Back from /#/settings/user also returns to /#/ and closes Settings
         await openSettings(page)
         expect(new URL(page.url()).hash).toBe('#/settings/user')
