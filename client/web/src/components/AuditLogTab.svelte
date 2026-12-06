@@ -1,11 +1,25 @@
 <script lang="ts">
-import { formatDistanceToNowStrict } from 'date-fns'
+import { formatDistanceToNowStrict, isToday, isYesterday } from 'date-fns'
+import { SvelteSet } from 'svelte/reactivity'
 
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 
 import { v2AuditEvents } from '$lib/v2-api'
 import type { V2AuditEvent } from '$lib/v2-types'
+
+type AuditDayGroup = {
+    key: string
+    label: string
+    events: V2AuditEvent[]
+}
+
+type MetadataRow = {
+    key: string
+    label: string
+    value: string
+    mono: boolean
+}
 
 let auditEvents = $state<V2AuditEvent[]>([])
 let auditCursor = $state('')
@@ -16,6 +30,9 @@ let loaded = $state(false)
 let selectedEventType = $state('')
 let copiedId = $state<string | null>(null)
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+const expandedIds = new SvelteSet<string>()
+
+let dayGroups = $derived(groupByDay(auditEvents))
 
 async function copyToClipboard(value: string) {
     try {
@@ -66,6 +83,35 @@ const eventTypeOptions = [
     'signing_key.auto_store',
 ]
 
+// Labels for the metadata keys the server records
+// Keys not listed here are humanized from their camelCase name
+const metadataLabels: Record<string, string> = {
+    keyLabel: 'Key',
+    note: 'Note',
+    operation: 'Operation',
+    algorithm: 'Algorithm',
+    jwtIssuer: 'Token issuer',
+    jwtSubject: 'Token subject',
+    jwtId: 'Token ID',
+    published: 'Published',
+    hasProof: 'Publication proof',
+    pairingSessionId: 'Pairing session ID',
+    oldCount: 'Allowed IPs before',
+    newCount: 'Allowed IPs after',
+    reauthCredentialId: 'Confirmed with passkey',
+    requestKeyEnabled: 'Request key enabled',
+    requestOidcEnabled: 'OIDC tokens enabled',
+    issuerId: 'Issuer ID',
+    issuer: 'Issuer',
+    audience: 'Audience',
+    subject: 'Subject',
+    discovery: 'JWKS discovery',
+    reason: 'Reason',
+}
+
+// Metadata keys shown first in the details, in this order, because they identify what the event acted on
+const metadataPriority = ['keyLabel', 'note', 'operation', 'algorithm']
+
 $effect(() => {
     if (!loaded && !auditLoading) {
         loaded = true
@@ -98,7 +144,68 @@ function handleEventTypeChange(event: Event) {
     auditEvents = []
     auditCursor = ''
     auditHasMore = false
+    expandedIds.clear()
     void loadAuditEvents()
+}
+
+function toggleExpanded(id: string) {
+    if (expandedIds.has(id)) {
+        expandedIds.delete(id)
+    } else {
+        expandedIds.add(id)
+    }
+}
+
+function eventDate(entry: V2AuditEvent): Date {
+    return new Date(entry.createdAt * 1000)
+}
+
+// Groups events by local calendar day, keeping the order the server returned them in (newest first)
+function groupByDay(events: V2AuditEvent[]): AuditDayGroup[] {
+    const groups = new Map<string, AuditDayGroup>()
+    for (const entry of events) {
+        const date = eventDate(entry)
+        const key = Number.isNaN(date.getTime()) ? 'unknown' : date.toDateString()
+        let group = groups.get(key)
+        if (!group) {
+            group = { key, label: formatDayLabel(date), events: [] }
+            groups.set(key, group)
+        }
+        group.events.push(entry)
+    }
+    return [...groups.values()]
+}
+
+function formatDayLabel(date: Date): string {
+    if (Number.isNaN(date.getTime())) {
+        return 'Unknown date'
+    }
+    if (isToday(date)) {
+        return 'Today'
+    }
+    if (isYesterday(date)) {
+        return 'Yesterday'
+    }
+
+    const sameYear = date.getFullYear() === new Date().getFullYear()
+    return new Intl.DateTimeFormat(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: sameYear ? undefined : 'numeric',
+    }).format(date)
+}
+
+function formatTimeOfDay(unix: number): string {
+    const date = new Date(unix * 1000)
+    if (Number.isNaN(date.getTime())) {
+        return '-'
+    }
+
+    return new Intl.DateTimeFormat(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+    }).format(date)
 }
 
 function eventTypeLabel(eventType: string): string {
@@ -195,18 +302,22 @@ function metadataString(entry: V2AuditEvent, key: string): string {
     return value
 }
 
-function requestKeyLabel(entry: V2AuditEvent): string {
-    if (!entry.requestState) {
-        return ''
+// Facts shown under the event name, so most entries can be read without expanding them
+function summaryParts(entry: V2AuditEvent): string[] {
+    const parts: string[] = []
+    const keyLabel = metadataString(entry, 'keyLabel')
+    if (keyLabel) {
+        parts.push(`Key: ${keyLabel}`)
     }
-    return metadataString(entry, 'keyLabel')
-}
-
-function requestNote(entry: V2AuditEvent): string {
-    if (!entry.requestState) {
-        return ''
+    const note = metadataString(entry, 'note')
+    if (note) {
+        parts.push(`Note: ${note}`)
     }
-    return metadataString(entry, 'note')
+    parts.push(authMethodLabel(entry.authMethod))
+    if (entry.clientIp) {
+        parts.push(entry.clientIp)
+    }
+    return parts
 }
 
 function shortenId(id: string): string {
@@ -228,12 +339,61 @@ function resourceCopyTarget(entry: V2AuditEvent): { value: string; label: string
     }
     return null
 }
+
+function capitalize(value: string): string {
+    return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+function humanizeMetadataKey(key: string): string {
+    const label = metadataLabels[key]
+    if (label) {
+        return label
+    }
+
+    const words = key
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .toLowerCase()
+        .replace(/\bid\b/g, 'ID')
+    return capitalize(words)
+}
+
+function formatMetadataValue(value: unknown): string {
+    if (value === null || value === undefined) {
+        return ''
+    }
+    if (typeof value === 'boolean') {
+        return value ? 'Yes' : 'No'
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+        return String(value)
+    }
+    return JSON.stringify(value)
+}
+
+function metadataRows(entry: V2AuditEvent): MetadataRow[] {
+    const metadata = entry.metadata ?? {}
+    const keys = Object.keys(metadata).sort((a, b) => {
+        const ia = metadataPriority.indexOf(a)
+        const ib = metadataPriority.indexOf(b)
+        return (ia === -1 ? metadataPriority.length : ia) - (ib === -1 ? metadataPriority.length : ib)
+    })
+
+    const rows: MetadataRow[] = []
+    for (const key of keys) {
+        const value = formatMetadataValue(metadata[key])
+        if (value === '') {
+            continue
+        }
+        rows.push({ key, label: humanizeMetadataKey(key), value, mono: key.endsWith('Id') })
+    }
+    return rows
+}
 </script>
 
 {#snippet copyButton(value: string, label: string)}
     <button
         type="button"
-        class="flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
+        class="flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-neutral-400 transition hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-neutral-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-50"
         aria-label={`Copy ${label}`}
         onclick={() => copyToClipboard(value)}
     >
@@ -243,6 +403,12 @@ function resourceCopyTarget(entry: V2AuditEvent): { value: string; label: string
             <Icon icon="copy" title={`Copy ${label}`} size="3.5" />
         {/if}
     </button>
+{/snippet}
+
+{#snippet outcomeBadge(outcome: string)}
+    <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium {auditOutcomeClass(outcome)}">
+        {outcome}
+    </span>
 {/snippet}
 
 <div class="space-y-4">
@@ -285,65 +451,111 @@ function resourceCopyTarget(entry: V2AuditEvent): { value: string; label: string
             Loading audit events...
         </div>
     {:else}
-        <div class="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
-            <table class="min-w-full divide-y divide-neutral-200 text-sm dark:divide-neutral-800">
-                <thead class="bg-neutral-50 dark:bg-neutral-950/40">
-                    <tr>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">Date</th>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">Event</th>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">Resource</th>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">Outcome</th>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">Auth method</th>
-                        <th class="whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium uppercase tracking-wide text-neutral-500 dark:text-neutral-400">IP</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-neutral-200 bg-white dark:divide-neutral-800 dark:bg-neutral-900">
-                    {#each auditEvents as entry (entry.id)}
-                        <tr class="transition hover:bg-neutral-50 dark:hover:bg-neutral-800/60">
-                            <td class="mono whitespace-nowrap px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
-                                <time datetime={new Date(entry.createdAt * 1000).toISOString()} title={formatExactTimestamp(entry.createdAt)}>
-                                    {formatRelativeTimestamp(entry.createdAt)}
-                                </time>
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-2.5 text-xs text-neutral-900 dark:text-neutral-50" title={entry.eventType}>
-                                {eventTypeLabel(entry.eventType)}
-                            </td>
-                            <td class="px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
-                                <div class="flex items-center gap-1.5">
-                                    <span class="mono whitespace-nowrap" title={entry.requestState || entry.signingKeyId || entry.credentialId || 'Account'}>
-                                        {resourceLabel(entry)}
+        <div class="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+            {#each dayGroups as group (group.key)}
+                <section aria-label={group.label} class="border-neutral-200 not-first:border-t dark:border-neutral-800">
+                    <h3 class="border-b border-neutral-200 bg-neutral-50 px-4 py-1.5 text-xs font-medium text-neutral-500 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-400">
+                        {group.label}
+                    </h3>
+                    <ul class="divide-y divide-neutral-200 dark:divide-neutral-800">
+                        {#each group.events as entry (entry.id)}
+                            {@const expanded = expandedIds.has(entry.id)}
+                            {@const copyTarget = resourceCopyTarget(entry)}
+                            <li>
+                                <Button
+                                    variant="unstyled"
+                                    size="none"
+                                    width="full"
+                                    class="group"
+                                    ariaExpanded={expanded}
+                                    ariaControls={`audit-event-${entry.id}`}
+                                    onclick={() => toggleExpanded(entry.id)}
+                                >
+                                    <span class="flex w-full min-w-0 items-start gap-3 px-4 py-2.5 text-left font-normal transition group-hover:bg-neutral-50 dark:group-hover:bg-neutral-800/60">
+                                        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                                            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <span class="text-[13px] font-medium text-neutral-900 dark:text-neutral-50">
+                                                    {eventTypeLabel(entry.eventType)}
+                                                </span>
+                                                <span class="mono whitespace-nowrap text-xs text-neutral-500 dark:text-neutral-400">
+                                                    {resourceLabel(entry)}
+                                                </span>
+                                                {#if entry.outcome !== 'success'}
+                                                    {@render outcomeBadge(entry.outcome)}
+                                                {/if}
+                                            </span>
+                                            <span class="truncate text-xs text-neutral-500 dark:text-neutral-400">
+                                                {summaryParts(entry).join(' · ')}
+                                            </span>
+                                        </span>
+                                        <time
+                                            class="mono shrink-0 pt-px text-xs text-neutral-500 dark:text-neutral-400"
+                                            datetime={eventDate(entry).toISOString()}
+                                            title={formatExactTimestamp(entry.createdAt)}
+                                        >
+                                            {formatTimeOfDay(entry.createdAt)}
+                                        </time>
+                                        <span class={`shrink-0 text-neutral-400 transition-transform dark:text-neutral-500 ${expanded ? '' : '-rotate-90'}`}>
+                                            <Icon icon="chevron-down" title="" size="4" />
+                                        </span>
                                     </span>
-                                    {#if resourceCopyTarget(entry)}
-                                        {@const copyTarget = resourceCopyTarget(entry)!}
-                                        {@render copyButton(copyTarget.value, copyTarget.label)}
-                                    {/if}
-                                </div>
-                                {#if requestKeyLabel(entry)}
-                                    <div class="mt-0.5 max-w-xs truncate text-neutral-500 dark:text-neutral-400" title={requestKeyLabel(entry)}>
-                                        Key: {requestKeyLabel(entry)}
-                                    </div>
+                                </Button>
+
+                                {#if expanded}
+                                    <dl
+                                        id={`audit-event-${entry.id}`}
+                                        class="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-neutral-200 bg-neutral-50/70 px-4 py-3 text-xs sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-y-2 dark:border-neutral-800 dark:bg-neutral-950/30"
+                                    >
+                                        <dt class="text-neutral-500 dark:text-neutral-400">Time</dt>
+                                        <dd class="text-neutral-900 dark:text-neutral-100">
+                                            {formatExactTimestamp(entry.createdAt)}
+                                            <span class="text-neutral-500 dark:text-neutral-400">({formatRelativeTimestamp(entry.createdAt)})</span>
+                                        </dd>
+
+                                        <dt class="text-neutral-500 dark:text-neutral-400">Event</dt>
+                                        <dd class="mono text-neutral-900 dark:text-neutral-100">{entry.eventType}</dd>
+
+                                        <dt class="text-neutral-500 dark:text-neutral-400">Outcome</dt>
+                                        <dd>{@render outcomeBadge(entry.outcome)}</dd>
+
+                                        <dt class="text-neutral-500 dark:text-neutral-400">Auth method</dt>
+                                        <dd class="text-neutral-900 dark:text-neutral-100">{authMethodLabel(entry.authMethod)}</dd>
+
+                                        <dt class="text-neutral-500 dark:text-neutral-400">IP address</dt>
+                                        <dd class="mono text-neutral-900 dark:text-neutral-100">{entry.clientIp || '-'}</dd>
+
+                                        {#if entry.userAgent}
+                                            <dt class="text-neutral-500 dark:text-neutral-400">User agent</dt>
+                                            <dd class="break-words text-neutral-900 dark:text-neutral-100">{entry.userAgent}</dd>
+                                        {/if}
+
+                                        {#if copyTarget}
+                                            <dt class="text-neutral-500 dark:text-neutral-400">{capitalize(copyTarget.label)}</dt>
+                                            <dd class="flex min-w-0 items-start gap-1.5">
+                                                <span class="mono break-all text-neutral-900 dark:text-neutral-100">{copyTarget.value}</span>
+                                                {@render copyButton(copyTarget.value, copyTarget.label)}
+                                            </dd>
+                                        {/if}
+
+                                        {#if entry.httpRequestId}
+                                            <dt class="text-neutral-500 dark:text-neutral-400">HTTP request ID</dt>
+                                            <dd class="flex min-w-0 items-start gap-1.5">
+                                                <span class="mono break-all text-neutral-900 dark:text-neutral-100">{entry.httpRequestId}</span>
+                                                {@render copyButton(entry.httpRequestId, 'HTTP request ID')}
+                                            </dd>
+                                        {/if}
+
+                                        {#each metadataRows(entry) as row (row.key)}
+                                            <dt class="text-neutral-500 dark:text-neutral-400">{row.label}</dt>
+                                            <dd class={`text-neutral-900 dark:text-neutral-100 ${row.mono ? 'mono break-all' : 'break-words'}`}>{row.value}</dd>
+                                        {/each}
+                                    </dl>
                                 {/if}
-                                {#if requestNote(entry)}
-                                    <div class="mt-0.5 max-w-xs truncate text-neutral-500 dark:text-neutral-400" title={requestNote(entry)}>
-                                        Note: {requestNote(entry)}
-                                    </div>
-                                {/if}
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-2.5">
-                                <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium {auditOutcomeClass(entry.outcome)}">
-                                    {entry.outcome}
-                                </span>
-                            </td>
-                            <td class="whitespace-nowrap px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400">
-                                {authMethodLabel(entry.authMethod)}
-                            </td>
-                            <td class="mono whitespace-nowrap px-4 py-2.5 text-xs text-neutral-600 dark:text-neutral-400" title={entry.userAgent || undefined}>
-                                {entry.clientIp || '-'}
-                            </td>
-                        </tr>
-                    {/each}
-                </tbody>
-            </table>
+                            </li>
+                        {/each}
+                    </ul>
+                </section>
+            {/each}
         </div>
 
         <div class="flex items-center justify-between">

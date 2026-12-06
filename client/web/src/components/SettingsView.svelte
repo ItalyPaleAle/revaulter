@@ -126,11 +126,19 @@ const tabSections: { id: SettingsTab; label: string; icon: string }[][] = [
 const allTabs = tabSections.flat()
 let activeTabMeta = $derived(allTabs.find((tab) => tab.id === activeTab) ?? allTabs[0])
 const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ? appVersion : `v${appVersion}`
+
+// Classes for a menu item, shared by the mobile dropdown and the icon rail
+function tabStateClass(id: SettingsTab): string {
+    if (activeTab === id) {
+        return 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-50'
+    }
+    return 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-50'
+}
 </script>
 
-<div class="flex flex-col gap-6 md:flex-row md:items-start md:gap-8">
-    <!-- Left sidebar -->
-    <aside class="flex flex-col md:w-56 md:shrink-0">
+<div class="flex flex-col gap-6 md:flex-row md:items-start md:gap-5">
+    <aside class="flex flex-col md:sticky md:top-6 md:shrink-0">
+        <!-- On small screens, the menu is a dropdown with labels, since tooltips need a pointer that can hover -->
         <Button
             variant="secondary"
             class="flex w-full items-center justify-between md:hidden"
@@ -146,10 +154,11 @@ const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ?
             <Icon icon={mobileMenuOpen ? 'x' : 'menu'} title="" size="4" />
         </Button>
 
-        <div
-            class={`${mobileMenuOpen ? 'mt-2 flex' : 'hidden'} flex-col justify-between rounded-xl border border-neutral-200 bg-white p-3 md:mt-0 md:flex md:min-h-112 dark:border-neutral-800 dark:bg-neutral-900`}
-        >
-            <nav aria-label="Settings" class="flex flex-col">
+        {#if mobileMenuOpen}
+            <nav
+                aria-label="Settings"
+                class="mt-2 flex flex-col rounded-xl border border-neutral-200 bg-white p-3 md:hidden dark:border-neutral-800 dark:bg-neutral-900"
+            >
                 {#each tabSections as section, sectionIdx (sectionIdx)}
                     <div
                         class={`flex flex-col gap-0.5 ${sectionIdx > 0 ? 'mt-2 border-t border-neutral-200 pt-2 dark:border-neutral-800' : ''}`}
@@ -158,42 +167,49 @@ const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ?
                             <Button
                                 variant="unstyled"
                                 size="none"
-                                class={`flex w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition ${activeTab === tab.id ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-50' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-50'}`}
+                                class={`flex w-full items-center justify-start gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition ${tabStateClass(tab.id)}`}
                                 onclick={() => setActiveTab(tab.id)}
                             >
-                                <Icon icon={tab.icon} title={tab.label} size="3.5" />
+                                <Icon icon={tab.icon} title="" size="3.5" />
                                 {tab.label}
                             </Button>
                         {/each}
                     </div>
                 {/each}
             </nav>
+        {/if}
 
-            <div class="mt-6 border-t border-neutral-200 px-2 pt-3 pb-1 text-xs text-neutral-500 dark:border-neutral-800 dark:text-neutral-400">
-                <div class="mono font-medium text-neutral-700 dark:text-neutral-300">
-                    Revaulter {formattedVersion}
+        <!-- On larger screens, the menu is an icon rail, so the content gets the full width -->
+        <nav
+            aria-label="Settings"
+            class="hidden flex-col items-center rounded-xl border border-neutral-200 bg-white p-1.5 md:flex dark:border-neutral-800 dark:bg-neutral-900"
+        >
+            {#each tabSections as section, sectionIdx (sectionIdx)}
+                <div
+                    class={`flex flex-col items-center gap-1 ${sectionIdx > 0 ? 'mt-1.5 border-t border-neutral-200 pt-1.5 dark:border-neutral-800' : ''}`}
+                >
+                    {#each section as tab (tab.id)}
+                        <span class="group relative">
+                            <Button
+                                variant="unstyled"
+                                size="icon"
+                                class={tabStateClass(tab.id)}
+                                ariaLabel={tab.label}
+                                onclick={() => setActiveTab(tab.id)}
+                            >
+                                <Icon icon={tab.icon} title="" size="4" />
+                            </Button>
+                            <span
+                                class="pointer-events-none absolute top-1/2 left-full z-10 ml-2 -translate-y-1/2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 group-has-focus-visible:scale-100 group-has-focus-visible:opacity-100 dark:bg-neutral-100 dark:text-neutral-900"
+                                aria-hidden="true"
+                            >
+                                {tab.label}
+                            </span>
+                        </span>
+                    {/each}
                 </div>
-                <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <a
-                        href="https://revaulter.italypaleale.me"
-                        target="_blank"
-                        rel="noreferrer"
-                        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
-                    >
-                        Documentation
-                    </a>
-                    <span class="text-neutral-300 dark:text-neutral-700">·</span>
-                    <a
-                        href="https://github.com/ItalyPaleAle/revaulter"
-                        target="_blank"
-                        rel="noreferrer"
-                        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
-                    >
-                        GitHub
-                    </a>
-                </div>
-            </div>
-        </div>
+            {/each}
+        </nav>
     </aside>
 
     <!-- Content area -->
@@ -270,3 +286,25 @@ const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ?
         {/if}
     </div>
 </div>
+
+<footer class="mt-8 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 dark:text-neutral-400">
+    <span class="mono font-medium text-neutral-700 dark:text-neutral-300">Revaulter {formattedVersion}</span>
+    <span class="text-neutral-300 dark:text-neutral-700">·</span>
+    <a
+        href="https://revaulter.italypaleale.me"
+        target="_blank"
+        rel="noreferrer"
+        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+    >
+        Documentation
+    </a>
+    <span class="text-neutral-300 dark:text-neutral-700">·</span>
+    <a
+        href="https://github.com/ItalyPaleAle/revaulter"
+        target="_blank"
+        rel="noreferrer"
+        class="text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline dark:text-neutral-400 dark:hover:text-neutral-100"
+    >
+        GitHub
+    </a>
+</footer>

@@ -116,9 +116,12 @@ async function saveDisplayName() {
         </div>
         {#if anchorFingerprint}
             <pre class="mono rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-100 whitespace-pre inline-block">{formatFingerprint(anchorFingerprint)}</pre>
+            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+                If the CLI asks you to confirm a fingerprint, check that it matches this one.
+            </p>
         {/if}
         {#if storedKeysCheck.status === 'ok' && cliTrustCommand}
-            <p class="text-xs text-neutral-500 dark:text-neutral-400">
+            <p class="text-xs text-neutral-500 dark:text-neutral-400 pt-4">
                 To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint, instead of trusting whatever it presents on first contact.
             </p>
             <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 max-w-3/4 dark:border-neutral-800 dark:bg-neutral-950/40">
@@ -137,9 +140,6 @@ async function saveDisplayName() {
                     {/if}
                 </Button>
             </div>
-            <p class="text-xs text-neutral-500 dark:text-neutral-400">
-                If the CLI asks you to confirm a fingerprint, check that it matches this one.
-            </p>
         {:else if storedKeysCheck.status === 'mismatch'}
             <p class="text-xs text-rose-700 dark:text-rose-300">
                 The keys the server stores for your account don't match the keys from your passkey, so the command to trust your account in the CLI isn't shown.
