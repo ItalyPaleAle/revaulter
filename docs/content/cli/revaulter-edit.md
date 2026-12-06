@@ -9,7 +9,7 @@ weight: 12
 
 `revaulter-edit` ships in the same [release archives](https://github.com/ItalyPaleAle/revaulter/releases) as `revaulter-cli`, for Linux, macOS, Windows, and FreeBSD.
 
-There's also a container image: `ghcr.io/italypaleale/revaulter-edit:2`. See [Using Docker](#using-docker) below.
+There's also a container image: `ghcr.io/italypaleale/revaulter-edit:3`. See [Using Docker](#using-docker) below.
 
 ## How it works
 
@@ -211,7 +211,7 @@ Pin your anchor once, into a volume that later runs reuse, with the values shown
 ```bash
 docker run --rm \
   -v revaulter-trust:/data \
-  ghcr.io/italypaleale/revaulter-cli:2 trust \
+  ghcr.io/italypaleale/revaulter-cli:3 trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
@@ -223,12 +223,12 @@ Then read and write files. These commands need no terminal, so they work in scri
 docker run --rm \
   -v revaulter-trust:/data -v "$PWD:/work" \
   -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
-  ghcr.io/italypaleale/revaulter-edit:2 cat /work/secrets.txt
+  ghcr.io/italypaleale/revaulter-edit:3 cat /work/secrets.txt
 
 docker run --rm -i \
   -v revaulter-trust:/data -v "$PWD:/work" \
   -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID -e REVAULTER_KEY_LABEL \
-  ghcr.io/italypaleale/revaulter-edit:2 write /work/secrets.txt < secrets.txt
+  ghcr.io/italypaleale/revaulter-edit:3 write /work/secrets.txt < secrets.txt
 ```
 
 To edit a file on the host, use the same two commands. Only your own editor writes the contents to the host in cleartext:
@@ -236,11 +236,11 @@ To edit a file on the host, use the same two commands. Only your own editor writ
 ```bash
 docker run --rm -v revaulter-trust:/data -v "$PWD:/work" \
   -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
-  ghcr.io/italypaleale/revaulter-edit:2 cat /work/secrets.txt > /tmp/secrets
+  ghcr.io/italypaleale/revaulter-edit:3 cat /work/secrets.txt > /tmp/secrets
 "$EDITOR" /tmp/secrets
 docker run --rm -i -v revaulter-trust:/data -v "$PWD:/work" \
   -e REVAULTER_SERVER -e REVAULTER_REQUEST_KEY -e REVAULTER_USER_ID \
-  ghcr.io/italypaleale/revaulter-edit:2 write /work/secrets.txt < /tmp/secrets
+  ghcr.io/italypaleale/revaulter-edit:3 write /work/secrets.txt < /tmp/secrets
 ```
 
 The container runs as a non-root user (UID 65532), so that user must be able to read and write the mounted files and the trust store volume.

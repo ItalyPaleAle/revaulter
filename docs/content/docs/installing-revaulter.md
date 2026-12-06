@@ -21,9 +21,9 @@ If you're upgrading a server from v2, see [Upgrading to v3](/docs/upgrading-to-v
 
 | Image | Description |
 | ---- | ---- |
-| `ghcr.io/italypaleale/revaulter:2` | Revaulter server |
-| `ghcr.io/italypaleale/revaulter-cli:2` | Revaulter CLI |
-| `ghcr.io/italypaleale/revaulter-edit:2` | Revaulter local file encryption utility |
+| `ghcr.io/italypaleale/revaulter:3` | Revaulter server |
+| `ghcr.io/italypaleale/revaulter-cli:3` | Revaulter CLI |
+| `ghcr.io/italypaleale/revaulter-edit:3` | Revaulter local file encryption utility |
 
 Images are available for `amd64`, `arm64` and `arm/v7`.
 
@@ -158,7 +158,7 @@ Passkeys only work over HTTPS. You have two options:
 ```yaml
 services:
   revaulter:
-    image: ghcr.io/italypaleale/revaulter:2
+    image: ghcr.io/italypaleale/revaulter:3
     ports:
       - "8080:8080"
     volumes:
@@ -193,7 +193,7 @@ If you want Revaulter to handle TLS directly:
 ```yaml
 services:
   revaulter:
-    image: ghcr.io/italypaleale/revaulter:2
+    image: ghcr.io/italypaleale/revaulter:3
     ports:
       - "443:8080"
     volumes:
@@ -231,7 +231,7 @@ Description=Revaulter
 After=network-online.target
 
 [Container]
-Image=ghcr.io/italypaleale/revaulter:2
+Image=ghcr.io/italypaleale/revaulter:3
 PublishPort=8080:8080
 Secret=revaulter-config,target=/etc/revaulter/config.yaml
 Volume=revaulter-data.volume:/data

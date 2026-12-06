@@ -29,7 +29,7 @@ Mount a volume at `/data` to keep the trust store between runs. Pin your anchor 
 ```bash
 docker run --rm \
   -v revaulter-trust:/data \
-  ghcr.io/italypaleale/revaulter-cli:2 trust \
+  ghcr.io/italypaleale/revaulter-cli:3 trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
   --fingerprint 3f9a...e41c
@@ -40,7 +40,7 @@ Every later command reuses that pin:
 ```bash
 docker run --rm \
   -v revaulter-trust:/data \
-  ghcr.io/italypaleale/revaulter-cli:2 encrypt \
+  ghcr.io/italypaleale/revaulter-cli:3 encrypt \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
   --user-id 00000000-0000-0000-0000-000000000000 \

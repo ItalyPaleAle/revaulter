@@ -69,7 +69,7 @@ To help catch this, `revaulter-cli check` prints a warning when the server runs 
 To make the check fail instead, pass the oldest version you're willing to accept:
 
 ```bash
-revaulter-cli check --server https://revaulter.example.com --min-version 2.9.0
+revaulter-cli check --server https://revaulter.example.com --min-version 3.0.0
 ```
 
 ## Trust model
@@ -123,7 +123,7 @@ Sign-Web-Client: yes
 ## Running from Docker
 
 ```bash
-docker run --rm ghcr.io/italypaleale/revaulter-cli:2 check \
+docker run --rm ghcr.io/italypaleale/revaulter-cli:3 check \
   --server https://revaulter.example.com
 ```
 

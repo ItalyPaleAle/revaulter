@@ -38,7 +38,7 @@ Run Revaulter with Docker:
 # docker-compose.yml
 services:
   revaulter:
-    image: ghcr.io/italypaleale/revaulter:2
+    image: ghcr.io/italypaleale/revaulter:3
     ports:
       - "8080:8080"
     volumes:
