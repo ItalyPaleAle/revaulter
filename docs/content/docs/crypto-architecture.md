@@ -471,7 +471,7 @@ Behavior when the password is set, changed, or removed:
 - To update another passkey, sign in with it, unlock it with its current password, and change the password again from that session
 - A credential added while signed in is wrapped with the current session credential's password and inherits its epoch, so a credential added from a stale passkey is also marked stale
 
-> ⚠️ **Warning:** Changing the password doesn't revoke the old password on other passkeys. Anyone who has one of those passkeys and knows its old password can still unlock the primary key. If a password may have leaked, change it while signed in with each passkey, and delete any passkey you can't update.
+> ⚠️ **Warning:** Changing the password doesn't revoke the old password on other passkeys. Anyone who has one of those passkeys and knows its old password can still unlock the primary key. If a password may have leaked, change it while signed in with each passkey and delete any passkey you can't update.
 >
 > Changing the password also doesn't revoke older wrappers of the same passkey. Because `primaryKey` and the passkey's `prfSecret` never change, an old wrapper from a database backup or a compromised server still unlocks with that passkey and the old password. If a passkey may be compromised, delete it.
 

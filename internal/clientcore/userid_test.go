@@ -33,7 +33,7 @@ func writeTestTrustStore(t *testing.T, keys ...string) string {
 	}
 
 	path := filepath.Join(t.TempDir(), "trust.json")
-	err := SaveTrustStore(path, ts)
+	err := SaveTrustStore(nil, path, ts)
 	require.NoError(t, err)
 
 	return path

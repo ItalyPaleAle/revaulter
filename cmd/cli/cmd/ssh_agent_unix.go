@@ -289,14 +289,8 @@ func defaultSSHAgentSocketDirs() (base string, dir string) {
 // For existing directories, report wrong modes
 func ensurePrivateDir(dir string) error {
 	err := os.Mkdir(dir, 0o700)
-	switch {
-	case err == nil:
-		// Mkdir applies the umask, so set the mode explicitly on the new directory
-		err = os.Chmod(dir, 0o700)
-		if err != nil {
-			return fmt.Errorf("failed to set the permissions of %s: %w", dir, err)
-		}
-	case !errors.Is(err, fs.ErrExist):
+	created := err == nil
+	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
 
@@ -314,8 +308,21 @@ func ensurePrivateDir(dir string) error {
 		return fmt.Errorf("%s is not a directory", dir)
 	case !ok || int64(st.Uid) != int64(os.Getuid()):
 		return fmt.Errorf("%s is not owned by the current user", dir)
-	case info.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("%s can be accessed by other users (mode %04o, it must be 0700)", dir, info.Mode().Perm())
+	}
+
+	// Mkdir applies the umask, so a new directory may need its mode set explicitly
+	perm := info.Mode().Perm()
+	if created && perm != 0o700 {
+		err = os.Chmod(dir, 0o700)
+		if err != nil {
+			return fmt.Errorf("failed to set the permissions of %s: %w", dir, err)
+		}
+
+		perm = 0o700
+	}
+
+	if perm&0o077 != 0 {
+		return fmt.Errorf("%s can be accessed by other users (mode %04o, it must be 0700)", dir, perm)
 	}
 
 	return nil

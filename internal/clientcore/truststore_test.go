@@ -57,7 +57,7 @@ func TestTrustStorePinAndReload(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, pinned)
 
-	err = SaveTrustStore(path, ts)
+	err = SaveTrustStore(nil, path, ts)
 	require.NoError(t, err)
 
 	// Reload — subsequent match must not re-prompt
@@ -87,7 +87,8 @@ func TestTrustStoreRejectsMismatch(t *testing.T) {
 	_, err = ts.CheckOrPinAnchor("https://example.test", "user-1", es384PubA, es384RawA, mlPubB64A, mlPubBytesA,
 		func(_, _, _ string) (bool, error) { return true, nil })
 	require.NoError(t, err)
-	require.NoError(t, SaveTrustStore(path, ts))
+	err = SaveTrustStore(nil, path, ts)
+	require.NoError(t, err)
 
 	// Mismatch in ML-DSA-87 half must be caught
 	ts2, err := LoadTrustStore(path)
@@ -118,7 +119,8 @@ func TestTrustStoreAnchorMismatchRefusesSilentRepin(t *testing.T) {
 	_, err = ts.CheckOrPinAnchor("https://example.test", "user-1", es384PubA, es384RawA, mlPubB64A, mlPubBytesA,
 		func(_, _, _ string) (bool, error) { return true, nil })
 	require.NoError(t, err)
-	require.NoError(t, SaveTrustStore(path, ts))
+	err = SaveTrustStore(nil, path, ts)
+	require.NoError(t, err)
 
 	// Server now presents anchor B — even if a confirm handler would say "yes", the trust store must refuse rather than silently re-pin
 	ts2, err := LoadTrustStore(path)
@@ -270,16 +272,35 @@ func TestTrustStorePermissions(t *testing.T) {
 	path := filepath.Join(dir, "deep", "trust.json")
 
 	ts := &TrustStore{Entries: map[string]TrustStoreEntry{}}
-	err := SaveTrustStore(path, ts)
+	err := SaveTrustStore(nil, path, ts)
 	require.NoError(t, err)
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "trust store must be 0600")
 
+	info, err = os.Stat(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "trust store dir must be 0700")
+
 	loaded, err := LoadTrustStore(path)
 	require.NoError(t, err)
 	require.Equal(t, path, loaded.Path)
+
+	t.Run("tightens an existing directory", func(t *testing.T) {
+		existing := filepath.Join(t.TempDir(), "existing")
+		err := os.Mkdir(existing, 0o700)
+		require.NoError(t, err)
+		err = os.Chmod(existing, 0o755)
+		require.NoError(t, err)
+
+		err = SaveTrustStore(nil, filepath.Join(existing, "trust.json"), ts)
+		require.NoError(t, err)
+
+		info, err := os.Stat(existing)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "trust store dir must be 0700")
+	})
 }
 
 func TestNormalizeAnchorFingerprint(t *testing.T) {

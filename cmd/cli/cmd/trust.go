@@ -164,7 +164,7 @@ func (c *trustCmd) pinFingerprint(ctx context.Context, log *slog.Logger, verify 
 	}
 
 	if changed {
-		err = saveTrustStore(path, ts)
+		err = saveTrustStore(log, path, ts)
 		if err != nil {
 			return err
 		}
@@ -239,7 +239,7 @@ func (c *trustCmd) pinOnFirstUse(ctx context.Context, log *slog.Logger) error {
 
 	// Save if the anchor was pinned, or if an existing pin was completed
 	if changed {
-		err = saveTrustStore(path, ts)
+		err = saveTrustStore(log, path, ts)
 		if err != nil {
 			return err
 		}
@@ -261,8 +261,8 @@ func (c *trustCmd) pinOnFirstUse(ctx context.Context, log *slog.Logger) error {
 }
 
 // saveTrustStore writes the trust store, wrapping errors with context for the user
-func saveTrustStore(path string, ts *clientcore.TrustStore) error {
-	err := clientcore.SaveTrustStore(path, ts)
+func saveTrustStore(log *slog.Logger, path string, ts *clientcore.TrustStore) error {
+	err := clientcore.SaveTrustStore(log, path, ts)
 	if err != nil {
 		return fmt.Errorf("save trust store: %w", err)
 	}

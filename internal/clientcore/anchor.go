@@ -149,7 +149,7 @@ func (c *Client) verifyWithTrustStore(resp *PubkeyResponse) error {
 	}
 
 	if changed {
-		err = SaveTrustStore(path, ts)
+		err = SaveTrustStore(c.log, path, ts)
 		if err != nil {
 			return fmt.Errorf("save trust store: %w", err)
 		}

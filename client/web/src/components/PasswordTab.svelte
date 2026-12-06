@@ -54,7 +54,7 @@ async function handleRemovePassword() {
                 Your other passkeys keep unlocking with their current password until you sign in with each of them and change it here.
             </p>
             <p class="mt-2">
-                If you're changing your password because it may have leaked, do this with every passkey, and delete any passkey you can't sign in with.
+                If you're changing your password because it may have leaked, do this with every passkey and delete any passkey you can't sign in with.
             </p>
         </div>
     {/if}
