@@ -16,14 +16,11 @@ on:
       # Push to tags matching v*
       - 'v*'
   # Allow manual deploys for any branch or tag
+  # Runs from main or a tag deploy to production, and runs from any other branch make a preview deployment
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: deploy-docs
-  cancel-in-progress: false
 
 jobs:
 
@@ -36,9 +33,17 @@ jobs:
       # Needed to request the GitHub OIDC token that is exchanged for a short-lived Vercel token
       id-token: write
 
+    # Push events only fire for tags, so a branch other than main can only come from a manual run
+    # Each preview branch gets its own group
+    concurrency:
+      group: deploy-docs-${{ (startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && github.ref || 'production' }}
+      cancel-in-progress: false
+
     env:
       VERCEL_CLI_VERSION: "68.0.0"
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      # Same condition as the concurrency group above
+      VERCEL_TARGET: ${{ (startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && 'preview' || 'production' }}
 
     steps:
 
@@ -62,13 +67,19 @@ jobs:
 
       # Vercel builds the site using the project's settings
       # The project's root directory is docs, so the CLI must run from the repository root
-      - name: Deploy to production
+      - name: Deploy to ${{ env.VERCEL_TARGET }}
         run: |
-          url=$(vercel deploy --prod --yes)
+          # Without --prod, the CLI makes a preview deployment
+          deploy_args=(--yes)
+          if [[ "${VERCEL_TARGET}" == "production" ]]; then
+            deploy_args+=(--prod)
+          fi
 
-          echo "Deployed: ${url}"
+          url=$(vercel deploy "${deploy_args[@]}")
+
+          echo "Deployed to ${VERCEL_TARGET}: ${url}"
           {
-            echo "## Docs deployed"
+            echo "## Docs deployed to ${VERCEL_TARGET}"
             echo
             echo "Ref: \`${GITHUB_REF_NAME}\`"
             echo
