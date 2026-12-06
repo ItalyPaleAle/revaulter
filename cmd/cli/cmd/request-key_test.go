@@ -95,6 +95,7 @@ func parseFlagGroups(t *testing.T, cmd *cobra.Command, args ...string) error {
 
 func TestRequestKeyFlagGroups(t *testing.T) {
 	// Every command that connects to a server must accept either flag, but not both and not neither
+	// The trust command can do without both when it's given a fingerprint, so its group also lists --fingerprint
 	cmds := map[string]func() *cobra.Command{
 		"encrypt": func() *cobra.Command {
 			return newV2OperationCmd("encrypt", "Encrypt data", func() v2OperationFlags { return &v2OperationFlagsEncrypt{} })
@@ -129,7 +130,7 @@ func TestRequestKeyFlagGroups(t *testing.T) {
 
 			t.Run("rejects neither", func(t *testing.T) {
 				err := parseFlagGroups(t, newCmd(), "--server", "https://example.invalid")
-				require.ErrorContains(t, err, "at least one of the flags in the group [request-key request-key-file] is required")
+				require.ErrorContains(t, err, "at least one of the flags in the group [request-key request-key-file")
 			})
 		})
 	}

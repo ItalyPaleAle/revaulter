@@ -3,7 +3,16 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +21,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 
+	"github.com/italypaleale/revaulter/internal/clienttest"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -21,9 +32,212 @@ func TestShellQuoteEscapesSingleQuotes(t *testing.T) {
 	require.Equal(t, "'/tmp/revaulter agent/alice'\\''s key.sock'", got)
 }
 
-func TestSSHAgentSignNote(t *testing.T) {
-	require.Equal(t, "SSH auth", sshAgentSignNote(""))
-	require.Equal(t, "SSH auth prod.example.com", sshAgentSignNote("prod.example.com"))
+func TestSSHAgentLoginNote(t *testing.T) {
+	require.Equal(t, "SSH auth", sshAgentLoginNote("", ""))
+	require.Equal(t, "SSH auth prod.example.com", sshAgentLoginNote("prod.example.com", ""))
+	require.Equal(t, "SSH auth as deploy", sshAgentLoginNote("", "deploy"))
+	require.Equal(t, "SSH auth prod.example.com as deploy", sshAgentLoginNote("prod.example.com", "deploy"))
+
+	// The remote end chooses the user name, so characters notes can't contain, including spaces, are replaced
+	require.Equal(t, "SSH auth as alice_example.com_and_more", sshAgentLoginNote("", "alice@example.com and more"))
+
+	// A user name that doesn't fit is shortened
+	note := sshAgentLoginNote(strings.Repeat("n", 60), strings.Repeat("u", 20))
+	require.Len(t, note, protocolv2.MaxNoteLength)
+	require.True(t, strings.HasSuffix(note, " as uuuu..."), note)
+
+	// It's left out when there's no room for it
+	longNote := strings.Repeat("n", sshAgentMaxUserNoteLength)
+	require.Equal(t, sshAgentLoginNote(longNote, ""), sshAgentLoginNote(longNote, "deploy"))
+}
+
+func TestSSHAgentGitNote(t *testing.T) {
+	require.Equal(t, "Git signature", sshAgentGitNote(""))
+	require.Equal(t, "Git signature laptop", sshAgentGitNote("laptop"))
+}
+
+// newTestGitSignatureRequest returns what "ssh-keygen -Y sign -n git" asks the agent to sign
+func newTestGitSignatureRequest(req sshSigSignedData) []byte {
+	return append([]byte(sshSigMagic), ssh.Marshal(req)...)
+}
+
+func TestSSHAgentSignNoteChoosesTheRequestKind(t *testing.T) {
+	key := newTestSSHPublicKey(t)
+
+	note, err := sshAgentSignNote(ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy")), key, "laptop")
+	require.NoError(t, err)
+	require.Equal(t, "SSH auth laptop as deploy", note)
+
+	hash := sha512.Sum512([]byte("commit"))
+	note, err = sshAgentSignNote(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: hash[:]}), key, "laptop")
+	require.NoError(t, err)
+	require.Equal(t, "Git signature laptop", note)
+
+	_, err = sshAgentSignNote([]byte("anything else"), key, "")
+	require.ErrorIs(t, err, errUnsupportedSignData)
+}
+
+func TestParseGitSignatureRequest(t *testing.T) {
+	sha256Hash := sha256.Sum256([]byte("commit"))
+	sha512Hash := sha512.Sum512([]byte("commit"))
+
+	t.Run("SHA-512 hash", func(t *testing.T) {
+		err := parseGitSignatureRequest(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: sha512Hash[:]}))
+		require.NoError(t, err)
+	})
+
+	t.Run("SHA-256 hash", func(t *testing.T) {
+		err := parseGitSignatureRequest(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha256", Hash: sha256Hash[:]}))
+		require.NoError(t, err)
+	})
+
+	t.Run("reserved field is ignored", func(t *testing.T) {
+		err := parseGitSignatureRequest(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", Reserved: []byte("future"), HashAlgorithm: "sha512", Hash: sha512Hash[:]}))
+		require.NoError(t, err)
+	})
+
+	rejected := map[string][]byte{
+		"another namespace":        newTestGitSignatureRequest(sshSigSignedData{Namespace: "file", HashAlgorithm: "sha512", Hash: sha512Hash[:]}),
+		"an unknown hash":          newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "md5", Hash: sha256Hash[:16]}),
+		"a hash of the wrong size": newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: sha256Hash[:]}),
+		"the message itself":       append([]byte(sshSigMagic), []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904")...),
+		"data after the hash":      append(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: sha512Hash[:]}), 0x00),
+		"only the preamble":        []byte(sshSigMagic),
+	}
+	for name, data := range rejected {
+		t.Run("rejects "+name, func(t *testing.T) {
+			err := parseGitSignatureRequest(data)
+			require.ErrorIs(t, err, errUnsupportedSignData)
+		})
+	}
+}
+
+// newTestSSHPublicKey returns a new ES256 key in SSH format
+func newTestSSHPublicKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pub, err := ssh.NewPublicKey(&priv.PublicKey)
+	require.NoError(t, err)
+	return pub
+}
+
+// newTestSSHUserAuthRequest returns what an SSH client signs to log in as user with key
+func newTestSSHUserAuthRequest(key ssh.PublicKey, user string) sshUserAuthSignedData {
+	return sshUserAuthSignedData{
+		SessionID:    bytes.Repeat([]byte{0x42}, 32),
+		Type:         sshMsgUserAuthRequest,
+		User:         user,
+		Service:      "ssh-connection",
+		Method:       sshAuthMethodPublicKey,
+		HasSignature: 1,
+		Algorithm:    key.Type(),
+		PublicKey:    key.Marshal(),
+	}
+}
+
+func TestParseSSHUserAuthRequest(t *testing.T) {
+	key := newTestSSHPublicKey(t)
+
+	t.Run("public key login", func(t *testing.T) {
+		data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+		user, err := parseSSHUserAuthRequest(data, key)
+		require.NoError(t, err)
+		require.Equal(t, "deploy", user)
+	})
+
+	t.Run("host-bound public key login", func(t *testing.T) {
+		hostPub, _, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		hostKey, err := ssh.NewPublicKey(hostPub)
+		require.NoError(t, err)
+
+		req := newTestSSHUserAuthRequest(key, "deploy")
+		req.Method = sshAuthMethodPublicKeyHostBound
+		req.Rest = ssh.Marshal(struct{ HostKey []byte }{HostKey: hostKey.Marshal()})
+
+		user, err := parseSSHUserAuthRequest(ssh.Marshal(req), key)
+		require.NoError(t, err)
+		require.Equal(t, "deploy", user)
+	})
+
+	rejected := map[string]func() []byte{
+		"a digest": func() []byte {
+			digest := sha256.Sum256([]byte("release.tar.gz"))
+			return digest[:]
+		},
+		"a JWS signing input": func() []byte {
+			return []byte("eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9")
+		},
+		"an empty session ID": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.SessionID = nil
+			return ssh.Marshal(req)
+		},
+		"another message type": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Type = 51
+			return ssh.Marshal(req)
+		},
+		"another service": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Service = "other"
+			return ssh.Marshal(req)
+		},
+		"another method": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Method = "hostbased"
+			return ssh.Marshal(req)
+		},
+		"no signature": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.HasSignature = 0
+			return ssh.Marshal(req)
+		},
+		"a signature flag that isn't 1": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.HasSignature = 2
+			return ssh.Marshal(req)
+		},
+		"another algorithm": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Algorithm = "ssh-ed25519"
+			return ssh.Marshal(req)
+		},
+		"another key": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.PublicKey = newTestSSHPublicKey(t).Marshal()
+			return ssh.Marshal(req)
+		},
+		"data after the key": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Rest = []byte("more")
+			return ssh.Marshal(req)
+		},
+		"a host-bound login without a valid host key": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Method = sshAuthMethodPublicKeyHostBound
+			req.Rest = ssh.Marshal(struct{ HostKey []byte }{HostKey: []byte("not a key")})
+			return ssh.Marshal(req)
+		},
+		"a host-bound login with data after the host key": func() []byte {
+			req := newTestSSHUserAuthRequest(key, "deploy")
+			req.Method = sshAuthMethodPublicKeyHostBound
+			req.Rest = append(ssh.Marshal(struct{ HostKey []byte }{HostKey: key.Marshal()}), 0x00)
+			return ssh.Marshal(req)
+		},
+	}
+	for name, data := range rejected {
+		t.Run("rejects "+name, func(t *testing.T) {
+			_, err := parseSSHUserAuthRequest(data(), key)
+			require.ErrorIs(t, err, errUnsupportedSignData)
+		})
+	}
+
+	t.Run("rejects a missing key", func(t *testing.T) {
+		_, err := parseSSHUserAuthRequest(ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy")), nil)
+		require.Error(t, err)
+	})
 }
 
 func TestSSHAgentOperationContextCancelsOnShutdown(t *testing.T) {
@@ -64,7 +278,8 @@ func TestSSHAgentValidateNoteLength(t *testing.T) {
 		f.Note = strings.Repeat("n", maxUserNote)
 		err := f.Validate()
 		require.NoError(t, err)
-		require.Len(t, sshAgentSignNote(f.Note), protocolv2.MaxNoteLength)
+		// The git prefix is the longer one, so a git signature's note uses the whole budget
+		require.Len(t, sshAgentGitNote(f.Note), protocolv2.MaxNoteLength)
 	})
 
 	t.Run("rejects a note over the budget", func(t *testing.T) {
@@ -73,7 +288,7 @@ func TestSSHAgentValidateNoteLength(t *testing.T) {
 
 		err := f.Validate()
 		require.ErrorContains(t, err, "note cannot be longer than")
-		require.Greater(t, len(sshAgentSignNote(f.Note)), protocolv2.MaxNoteLength, "the rejected note must actually exceed the server limit")
+		require.Greater(t, len(sshAgentGitNote(f.Note)), protocolv2.MaxNoteLength, "the rejected note must actually exceed the server limit")
 	})
 
 	t.Run("accepts an empty note", func(t *testing.T) {
@@ -128,4 +343,134 @@ func TestListenAgentSocketRestoresUmask(t *testing.T) {
 	after := syscall.Umask(0o022)
 	syscall.Umask(after)
 	require.Equal(t, before, after, "listenAgentSocket must restore the previous umask")
+}
+
+func TestDefaultSSHAgentSocketPathCreatesPrivateDirectories(t *testing.T) {
+	// Without XDG_RUNTIME_DIR the agent creates a per-user directory under the temporary directory
+	tmp := shortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", tmp)
+
+	socketPath, err := defaultSSHAgentSocketPath("main")
+	require.NoError(t, err)
+
+	base := filepath.Join(tmp, fmt.Sprintf("revaulter-ssh-agent-%d", os.Getuid()))
+	require.Equal(t, filepath.Join(base, "revaulter", "ssh-agent-main.sock"), socketPath)
+	for _, dir := range []string{base, filepath.Join(base, "revaulter")} {
+		info, err := os.Lstat(dir)
+		require.NoError(t, err)
+		require.True(t, info.IsDir())
+		require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	}
+
+	// Running again with the same directories works
+	_, err = defaultSSHAgentSocketPath("main")
+	require.NoError(t, err)
+}
+
+func TestDefaultSSHAgentSocketPathRejectsUnsafeDirectories(t *testing.T) {
+	tests := map[string]struct {
+		// setup prepares the runtime directory and returns the error the agent must report
+		setup func(t *testing.T, runtimeDir string) string
+	}{
+		"runtime directory other users can access": {
+			setup: func(t *testing.T, runtimeDir string) string {
+				err := os.Chmod(runtimeDir, 0o777)
+				require.NoError(t, err)
+				return "can be accessed by other users"
+			},
+		},
+		"agent directory other users can access": {
+			setup: func(t *testing.T, runtimeDir string) string {
+				err := os.Mkdir(filepath.Join(runtimeDir, "revaulter"), 0o700)
+				require.NoError(t, err)
+				err = os.Chmod(filepath.Join(runtimeDir, "revaulter"), 0o755)
+				require.NoError(t, err)
+				return "can be accessed by other users"
+			},
+		},
+		"agent directory is a symlink": {
+			setup: func(t *testing.T, runtimeDir string) string {
+				target := filepath.Join(runtimeDir, "elsewhere")
+				err := os.Mkdir(target, 0o700)
+				require.NoError(t, err)
+				err = os.Symlink(target, filepath.Join(runtimeDir, "revaulter"))
+				require.NoError(t, err)
+				return "is a symlink"
+			},
+		},
+		"agent directory is a file": {
+			setup: func(t *testing.T, runtimeDir string) string {
+				err := os.WriteFile(filepath.Join(runtimeDir, "revaulter"), nil, 0o600)
+				require.NoError(t, err)
+				return "is not a directory"
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			runtimeDir := shortTempDir(t)
+			err := os.Chmod(runtimeDir, 0o700)
+			require.NoError(t, err)
+			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+			want := tc.setup(t, runtimeDir)
+
+			_, err = defaultSSHAgentSocketPath("main")
+			require.ErrorContains(t, err, want)
+			require.ErrorContains(t, err, "--socket")
+		})
+	}
+}
+
+func TestSSHAgentSignsECDSALogins(t *testing.T) {
+	tests := []struct {
+		algorithm string
+		keyType   string
+	}{
+		{algorithm: protocolv2.SigningAlgES256, keyType: ssh.KeyAlgoECDSA256},
+		{algorithm: protocolv2.SigningAlgES384, keyType: ssh.KeyAlgoECDSA384},
+		{algorithm: protocolv2.SigningAlgES512, keyType: ssh.KeyAlgoECDSA521},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algorithm, func(t *testing.T) {
+			srv := clienttest.NewServer(t)
+
+			flags := &sshAgentFlags{
+				Server:       srv.URL,
+				RequestKey:   clienttest.RequestKey,
+				UserID:       clienttest.UserID,
+				KeyLabel:     "ssh",
+				Algorithm:    tt.algorithm,
+				NoTrustStore: true,
+			}
+			err := flags.Validate()
+			require.NoError(t, err)
+
+			client, err := newCoreClient(slog.New(slog.DiscardHandler), flags, nil)
+			require.NoError(t, err)
+
+			a := &revaulterSSHAgent{
+				shutdown: t.Context().Done(),
+				client:   client,
+				flags:    flags,
+				log:      slog.New(slog.DiscardHandler),
+			}
+
+			keys, err := a.List()
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			key, err := ssh.ParsePublicKey(keys[0].Blob)
+			require.NoError(t, err)
+			require.Equal(t, tt.keyType, key.Type())
+
+			data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+			sig, err := a.Sign(key, data)
+			require.NoError(t, err)
+			require.Equal(t, tt.keyType, sig.Format)
+			err = key.Verify(data, sig)
+			require.NoError(t, err)
+		})
+	}
 }

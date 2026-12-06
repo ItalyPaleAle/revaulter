@@ -17,8 +17,20 @@ import (
 // The server enforces a 1 MiB limit on the entire request body, which the payload travels in after being encoded and encrypted
 const MaxPayloadSize = 100 << 10
 
-// DefaultUserAgent is the value of the User-Agent header sent by clients that don't configure one
-var DefaultUserAgent = "RevaulterGo/" + buildinfo.AppVersion
+var (
+	// DefaultUserAgent is the value of the User-Agent header sent by clients that don't configure one
+	DefaultUserAgent = "RevaulterGo/" + buildinfo.AppVersion
+
+	// ErrUserIDRequired is returned when [Options.UserID] isn't set, and the client can't take the user ID from the trust store
+	// This happens when the trust store has no anchor pinned for the server yet, or anchors for several users, and when the request key is for a user other than the one pinned
+	ErrUserIDRequired = clientcore.ErrUserIDRequired
+
+	// ErrRequestDeclined is returned when the user declined the request in the web UI
+	ErrRequestDeclined = clientcore.ErrRequestDeclined
+
+	// ErrRequestExpired is returned when the request expired before the user approved it
+	ErrRequestExpired = clientcore.ErrRequestExpired
+)
 
 // AnchorInfo describes the anchor a server advertises, as presented to [AnchorConfirmFunc]
 type AnchorInfo struct {
@@ -42,7 +54,10 @@ type AnchorConfirmFunc func(anchor AnchorInfo) (bool, error)
 
 // AcceptAnchorOnFirstUse is an [AnchorConfirmFunc] that accepts any anchor presented on first contact
 // It makes pinning fully automatic, at the cost of trusting the network on the very first connection to a server - every subsequent connection is still verified against the pin
+// The first connection requires [Options.UserID], so the server can't choose which user's anchor is pinned
 // Applications that can involve a human in the decision should present [AnchorInfo.Fingerprint] to the user instead
+// Applications that know the user's anchor fingerprint should set [Options.AnchorFingerprint] instead, which never trusts the network
+// That's also the option for applications whose trust store starts empty on every run, such as in ephemeral containers, which get no protection from pinning on first use
 func AcceptAnchorOnFirstUse(_ AnchorInfo) (bool, error) {
 	return true, nil
 }
@@ -63,9 +78,12 @@ type Options struct {
 	// Implementations should cache tokens until they're about to expire
 	// Exactly one of RequestKey, OIDCToken, and OIDCTokenProvider must be set, and OIDCTokenProvider requires UserID
 	OIDCTokenProvider func(ctx context.Context) string
-	// ID of the user the requests are for, as shown in the Revaulter web interface
-	// It's required with OIDC tokens (optional with RequestKey)
+	// ID of the user the requests are for, as shown in the Revaulter web interface under Settings → User
 	// When set, the server checks that it matches the user the credential belongs to
+	// It's required with OIDC tokens
+	// With RequestKey and the trust store, it's required when the trust store has no anchor pinned for the server yet, or anchors for several users
+	// Otherwise, the client expects the user whose anchor is pinned, and fails with [ErrUserIDRequired] if the request key is for another user
+	// It's optional with AnchorFingerprint and NoTrustStore
 	UserID string
 
 	// Optional pre-configured HTTP client
@@ -85,6 +103,12 @@ type Options struct {
 	// When nil, the client does not emit any log
 	Logger *slog.Logger
 
+	// Expected fingerprint of the user's anchor, as shown in the Revaulter web interface under Settings → User
+	// It can be in the grouped format shown there
+	// When set, the client checks the server's anchor against it on every connection, and doesn't read or write the trust store, so it works without a writable home directory
+	// This is the recommended option for non-interactive applications
+	// It's mutually exclusive with TrustStorePath, NoTrustStore, and ConfirmAnchor
+	AnchorFingerprint string
 	// Path to the anchor trust store, which is shared with revaulter-cli
 	// Defaults to the value of the TRUST_STORE_PATH environment variable, or "revaulter-cli/trust.json" inside the user's config directory
 	TrustStorePath string
@@ -103,6 +127,36 @@ type Options struct {
 	// Default note displayed to the user alongside every request, which individual requests can override
 	// Notes are limited to MaxNoteLength characters
 	Note string
+
+	// Optional callback invoked after each request is submitted, while waiting for user approval
+	// Applications should display req.VerificationCode so the user can confirm it matches the code shown in the web UI
+	OnRequestSubmitted func(req SubmittedRequest)
+}
+
+// SubmittedRequest describes a request that is waiting for the user's approval
+type SubmittedRequest struct {
+	// Identifier the server assigned to the request
+	State string
+	// Operation, such as "encrypt"
+	Operation string
+	// Logical label of the key the request is for
+	KeyLabel string
+	// Code shown on the request in the web UI
+	VerificationCode VerificationCode
+}
+
+// VerificationCode is a random code included in the end-to-end encrypted request payload
+// The web UI displays it on the request as emojis or text so the user can confirm that the request matches what the application sent
+type VerificationCode string
+
+// Emoji returns the code as 3 space-separated emojis (the default format in the web UI)
+func (c VerificationCode) Emoji() string {
+	return protocolv2.VerificationCode(c).Emoji()
+}
+
+// Text returns the code as text in two 3-character groups
+func (c VerificationCode) Text() string {
+	return protocolv2.VerificationCode(c).Text()
 }
 
 // MaxNoteLength is the maximum length of the note displayed to the user alongside a request
@@ -111,9 +165,10 @@ const MaxNoteLength = protocolv2.MaxNoteLength
 // Client is a client for a Revaulter server
 // Clients are safe for concurrent use by multiple goroutines
 type Client struct {
-	core    *clientcore.Client
-	timeout time.Duration
-	note    string
+	core        *clientcore.Client
+	timeout     time.Duration
+	note        string
+	onSubmitted func(req SubmittedRequest)
 }
 
 // New creates a new [Client] with the given options
@@ -150,6 +205,7 @@ func New(opts Options) (*Client, error) {
 		NoH2C:             opts.NoH2C,
 		UserAgent:         userAgent,
 		Logger:            opts.Logger,
+		AnchorFingerprint: opts.AnchorFingerprint,
 		TrustStorePath:    opts.TrustStorePath,
 		NoTrustStore:      opts.NoTrustStore,
 		ConfirmAnchor:     confirmAnchor,
@@ -159,9 +215,10 @@ func New(opts Options) (*Client, error) {
 	}
 
 	return &Client{
-		core:    core,
-		timeout: opts.Timeout,
-		note:    opts.Note,
+		core:        core,
+		timeout:     opts.Timeout,
+		note:        opts.Note,
+		onSubmitted: opts.OnRequestSubmitted,
 	}, nil
 }
 
@@ -223,6 +280,17 @@ func ensureWithinPayloadLimit(field string, sizeBytes int) error {
 
 // execute submits an operation and returns the raw payload the browser produced
 func (c *Client) execute(ctx context.Context, req clientcore.Request) (*clientcore.Response, error) {
+	if c.onSubmitted != nil {
+		req.OnSubmitted = func(state string, code protocolv2.VerificationCode) {
+			c.onSubmitted(SubmittedRequest{
+				State:            state,
+				Operation:        req.Operation,
+				KeyLabel:         req.KeyLabel,
+				VerificationCode: VerificationCode(code),
+			})
+		}
+	}
+
 	res, err := c.core.Execute(ctx, req)
 	if err != nil {
 		return nil, err

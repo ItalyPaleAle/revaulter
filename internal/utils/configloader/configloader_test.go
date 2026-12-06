@@ -17,6 +17,8 @@ type testConfig struct {
 	AStringSlice []string          `env:"A_STRING_SLICE" yaml:"aStringSlice"`
 	AMap         map[string]string `env:"A_MAP" yaml:"aMap"`
 	Nested       testConfigNested  `env:"NESTED" yaml:"nested"`
+
+	AnOptionalBool *bool `env:"AN_OPTIONAL_BOOL" yaml:"anOptionalBool"`
 }
 
 type testConfigNested struct {
@@ -67,5 +69,47 @@ func TestConfigLoader(t *testing.T) {
 		assert.Equal(t, []string{"a", "b", "c"}, cfg.AStringSlice)
 		assert.Equal(t, map[string]string{"ciao": "mondo", "hola": "mundo"}, cfg.AMap)
 		assert.Equal(t, "bar2", cfg.Nested.Foo)
+	})
+
+	t.Run("ignore zero values but keep booleans", func(t *testing.T) {
+		cfg := &testConfig{
+			AString: "default",
+			AnInt:   7,
+			ABool:   true,
+		}
+		err := Load(cfg, LoadOptions{
+			FilePath:                 "testdata/zero.yaml",
+			EnvPrefix:                "TEST_",
+			IgnoreZeroValuesInConfig: true,
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, "default", cfg.AString)
+		assert.Equal(t, 7, cfg.AnInt)
+
+		assert.False(t, cfg.ABool)
+		require.NotNil(t, cfg.AnOptionalBool)
+		assert.False(t, *cfg.AnOptionalBool)
+	})
+
+	t.Run("optional boolean", func(t *testing.T) {
+		cfg := &testConfig{}
+		err := Load(cfg, LoadOptions{
+			FilePath:                 "testdata/full.yaml",
+			EnvPrefix:                "TEST_",
+			IgnoreZeroValuesInConfig: true,
+		})
+		require.NoError(t, err)
+		assert.Nil(t, cfg.AnOptionalBool)
+
+		t.Setenv("TEST_AN_OPTIONAL_BOOL", "true")
+		cfg = &testConfig{}
+		err = Load(cfg, LoadOptions{
+			FilePath:  "testdata/full.yaml",
+			EnvPrefix: "TEST_",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, cfg.AnOptionalBool)
+		assert.True(t, *cfg.AnOptionalBool)
 	})
 }

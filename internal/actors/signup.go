@@ -38,6 +38,8 @@ var (
 	ErrSignupNotFound = errors.New("signup not found or expired")
 	// ErrSignupAlreadyFinalized is returned when finalizing a signup whose user or passkey already exists
 	ErrSignupAlreadyFinalized = errors.New("signup is already finalized")
+	// ErrSignupClosed is returned when first-user-only signup fails because a user already exists
+	ErrSignupClosed = errors.New("account creation is disabled")
 )
 
 // SignupPhase is the phase a signup is in
@@ -82,6 +84,7 @@ const (
 	signupErrNotFound         signupErrorCode = "not-found"
 	signupErrAlreadyFinalized signupErrorCode = "already-finalized"
 	signupErrInvalidLogin     signupErrorCode = "invalid-login"
+	signupErrClosed           signupErrorCode = "closed"
 )
 
 type signupGetRes struct {
@@ -106,6 +109,8 @@ type signupFinalizeReq struct {
 	Finalize db.FinalizeSignupInput
 	// Audit event to write with the new user, if any
 	Audit *db.AuditEventInput
+	// Reject finalize if another user already exists
+	FirstUserOnly bool
 }
 
 type signupRes struct {
@@ -350,6 +355,23 @@ func (a *signupActor) finalize(ctx context.Context, in signupFinalizeReq) (signu
 	in.Finalize.UserID = st.UserID
 	_, err = db.ExecuteInTransaction(ctx, a.host.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (struct{}, error) {
 		as := tx.AuthStore()
+
+		// Serialize user creation inside the transaction so concurrent first-user signups cannot both succeed
+		// Exclude st.UserID so retrying a committed finalize still returns ErrSignupAlreadyFinalized
+		if in.FirstUserOnly {
+			rErr := as.LockUserCreation(ctx)
+			if rErr != nil {
+				return struct{}{}, rErr
+			}
+			hasUsers, rErr := as.HasUsers(ctx, st.UserID)
+			if rErr != nil {
+				return struct{}{}, rErr
+			}
+			if hasUsers {
+				return struct{}{}, ErrSignupClosed
+			}
+		}
+
 		_, rErr := as.RegisterUser(ctx, db.RegisterUserInput{
 			UserID:         st.UserID,
 			DisplayName:    st.DisplayName,
@@ -376,10 +398,14 @@ func (a *signupActor) finalize(ctx context.Context, in signupFinalizeReq) (signu
 
 		return struct{}{}, nil
 	})
-	if errors.Is(err, db.ErrUserAlreadyExists) || errors.Is(err, db.ErrAlreadyFinalized) {
+	switch {
+	case errors.Is(err, db.ErrUserAlreadyExists) || errors.Is(err, db.ErrAlreadyFinalized):
 		// The user or the passkey exists already, for example because a previous finalize committed but failed to delete the signup
 		return signupRes{Error: signupErrAlreadyFinalized}, nil
-	} else if err != nil {
+	case errors.Is(err, ErrSignupClosed):
+		// The signup is kept, so it expires on its own
+		return signupRes{Error: signupErrClosed}, nil
+	case err != nil:
 		return signupRes{}, err
 	}
 	if in.Audit != nil {
@@ -469,11 +495,13 @@ func (c SignupClient) Login(ctx context.Context, credentialID string, signCount 
 
 // Finalize creates the user and its passkey in the main database, with all the material generated at signup, and writes the audit event, which is optional
 // The user ID in the input is ignored and replaced with the signup's
-// It returns ErrSignupNotFound if the signup doesn't exist or has expired, and ErrSignupAlreadyFinalized if the user or the passkey already exists
-func (c SignupClient) Finalize(ctx context.Context, in db.FinalizeSignupInput, audit *db.AuditEventInput) (*Signup, error) {
+// If firstUserOnly is true, creation fails atomically with ErrSignupClosed when another user exists
+// Also returns ErrSignupNotFound if missing or expired, or ErrSignupAlreadyFinalized if already created
+func (c SignupClient) Finalize(ctx context.Context, in db.FinalizeSignupInput, audit *db.AuditEventInput, firstUserOnly bool) (*Signup, error) {
 	return c.call(ctx, signupMethodFinalize, signupFinalizeReq{
-		Finalize: in,
-		Audit:    audit,
+		Finalize:      in,
+		Audit:         audit,
+		FirstUserOnly: firstUserOnly,
 	})
 }
 
@@ -494,6 +522,8 @@ func (c SignupClient) call(ctx context.Context, method string, data any) (*Signu
 		return nil, ErrSignupAlreadyFinalized
 	case signupErrInvalidLogin:
 		return nil, db.ErrInvalidLogin
+	case signupErrClosed:
+		return nil, ErrSignupClosed
 	}
 
 	return &res.Signup, nil

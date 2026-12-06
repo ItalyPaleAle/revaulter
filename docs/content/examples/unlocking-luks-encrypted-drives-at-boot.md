@@ -20,8 +20,8 @@ You can use Revaulter to protect the encryption key of a LUKS volume. Instead of
     revaulter-cli encrypt \
       --server https://revaulter.example.com \
       --request-key AbCdEf0123456789GhIj \
+      --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label boot-disk \
-      --algorithm A256GCM \
       --input /tmp/disk-key.bin \
       > /etc/revaulter/boot-disk.json
     ```
@@ -44,12 +44,14 @@ set -euo pipefail
 
 REVAULTER_SERVER="https://revaulter.example.com"
 REQUEST_KEY="AbCdEf0123456789GhIj"
+USER_ID="00000000-0000-0000-0000-000000000000"
 WRAPPED_KEY="/etc/revaulter/boot-disk.json"
 
 # Ask Revaulter to decrypt the key, which an admin must approve in their browser, then unlock the LUKS volume with it
 revaulter-cli decrypt \
   --server "$REVAULTER_SERVER" \
   --request-key "$REQUEST_KEY" \
+  --user-id "$USER_ID" \
   --json "$WRAPPED_KEY" \
   --format raw \
   --note "boot unlock" \

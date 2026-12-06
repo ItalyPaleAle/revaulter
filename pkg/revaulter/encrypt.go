@@ -17,7 +17,8 @@ import (
 type EncryptRequest struct {
 	// Logical label of the key used to encrypt the message (required)
 	KeyLabel string
-	// Encryption algorithm, such as AlgorithmA256GCM (required)
+	// Encryption algorithm, such as AlgorithmXC20P
+	// When empty, DefaultEncryptionAlgorithm is used
 	Algorithm string
 	// Message to encrypt (required)
 	// Messages are limited to MaxPayloadSize bytes
@@ -68,7 +69,11 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 		return nil, err
 	}
 
-	err = validateEncryptionAlgorithm(req.Algorithm)
+	algorithm := req.Algorithm
+	if algorithm == "" {
+		algorithm = DefaultEncryptionAlgorithm
+	}
+	err = validateEncryptionAlgorithm(algorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +100,7 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 	res, err := c.execute(ctx, clientcore.Request{
 		Operation:      protocolv2.OperationEncrypt,
 		KeyLabel:       keyLabel,
-		Algorithm:      req.Algorithm,
+		Algorithm:      algorithm,
 		Timeout:        opts.timeout,
 		Note:           opts.note,
 		Value:          base64.RawURLEncoding.EncodeToString(req.Plaintext),
@@ -116,8 +121,8 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 	if resp.Operation != protocolv2.OperationEncrypt {
 		return nil, fmt.Errorf("unexpected operation in encrypt response: %q", resp.Operation)
 	}
-	if resp.Algorithm != req.Algorithm {
-		return nil, fmt.Errorf("encrypt response algorithm %q does not match requested %q", resp.Algorithm, req.Algorithm)
+	if resp.Algorithm != algorithm {
+		return nil, fmt.Errorf("encrypt response algorithm %q does not match requested %q", resp.Algorithm, algorithm)
 	}
 	if resp.Value == "" || resp.Nonce == "" || resp.Tag == "" {
 		return nil, errors.New("encrypt response missing value/nonce/tag")
@@ -136,18 +141,23 @@ func (c *Client) Encrypt(ctx context.Context, req EncryptRequest) (*EncryptResul
 		return nil, err
 	}
 
-	// The browser echoes the additional data it bound to the ciphertext
-	// Any difference from what was requested means the message is not the one the caller asked for
-	aad := req.AdditionalData
+	err = protocolv2.ValidateEncryptionNonceAndTag(algorithm, nonce, tag)
+	if err != nil {
+		return nil, fmt.Errorf("invalid encrypt response: %w", err)
+	}
+
+	// Verify that the browser bound the requested additional data
+	var echoedAAD []byte
 	if resp.AdditionalData != "" {
-		aad, err = decodeResponseField("additionalData", resp.AdditionalData)
+		echoedAAD, err = decodeResponseField("additionalData", resp.AdditionalData)
 		if err != nil {
 			return nil, err
 		}
-		if !bytes.Equal(aad, req.AdditionalData) {
-			return nil, errors.New("encrypt response additional data does not match the request")
-		}
 	}
+	if !bytes.Equal(echoedAAD, req.AdditionalData) {
+		return nil, errors.New("encrypt response additional data does not match the request")
+	}
+	aad := req.AdditionalData
 
 	return &EncryptResult{
 		KeyLabel:       keyLabel,

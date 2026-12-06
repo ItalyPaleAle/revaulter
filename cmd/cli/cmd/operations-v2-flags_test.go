@@ -14,6 +14,12 @@ import (
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
+// Valid A256GCM nonce (12 bytes) and tag (16 bytes), base64url-encoded
+const (
+	testNonceB64 = "bm9uY2UtMTItYnl0"
+	testTagB64   = "dGFnLXNpeHRlZW4tYnl0ZQ"
+)
+
 // newEncryptFlagsWithRequired binds an encrypt flag set to a fresh cobra command and pre-fills the required base flags so Validate can focus on encrypt-specific behavior
 // The caller is responsible for choosing one of --message, --input, or --json before calling Validate
 func newEncryptFlagsWithRequired(t *testing.T) *v2OperationFlagsEncrypt {
@@ -39,6 +45,8 @@ func newDecryptFlagsWithRequired(t *testing.T) *v2OperationFlagsDecrypt {
 	f.KeyLabel = "label-test"
 	f.Algorithm = "A256GCM"
 	f.Value = "dGVzdA"
+	f.Nonce = testNonceB64
+	f.Tag = testTagB64
 	return f
 }
 
@@ -112,7 +120,7 @@ func TestSignFormatAcceptsJSON(t *testing.T) {
 func TestSignFormatAlgorithmStillEnforced(t *testing.T) {
 	f := newSignFlagsWithRequired(t)
 	f.Format = "raw"
-	f.Algorithm = "ES384"
+	f.Algorithm = "RS256"
 	f.Digest = "00000000000000000000000000000000000000000000000000000000000000aa"
 	err := f.Validate()
 	require.Error(t, err)
@@ -200,7 +208,7 @@ func TestEncryptJSONRejectsMissingValue(t *testing.T) {
 func TestDecryptJSONReadsAllFields(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ct.json")
-	body := []byte(`{"kind":"revaulter/1","algorithm":"A256GCM","keyLabel":"label-test","value":"dmFs","tag":"dGFn","nonce":"bm9u","additionalData":"YWFk"}`)
+	body := []byte(`{"kind":"revaulter/1","algorithm":"A256GCM","keyLabel":"label-test","value":"dmFs","tag":"dGFnLXNpeHRlZW4tYnl0ZQ","nonce":"bm9uY2UtMTItYnl0","additionalData":"YWFk"}`)
 	require.NoError(t, os.WriteFile(path, body, 0o600))
 
 	f := newDecryptFlagsWithRequired(t)
@@ -209,8 +217,8 @@ func TestDecryptJSONReadsAllFields(t *testing.T) {
 	require.NoError(t, f.Validate())
 
 	require.Equal(t, "dmFs", f.resolvedValueB64)
-	require.Equal(t, "dGFn", f.resolvedTagB64)
-	require.Equal(t, "bm9u", f.resolvedNonceB64)
+	require.Equal(t, testTagB64, f.resolvedTagB64)
+	require.Equal(t, testNonceB64, f.resolvedNonceB64)
 	require.Equal(t, "YWFk", f.resolvedAADB64)
 }
 
@@ -225,7 +233,7 @@ func TestDecryptRequiresValueOrJSON(t *testing.T) {
 func TestDecryptJSONAlgorithmPopulatesFlag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ct.json")
-	body := []byte(`{"kind":"revaulter/1","algorithm":"A256GCM","keyLabel":"label-test","value":"dmFs","tag":"dGFn","nonce":"bm9u","additionalData":"YWFk"}`)
+	body := []byte(`{"kind":"revaulter/1","algorithm":"A256GCM","keyLabel":"label-test","value":"dmFs","tag":"dGFnLXNpeHRlZW4tYnl0ZQ","nonce":"bm9uY2UtMTItYnl0","additionalData":"YWFk"}`)
 	require.NoError(t, os.WriteFile(path, body, 0o600))
 
 	f := newDecryptFlagsWithRequired(t)
@@ -411,8 +419,8 @@ func newEncryptResponse(t *testing.T, state, alg string) []byte {
 		"operation":      protocolv2.OperationEncrypt,
 		"algorithm":      alg,
 		"value":          "dmFs",
-		"nonce":          "bm9u",
-		"tag":            "dGFn",
+		"nonce":          testNonceB64,
+		"tag":            testTagB64,
 		"additionalData": "YWFk",
 	})
 	require.NoError(t, err)
@@ -421,6 +429,9 @@ func newEncryptResponse(t *testing.T, state, alg string) []byte {
 
 func TestEncryptFormatResultRewritesEnvelope(t *testing.T) {
 	f := newEncryptFlagsWithRequired(t)
+	// Match the "YWFk" additionalData in newEncryptResponse
+	err := f.AdditionalData.Set("YWFk")
+	require.NoError(t, err)
 	require.NoError(t, f.Validate())
 
 	plain := newEncryptResponse(t, "state-1", "A256GCM")
@@ -433,8 +444,8 @@ func TestEncryptFormatResultRewritesEnvelope(t *testing.T) {
 	require.Equal(t, "A256GCM", got["algorithm"])
 	require.Equal(t, "label-test", got["keyLabel"])
 	require.Equal(t, "dmFs", got["value"])
-	require.Equal(t, "bm9u", got["nonce"])
-	require.Equal(t, "dGFn", got["tag"])
+	require.Equal(t, testNonceB64, got["nonce"])
+	require.Equal(t, testTagB64, got["tag"])
 	require.Equal(t, "YWFk", got["additionalData"])
 	_, hasState := got["state"]
 	require.False(t, hasState, "state must be stripped from encrypt JSON output")
@@ -452,8 +463,8 @@ func TestEncryptFormatResultOmitsEmptyAdditionalData(t *testing.T) {
 		"operation": protocolv2.OperationEncrypt,
 		"algorithm": "A256GCM",
 		"value":     "dmFs",
-		"nonce":     "bm9u",
-		"tag":       "dGFn",
+		"nonce":     testNonceB64,
+		"tag":       testTagB64,
 	})
 	require.NoError(t, err)
 	out, err := f.FormatResult("state-1", body, "json")
@@ -565,4 +576,167 @@ func TestBaseValidateNoteLength(t *testing.T) {
 		err := f.Validate()
 		require.ErrorContains(t, err, "note cannot be longer than")
 	})
+}
+
+func TestEncryptAlgorithmDefaultsToXC20P(t *testing.T) {
+	f := &v2OperationFlagsEncrypt{}
+	cmd := &cobra.Command{Use: "encrypt"}
+	f.BindToCommand(cmd)
+	require.Equal(t, "XC20P", f.Algorithm)
+	require.Equal(t, "XC20P", cmd.Flag("algorithm").DefValue)
+
+	f.Server = "https://example.invalid"
+	f.RequestKey = "rk-test"
+	f.KeyLabel = "label-test"
+	f.Message = "hello world"
+	err := f.Validate()
+	require.NoError(t, err)
+	require.Equal(t, "XC20P", f.GetAlgorithm())
+}
+
+func TestEncryptRejectsUnsupportedAlgorithm(t *testing.T) {
+	f := newEncryptFlagsWithRequired(t)
+	f.Algorithm = "A128GCM"
+	err := f.Validate()
+	require.ErrorContains(t, err, `unsupported encryption algorithm "A128GCM"`)
+}
+
+func TestEncryptFormatResultChecksNonceAndTagSizes(t *testing.T) {
+	newResponse := func(t *testing.T, alg string, nonce []byte, tag []byte) []byte {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"state":     "state-1",
+			"operation": protocolv2.OperationEncrypt,
+			"algorithm": alg,
+			"value":     "dmFs",
+			"nonce":     base64.RawURLEncoding.EncodeToString(nonce),
+			"tag":       base64.RawURLEncoding.EncodeToString(tag),
+		})
+		require.NoError(t, err)
+		return body
+	}
+
+	t.Run("accepts a 24-byte nonce for XC20P", func(t *testing.T) {
+		f := newEncryptFlagsWithRequired(t)
+		f.Algorithm = "XC20P"
+		err := f.Validate()
+		require.NoError(t, err)
+
+		_, err = f.FormatResult("state-1", newResponse(t, "XC20P", make([]byte, 24), make([]byte, 16)), "json")
+		require.NoError(t, err)
+	})
+
+	t.Run("rejects a 12-byte nonce for XC20P", func(t *testing.T) {
+		f := newEncryptFlagsWithRequired(t)
+		f.Algorithm = "XC20P"
+		err := f.Validate()
+		require.NoError(t, err)
+
+		_, err = f.FormatResult("state-1", newResponse(t, "XC20P", make([]byte, 12), make([]byte, 16)), "json")
+		require.ErrorContains(t, err, "nonce for XC20P must be 24 bytes, got 12")
+	})
+
+	t.Run("rejects a truncated tag", func(t *testing.T) {
+		f := newEncryptFlagsWithRequired(t)
+		err := f.Validate()
+		require.NoError(t, err)
+
+		_, err = f.FormatResult("state-1", newResponse(t, "A256GCM", make([]byte, 12), make([]byte, 8)), "json")
+		require.ErrorContains(t, err, "authentication tag for A256GCM must be 16 bytes, got 8")
+	})
+}
+
+func TestDecryptChecksAlgorithmNonceAndTag(t *testing.T) {
+	t.Run("rejects an unsupported algorithm", func(t *testing.T) {
+		f := newDecryptFlagsWithRequired(t)
+		f.Algorithm = "ES256"
+		err := f.Validate()
+		require.ErrorContains(t, err, `unsupported encryption algorithm "ES256"`)
+	})
+
+	t.Run("rejects a 12-byte nonce for XC20P", func(t *testing.T) {
+		f := newDecryptFlagsWithRequired(t)
+		f.Algorithm = "XC20P"
+		err := f.Validate()
+		require.ErrorContains(t, err, "nonce for XC20P must be 24 bytes, got 12")
+	})
+
+	t.Run("accepts a 24-byte nonce for XC20P", func(t *testing.T) {
+		f := newDecryptFlagsWithRequired(t)
+		f.Algorithm = "XC20P"
+		f.Nonce = stringValue(base64.RawURLEncoding.EncodeToString(make([]byte, 24)))
+		err := f.Validate()
+		require.NoError(t, err)
+	})
+
+	t.Run("rejects a missing tag", func(t *testing.T) {
+		f := newDecryptFlagsWithRequired(t)
+		f.Tag = ""
+		err := f.Validate()
+		require.ErrorContains(t, err, "authentication tag for A256GCM must be 16 bytes, got 0")
+	})
+
+	t.Run("rejects a wrong nonce size in --json", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "ct.json")
+		body := []byte(`{"kind":"revaulter/1","algorithm":"XC20P","keyLabel":"label-test","value":"dmFs","tag":"dGFnLXNpeHRlZW4tYnl0ZQ","nonce":"bm9uY2UtMTItYnl0"}`)
+		err := os.WriteFile(path, body, 0o600)
+		require.NoError(t, err)
+
+		f := newDecryptFlagsWithRequired(t)
+		f.Algorithm = ""
+		f.KeyLabel = ""
+		f.Value = ""
+		f.Nonce = ""
+		f.Tag = ""
+		f.JSON = path
+		err = f.Validate()
+		require.ErrorContains(t, err, "--json: nonce for XC20P must be 24 bytes, got 12")
+	})
+}
+
+func TestEncryptFormatResultChecksTheEchoedAdditionalData(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested string
+		echoed    string
+		errMsg    string
+	}{
+		{name: "same additional data", requested: "YWFk", echoed: "YWFk"},
+		{name: "same additional data in another base64 encoding", requested: "YWFkLQ==", echoed: "YWFkLQ"},
+		{name: "none requested and none echoed"},
+		{name: "omitted although requested", requested: "YWFk", errMsg: "additional data does not match"},
+		{name: "different from the requested one", requested: "YWFk", echoed: "b3RoZXI", errMsg: "additional data does not match"},
+		{name: "added although not requested", echoed: "b3RoZXI", errMsg: "additional data does not match"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newEncryptFlagsWithRequired(t)
+			if tt.requested != "" {
+				err := f.AdditionalData.Set(tt.requested)
+				require.NoError(t, err)
+			}
+			err := f.Validate()
+			require.NoError(t, err)
+
+			plain, err := json.Marshal(map[string]string{
+				"state":          "state-1",
+				"operation":      "encrypt",
+				"algorithm":      f.Algorithm,
+				"value":          "dmFs",
+				"nonce":          testNonceB64,
+				"tag":            testTagB64,
+				"additionalData": tt.echoed,
+			})
+			require.NoError(t, err)
+
+			_, err = f.FormatResult("state-1", plain, "json")
+			if tt.errMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.errMsg)
+		})
+	}
 }

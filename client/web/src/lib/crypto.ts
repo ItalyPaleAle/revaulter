@@ -1,71 +1,106 @@
 import { argon2id, sha512 as awasmSha512 } from '@awasm/noble'
 import { concatBytes } from '@awasm/noble/utils.js'
 import { eddsa } from '@noble/curves/abstract/edwards.js'
-import { mapHashToField } from '@noble/curves/abstract/modular.js'
+import { getMinHashLength, mapHashToField } from '@noble/curves/abstract/modular.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { p256 } from '@noble/curves/nist.js'
-import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
-import { deriveEcdhSharedSecret, ecP256ScalarToPublicJwk, generateTransportKeyPairJwk } from '$lib/crypto-ecdh'
-import { normalizeAeadAlgorithm } from '$lib/crypto-symmetric'
+import { p256, p384, p521 } from '@noble/curves/nist.js'
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
+import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
+import { deriveMlDsaKeyPair, isMlDsaSigningAlgorithm, mlDsaSigningJwkToSpki, signMessageMlDsa } from '$lib/crypto-mldsa'
+import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
-import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 import type {
     Argon2idCost,
-    EcP256PublicJwk,
+    V2EcdsaSigningAlgorithm,
+    V2EcSigningJwk,
     V2RequestPayloadInner,
     V2ResponseEnvelope,
     V2SigningJwk,
 } from '$lib/v2-types'
 
-/**
- * Derives the hybrid ECDH + ML-KEM shared secret, then expands it via HKDF into an AES-256-GCM key
- * Handles both the encapsulate (encrypt) and decapsulate (decrypt) sides of ML-KEM so callers don't touch ML-KEM directly
- * The request `state` is mixed into HKDF so the key is scoped to a single pending request
- */
-async function deriveTransportAesKeyForEncrypt(
-    state: string,
-    ecdhScalar: Uint8Array,
-    peerEcdhPublicJwk: EcP256PublicJwk,
-    peerMlkemKeyB64: string
-): Promise<{ aesKey: CryptoKey; mlkemCiphertext: Uint8Array }> {
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, peerEcdhPublicJwk)
+/** Mirrors internal/protocolv2.TransportAlg */
+export const TRANSPORT_ALG = 'mlkem1024p384+a256gcm'
 
-    // ML-KEM encapsulation
-    const mlkemPubBytes = base64UrlToBytes(peerMlkemKeyB64)
-    const { cipherText: mlkemCT, sharedSecret: mlkemShared } = ml_kem768.encapsulate(mlkemPubBytes)
+export const MLKEM1024_P384_SEED_SIZE = 32
+export const MLKEM1024_P384_PUBLIC_KEY_SIZE = 1665
+export const MLKEM1024_P384_CIPHERTEXT_SIZE = 1665
+const ENVELOPE_NONCE_SIZE = 12
+const ENVELOPE_TAG_SIZE = 16
 
-    const aesKey = await deriveHybridAesKey(ecdhShared, mlkemShared, `revaulter/v2/transport/${state}`)
-    return { aesKey, mlkemCiphertext: mlkemCT }
+/** Max decoded envelope ciphertext size in bytes (mirrors internal/protocolv2.MaxEnvelopeCiphertextSize) */
+export const MAX_ENVELOPE_CIPHERTEXT_SIZE = 300 << 10
+
+function decodeEnvelopeFields(env: { kemCiphertext: string; nonce: string; ciphertext: string }): {
+    kemCiphertext: Uint8Array
+    nonce: Uint8Array
+    ciphertext: Uint8Array
+} {
+    const kemCiphertext = decodeEnvelopeField(env.kemCiphertext, 'KEM ciphertext')
+    if (kemCiphertext.length !== MLKEM1024_P384_CIPHERTEXT_SIZE) {
+        throw new Error(`Invalid envelope: the KEM ciphertext must be ${MLKEM1024_P384_CIPHERTEXT_SIZE} bytes`)
+    }
+
+    const nonce = decodeEnvelopeField(env.nonce, 'nonce')
+    if (nonce.length !== ENVELOPE_NONCE_SIZE) {
+        throw new Error(`Invalid envelope: the nonce must be ${ENVELOPE_NONCE_SIZE} bytes`)
+    }
+
+    // Refuse an oversized ciphertext before decoding it, so it's never allocated
+    const tooLarge = `Invalid envelope: the ciphertext cannot be larger than ${MAX_ENVELOPE_CIPHERTEXT_SIZE >> 10} KB`
+    if (
+        typeof env.ciphertext === 'string' &&
+        env.ciphertext.length > Math.ceil((MAX_ENVELOPE_CIPHERTEXT_SIZE * 4) / 3)
+    ) {
+        throw new Error(tooLarge)
+    }
+    const ciphertext = decodeEnvelopeField(env.ciphertext, 'ciphertext')
+    if (ciphertext.length < ENVELOPE_TAG_SIZE) {
+        throw new Error(`Invalid envelope: the ciphertext must be at least ${ENVELOPE_TAG_SIZE} bytes`)
+    }
+    if (ciphertext.length > MAX_ENVELOPE_CIPHERTEXT_SIZE) {
+        throw new Error(tooLarge)
+    }
+
+    return { kemCiphertext, nonce, ciphertext }
 }
 
-async function deriveTransportAesKeyForDecrypt(
-    state: string,
-    ecdhScalar: Uint8Array,
-    peerEcdhPublicJwk: EcP256PublicJwk,
-    mlkemSecretKey: Uint8Array,
-    mlkemCiphertext: Uint8Array
-): Promise<CryptoKey> {
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, peerEcdhPublicJwk)
-
-    // ML-KEM decapsulation
-    const mlkemShared = ml_kem768.decapsulate(mlkemCiphertext, mlkemSecretKey)
-
-    return deriveHybridAesKey(ecdhShared, mlkemShared, `revaulter/v2/transport/${state}`)
+function decodeEnvelopeField(value: string, name: string): Uint8Array {
+    try {
+        return canonicalBase64UrlToBytes(value ?? '')
+    } catch {
+        throw new Error(`Invalid envelope: the ${name} is not encoded as base64url`)
+    }
 }
 
-/** Combines ECDH + ML-KEM shared secrets and derives an AES-256-GCM key via HKDF-SHA256 */
-async function deriveHybridAesKey(
-    ecdhShared: Uint8Array,
-    mlkemShared: Uint8Array,
-    hkdfInfo: string
-): Promise<CryptoKey> {
-    const combined = new Uint8Array(ecdhShared.length + mlkemShared.length)
-    combined.set(ecdhShared, 0)
-    combined.set(mlkemShared, ecdhShared.length)
+/** Decodes and validates a canonical base64url MLKEM1024-P384 public key (FIPS 203 ML-KEM-1024 check and uncompressed on-curve P-384 point, matching internal/mlkem1024p384.NewPublicKey) */
+export function decodeMlkem1024P384PublicKey(publicKeyB64: string): Uint8Array {
+    let publicKey: Uint8Array
+    try {
+        publicKey = canonicalBase64UrlToBytes(publicKeyB64 ?? '')
+    } catch {
+        throw new Error('Invalid MLKEM1024-P384 public key: it is not encoded as base64url')
+    }
 
-    const hkdfKey = await crypto.subtle.importKey('raw', combined, 'HKDF', false, ['deriveKey'])
+    if (publicKey.length !== MLKEM1024_P384_PUBLIC_KEY_SIZE) {
+        throw new Error(`Invalid MLKEM1024-P384 public key: it must be ${MLKEM1024_P384_PUBLIC_KEY_SIZE} bytes`)
+    }
+
+    // Noble validates both key halves during encapsulate, using scalar 1 for the P-384 candidate
+    try {
+        const dummyRand = new Uint8Array(80)
+        dummyRand[79] = 1
+        const { sharedSecret } = ml_kem1024_p384.encapsulate(publicKey, dummyRand)
+        sharedSecret.fill(0)
+    } catch {
+        throw new Error('Invalid MLKEM1024-P384 public key: it is not a valid ML-KEM-1024 and P-384 key')
+    }
+
+    return publicKey
+}
+
+async function deriveEnvelopeAesKey(sharedSecret: Uint8Array, hkdfInfo: string): Promise<CryptoKey> {
+    const hkdfKey = await crypto.subtle.importKey('raw', asBuf(sharedSecret), 'HKDF', false, ['deriveKey'])
     return crypto.subtle.deriveKey(
         {
             name: 'HKDF',
@@ -80,25 +115,23 @@ async function deriveHybridAesKey(
     )
 }
 
-/**
- * Encrypts the browser response envelope that is sent back to the original CLI/client.
- * Uses hybrid ECDH + ML-KEM key exchange: a fresh ephemeral ECDH key is generated, and ML-KEM encapsulation is performed against the CLI's transport ML-KEM public key.
- */
+/** Encrypts the response payload to the client's ephemeral MLKEM1024-P384 transport key, bound to the request state */
 export async function encryptTransportEnvelope(
     state: string,
-    clientTransportEcdhKey: EcP256PublicJwk,
-    clientTransportMlkemKey: string,
+    clientTransportKey: string,
     plaintext: Uint8Array,
     aad?: Uint8Array
 ): Promise<V2ResponseEnvelope> {
-    const eph = generateTransportKeyPairJwk()
-    const { aesKey, mlkemCiphertext } = await deriveTransportAesKeyForEncrypt(
-        state,
-        eph.scalar,
-        clientTransportEcdhKey,
-        clientTransportMlkemKey
-    )
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
+    const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(decodeMlkem1024P384PublicKey(clientTransportKey))
+
+    let aesKey: CryptoKey
+    try {
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+    } finally {
+        sharedSecret.fill(0)
+    }
+
+    const nonce = crypto.getRandomValues(new Uint8Array(ENVELOPE_NONCE_SIZE))
 
     const ciphertext = await crypto.subtle.encrypt(
         {
@@ -111,45 +144,42 @@ export async function encryptTransportEnvelope(
     )
 
     return {
-        transportAlg: 'ecdh-p256+mlkem768+a256gcm',
-        browserEphemeralPublicKey: eph.publicKeyJwk,
-        mlkemCiphertext: bytesToBase64Url(mlkemCiphertext),
+        transportAlg: TRANSPORT_ALG,
+        kemCiphertext: bytesToBase64Url(cipherText),
         nonce: bytesToBase64Url(nonce),
         ciphertext: bytesToBase64Url(ciphertext),
         resultType: 'bytes',
     }
 }
 
-/**
- * Decrypts a transport envelope using hybrid ECDH + ML-KEM
- * The same request `state` must be supplied so HKDF derives the matching AES key
- *
- * `ecdhScalar` is the raw 32-byte P-256 private scalar of the local transport key (the same shape `generateTransportKeyPairJwk` returns)
- */
+/** Decrypts a response envelope using the client's 32-byte MLKEM1024-P384 transport seed and request state */
 export async function decryptTransportEnvelope(
     state: string,
-    ecdhScalar: Uint8Array,
-    mlkemSecretKey: Uint8Array,
+    transportSecretKey: Uint8Array,
     env: V2ResponseEnvelope,
     aad?: Uint8Array
 ): Promise<Uint8Array> {
-    const mlkemCT = base64UrlToBytes(env.mlkemCiphertext)
-    const aesKey = await deriveTransportAesKeyForDecrypt(
-        state,
-        ecdhScalar,
-        env.browserEphemeralPublicKey,
-        mlkemSecretKey,
-        mlkemCT
-    )
+    if (env.transportAlg !== TRANSPORT_ALG) {
+        throw new Error(`Unsupported transportAlg: ${env.transportAlg}`)
+    }
+    const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(env)
+    const sharedSecret = ml_kem1024_p384.decapsulate(kemCiphertext, transportSecretKey)
+
+    let aesKey: CryptoKey
+    try {
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, `revaulter/v2/transport/${state}`)
+    } finally {
+        sharedSecret.fill(0)
+    }
 
     const plain = await crypto.subtle.decrypt(
         {
             name: 'AES-GCM',
-            iv: asBuf(base64UrlToBytes(env.nonce)) as BufferSource,
+            iv: asBuf(nonce) as BufferSource,
             additionalData: aad ? asBuf(aad) : undefined,
         },
         aesKey,
-        asBuf(base64UrlToBytes(env.ciphertext))
+        asBuf(ciphertext)
     )
 
     return new Uint8Array(plain)
@@ -295,12 +325,12 @@ export async function wrapPrimaryKey(params: {
 /**
  * Parses and validates a wrapped primary key envelope from its base64url-encoded form
  */
-// Upper bounds for the Argon2id cost read from a wrapped key envelope
-// The envelope comes from the server, so these keep a malformed or malicious value from hanging the browser tab
-// They leave plenty of room above the cost new envelopes are created with (m=128 MiB, t=4, p=1)
-const MAX_ARGON2ID_MEMORY_KIB = 1 << 20 // 1 GiB
-const MAX_ARGON2ID_ITERATIONS = 16
-const MAX_ARGON2ID_PARALLELISM = 8
+// Cap untrusted server Argon2id params so unlock cannot stall
+// Must match internal/server/wrapped-primary-key.go
+const MAX_ARGON2ID_MEMORY_KIB = 256 << 10 // 256 MiB
+const MAX_ARGON2ID_ITERATIONS = 8
+const MAX_ARGON2ID_PARALLELISM = 4
+const ARGON2ID_SALT_LENGTH = 16
 
 function isIntegerInRange(value: unknown, min: number, max: number): boolean {
     return Number.isInteger(value) && (value as number) >= min && (value as number) <= max
@@ -341,6 +371,16 @@ export function parseWrappedPrimaryKeyEnvelope(wrapped: string): WrappedPrimaryK
         // Argon2id requires at least 8 KiB of memory per lane
         if (!isIntegerInRange(m, 8 * p, MAX_ARGON2ID_MEMORY_KIB)) {
             throw new Error('Invalid wrapped key envelope: Argon2id memory is out of range')
+        }
+
+        let salt: Uint8Array
+        try {
+            salt = base64UrlToBytes(envelope.argon2id.salt)
+        } catch {
+            throw new Error('Invalid wrapped key envelope: Argon2id salt is not valid base64')
+        }
+        if (salt.length !== ARGON2ID_SALT_LENGTH) {
+            throw new Error(`Invalid wrapped key envelope: Argon2id salt must be ${ARGON2ID_SALT_LENGTH} bytes`)
         }
     }
 
@@ -383,7 +423,7 @@ export async function unwrapPrimaryKey(params: {
 
 /**
  * Derives the logical operation key bytes used for application crypto such as
- * AES-GCM and ChaCha20-Poly1305 encryption/decryption
+ * AES-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305 encryption/decryption
  * The derived key is bound to the user ID, key label, and algorithm
  *
  * Known AEAD algorithm names are canonicalized via `normalizeAeadAlgorithm` before binding into HKDF info, so encrypt and decrypt may use different accepted spellings (e.g. `A256GCM` and `aes-256-gcm`) and still produce the same operation key. Unrecognized algorithm strings fall through verbatim.
@@ -394,6 +434,8 @@ export async function deriveOperationKeyBytes(params: {
     algorithm: string
     primaryKey: Uint8Array
 }): Promise<Uint8Array> {
+    assertCanonicalKeyLabel(params.keyLabel)
+
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
     const canonical = normalizeAeadAlgorithm(params.algorithm) ?? params.algorithm
     const infoObj = new InfoObj(params.userId, params.keyLabel, canonical)
@@ -411,6 +453,58 @@ export async function deriveOperationKeyBytes(params: {
     return new Uint8Array(bits)
 }
 
+/** Derives the operation key and decrypts an AEAD payload */
+export async function decryptOperationValue(params: {
+    userId: string
+    keyLabel: string
+    algorithm: string
+    primaryKey: Uint8Array
+    value: Uint8Array
+    // Base64url-encoded
+    nonce?: string
+    tag?: string
+    aad: Uint8Array
+}): Promise<Uint8Array> {
+    const primitive = normalizeAeadAlgorithm(params.algorithm)
+    if (!primitive) {
+        throw new Error(`Unsupported algorithm: ${params.algorithm}`)
+    }
+
+    const operationKey = await deriveOperationKeyBytes({
+        userId: params.userId,
+        keyLabel: params.keyLabel,
+        algorithm: params.algorithm,
+        primaryKey: params.primaryKey,
+    })
+
+    const nonce = params.nonce ? base64UrlToBytes(params.nonce) : new Uint8Array()
+    if (nonce.length === 0) {
+        throw new Error('Missing nonce for decrypt')
+    }
+    if (nonce.length !== AEAD_NONCE_LENGTH[primitive]) {
+        throw new Error(
+            `decrypt: the nonce for ${params.algorithm} must be ${AEAD_NONCE_LENGTH[primitive]} bytes, got ${nonce.length}`
+        )
+    }
+
+    const tag = params.tag ? base64UrlToBytes(params.tag) : new Uint8Array()
+    if (tag.length === 0) {
+        throw new Error('Missing authentication tag for decrypt')
+    }
+    if (tag.length !== AEAD_TAG_LENGTH) {
+        throw new Error(`decrypt: the authentication tag must be ${AEAD_TAG_LENGTH} bytes, got ${tag.length}`)
+    }
+
+    return performAeadOperation(primitive, {
+        mode: 'decrypt',
+        keyBytes: operationKey,
+        value: params.value,
+        nonce,
+        aad: params.aad,
+        tag,
+    })
+}
+
 class InfoObj {
     private v = 1
     public userId: string
@@ -425,109 +519,120 @@ class InfoObj {
 
     public serialize(): string {
         // Build a canonical info string that is deterministic across implementations
-        // Fields are sorted alphabetically and separated by newlines; no JSON serialization dependency
+        // Fields are sorted alphabetically and separated by newlines
+        // No JSON serialization dependency
         return `algorithm=${this.algorithm}\nkeyLabel=${this.keyLabel}\nuserId=${this.userId}\nv=${this.v}`
     }
 }
 
+/** Derives the 32-byte MLKEM1024-P384 request-encryption seed from the primary key
+ * Caller must zero it */
+async function deriveRequestEncSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
+    const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
+    const info = new TextEncoder().encode(
+        `revaulter/v2/requestEncKey\nalg=MLKEM1024-P384\nuserId=${params.userId}\nv=1`
+    )
+
+    const seedBits = await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
+        ikm,
+        MLKEM1024_P384_SEED_SIZE * 8
+    )
+
+    return new Uint8Array(seedBits)
+}
+
 /**
- * Derives a deterministic ECDH P-256 key pair from the primary key for request payload encryption
- * The browser stores this key's public half on the server so the CLI can encrypt request payloads
- *
- * Returns the raw 32-byte private scalar and the corresponding public JWK
+ * Derives the user's deterministic MLKEM1024-P384 request-encryption keypair from the primary key
+ * Callers must zero `secretKey` when done
  */
 export async function deriveRequestEncKeyPair(params: {
     userId: string
     primaryKey: Uint8Array
-}): Promise<{ scalar: Uint8Array; publicKeyJwk: EcP256PublicJwk }> {
-    const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
+}): Promise<{ secretKey: Uint8Array; publicKeyB64: string }> {
+    const seed = await deriveRequestEncSeed(params)
 
-    const info = new TextEncoder().encode(`revaulter/v2/requestEncKey\nuserId=${params.userId}\nv=1`)
-
-    // Derive 48 bytes (384 bits) so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
-    const rawBits = await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-        ikm,
-        384
-    )
-
-    const scalar = mapHashToField(new Uint8Array(rawBits), p256.Point.Fn.ORDER)
-    return { scalar, publicKeyJwk: ecP256ScalarToPublicJwk(scalar) }
-}
-
-/**
- * Derives a deterministic ML-KEM-768 key pair from the primary key for hybrid request payload encryption
- * The browser stores this key's public half on the server alongside the ECDH public key
- *
- * Returns the CryptoKey decapsulation key and the base64url-encoded raw public encapsulation key (for sending to the server)
- */
-export async function deriveRequestEncMlkemKeyPair(params: {
-    userId: string
-    primaryKey: Uint8Array
-}): Promise<{ secretKey: Uint8Array; encapsulationKeyB64: string }> {
-    const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
-
-    const info = new TextEncoder().encode(`revaulter/v2/requestEncMlkemSeed\nuserId=${params.userId}\nv=1`)
-
-    // Derive 64 bytes (512 bits) as the ML-KEM seed (d || z)
-    const seedBits = await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-        ikm,
-        512
-    )
-
-    const { secretKey, publicKey } = ml_kem768.keygen(new Uint8Array(seedBits))
-
-    return {
-        secretKey,
-        encapsulationKeyB64: bytesToBase64Url(publicKey),
+    // keygen returns a copy of seed as secretKey, so zero our local seed
+    try {
+        const { secretKey, publicKey } = ml_kem1024_p384.keygen(seed)
+        return {
+            secretKey,
+            publicKeyB64: bytesToBase64Url(publicKey),
+        }
+    } finally {
+        seed.fill(0)
     }
 }
 
-/**
- * Decrypts an E2EE request payload envelope using hybrid ECDH + ML-KEM
- */
+/** Parses and validates a decrypted request payload */
+function parseRequestPayloadInner(plain: ArrayBuffer): V2RequestPayloadInner {
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(new TextDecoder().decode(plain))
+    } catch {
+        throw new Error('Invalid request payload: it is not valid JSON')
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw new Error('Invalid request payload: it is not an object')
+    }
+
+    const obj = parsed as Record<string, unknown>
+    for (const field of ['value', 'nonce', 'tag', 'additionalData', 'verificationCode'] as const) {
+        if (obj[field] !== undefined && typeof obj[field] !== 'string') {
+            throw new Error(`Invalid request payload: ${field} must be a string`)
+        }
+    }
+    if (typeof obj.clientTransportKey !== 'string') {
+        throw new Error('Invalid request payload: clientTransportKey must be a string')
+    }
+
+    return {
+        value: (obj.value as string | undefined) ?? '',
+        nonce: obj.nonce as string | undefined,
+        tag: obj.tag as string | undefined,
+        additionalData: obj.additionalData as string | undefined,
+        clientTransportKey: obj.clientTransportKey,
+        verificationCode: obj.verificationCode as string | undefined,
+    }
+}
+
+/** Decrypts a request payload envelope with the user's MLKEM1024-P384 request key */
 export async function decryptRequestPayload(params: {
     userId: string
     primaryKey: Uint8Array
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     nonce: string
     ciphertext: string
     aad: Uint8Array
 }): Promise<V2RequestPayloadInner> {
-    // Derive the static ECDH private scalar
-    const { scalar: ecdhScalar } = await deriveRequestEncKeyPair({
+    const { kemCiphertext, nonce, ciphertext } = decodeEnvelopeFields(params)
+
+    const seed = await deriveRequestEncSeed({
         userId: params.userId,
         primaryKey: params.primaryKey,
     })
+    let aesKey: CryptoKey
+    let sharedSecret: Uint8Array | undefined
+    try {
+        sharedSecret = ml_kem1024_p384.decapsulate(kemCiphertext, seed)
+        aesKey = await deriveEnvelopeAesKey(sharedSecret, 'revaulter/v2/request-enc')
+    } finally {
+        seed.fill(0)
+        sharedSecret?.fill(0)
+    }
 
-    // Derive the static ML-KEM decapsulation key
-    const { secretKey: mlkemSK } = await deriveRequestEncMlkemKeyPair({
-        userId: params.userId,
-        primaryKey: params.primaryKey,
-    })
-
-    // ECDH shared secret
-    const ecdhShared = deriveEcdhSharedSecret(ecdhScalar, params.cliEphemeralPublicKey)
-
-    // ML-KEM decapsulation
-    const mlkemCT = base64UrlToBytes(params.mlkemCiphertext)
-    const mlkemShared = ml_kem768.decapsulate(mlkemCT, mlkemSK)
-
-    // Derive AES key from combined ECDH + ML-KEM shared secrets
-    const aesKey = await deriveHybridAesKey(ecdhShared, mlkemShared, 'revaulter/v2/request-enc')
-
-    // Decrypt
-    const nonce = base64UrlToBytes(params.nonce)
-    const ct = base64UrlToBytes(params.ciphertext)
     const plain = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: asBuf(nonce), additionalData: asBuf(params.aad) },
         aesKey,
-        asBuf(ct)
+        asBuf(ciphertext)
     )
 
-    return JSON.parse(new TextDecoder().decode(plain)) as V2RequestPayloadInner
+    const inner = parseRequestPayloadInner(plain)
+
+    // The response is encrypted to this key, so check it before the user approves the request
+    decodeMlkem1024P384PublicKey(inner.clientTransportKey)
+
+    return inner
 }
 
 /**
@@ -539,9 +644,8 @@ export async function deriveSigningKeyPair(params: {
     keyLabel: string
     algorithm: string
     primaryKey: Uint8Array
-}): Promise<{ secretKey: Uint8Array; publicJwk: V2SigningJwk }> {
-    const supportedAlgorithms = ['ES256', 'Ed25519', 'Ed25519ph']
-    if (!supportedAlgorithms.includes(params.algorithm)) {
+}): Promise<DerivedSigningKeyPair> {
+    if (!SIGNING_ALGORITHMS.includes(params.algorithm as SigningAlgorithm)) {
         throw new Error(`Unsupported signing algorithm: ${params.algorithm}`)
     }
 
@@ -553,37 +657,109 @@ export async function deriveSigningKeyPair(params: {
         `revaulter/v2/signingKey\nalgorithm=${params.algorithm}\nkeyLabel=${params.keyLabel}\nuserId=${params.userId}\nv=1`
     )
 
-    // Handle ES256
-    if (params.algorithm === 'ES256') {
-        // Derive 384 bits so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
-        const rawBits = await crypto.subtle.deriveBits(
-            { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-            ikm,
-            384
-        )
-        const secretKey = mapHashToField(new Uint8Array(rawBits), p256.Point.Fn.ORDER)
+    if (isEcdsaSigningAlgorithm(params.algorithm)) {
+        return deriveEcdsaKeyPair(ikm, info, params.algorithm)
+    }
 
-        // Derive the uncompressed public point (0x04 || X(32) || Y(32)) from the scalar and split into JWK x/y
-        const pubBytes = p256.getPublicKey(secretKey, false)
-        if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
-            throw new Error('Failed to derive uncompressed P-256 public key')
-        }
-        const x = bytesToBase64Url(pubBytes.subarray(1, 33))
-        const y = bytesToBase64Url(pubBytes.subarray(33, 65))
+    if (isMlDsaSigningAlgorithm(params.algorithm)) {
+        return deriveMlDsaKeyPair(ikm, info, params.algorithm)
+    }
 
-        return {
-            secretKey,
-            publicJwk: { kty: 'EC', crv: 'P-256', x, y },
+    return deriveEd25519KeyPair(ikm, info)
+}
+
+type DerivedSigningKeyPair = { secretKey: Uint8Array; publicJwk: V2SigningJwk }
+
+async function hkdfDeriveBits(ikm: CryptoKey, info: Uint8Array, bits: number): Promise<Uint8Array> {
+    const rawBits = await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
+        ikm,
+        bits
+    )
+    return new Uint8Array(rawBits)
+}
+
+/**
+ * Curve, hash, and encodings of each ECDSA signing algorithm, mirroring internal/protocolv2.ECDSAParameters
+ * coordinateSize is the size of a coordinate and of a secret scalar: P-521's 521 bits round up to 66 bytes
+ */
+const ECDSA_PARAMETERS = {
+    ES256: { curve: p256, crv: 'P-256', sshCurve: 'nistp256', hash: 'SHA-256', digestSize: 32, coordinateSize: 32 },
+    ES384: { curve: p384, crv: 'P-384', sshCurve: 'nistp384', hash: 'SHA-384', digestSize: 48, coordinateSize: 48 },
+    ES512: { curve: p521, crv: 'P-521', sshCurve: 'nistp521', hash: 'SHA-512', digestSize: 64, coordinateSize: 66 },
+} as const satisfies Record<
+    V2EcdsaSigningAlgorithm,
+    {
+        curve: typeof p256
+        crv: V2EcSigningJwk['crv']
+        sshCurve: string
+        hash: string
+        digestSize: number
+        coordinateSize: number
+    }
+>
+
+/** Reports whether a signing algorithm is one of the ECDSA algorithms */
+export function isEcdsaSigningAlgorithm(algorithm: string): algorithm is V2EcdsaSigningAlgorithm {
+    return Object.hasOwn(ECDSA_PARAMETERS, algorithm)
+}
+
+/** Returns the size of the digest an ECDSA algorithm signs, in bytes */
+export function ecdsaDigestSize(algorithm: V2EcdsaSigningAlgorithm): number {
+    return ECDSA_PARAMETERS[algorithm].digestSize
+}
+
+/** Returns the ECDSA parameters for a JWK curve, as each curve is used by exactly one algorithm */
+function ecdsaParametersForCurve(crv: string) {
+    for (const params of Object.values(ECDSA_PARAMETERS)) {
+        if (params.crv === crv) {
+            return params
         }
     }
 
-    // Handle Ed25519 (incl. ph variant)
-    const seedBits = await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt: asBuf(new Uint8Array()), info: asBuf(info) },
-        ikm,
-        256
-    )
-    const secretKey = new Uint8Array(seedBits)
+    throw new Error(`Unsupported EC curve: ${crv}`)
+}
+
+async function deriveEcdsaKeyPair(
+    ikm: CryptoKey,
+    info: Uint8Array,
+    algorithm: V2EcdsaSigningAlgorithm
+): Promise<DerivedSigningKeyPair> {
+    const { curve, crv, coordinateSize } = ECDSA_PARAMETERS[algorithm]
+
+    // Derive 1.5x the byte length of the scalar (48, 72, or 99 bytes), matching mapHashToField's minimum
+    // The extra bits make modular bias negligible when reducing mod (n - 1) per FIPS 186-5 A.2.1
+    const order = curve.Point.Fn.ORDER
+    const rawBits = await hkdfDeriveBits(ikm, info, getMinHashLength(order) * 8)
+    let secretKey: Uint8Array
+    try {
+        secretKey = mapHashToField(rawBits, order)
+    } finally {
+        rawBits.fill(0)
+    }
+
+    try {
+        // Derive the uncompressed public point (0x04 || X || Y) from the scalar and split into JWK x/y
+        const pubBytes = curve.getPublicKey(secretKey, false)
+        if (pubBytes.length !== 1 + 2 * coordinateSize || pubBytes[0] !== 0x04) {
+            throw new Error(`Failed to derive uncompressed ${crv} public key`)
+        }
+        const x = bytesToBase64Url(pubBytes.subarray(1, 1 + coordinateSize))
+        const y = bytesToBase64Url(pubBytes.subarray(1 + coordinateSize))
+
+        return {
+            secretKey,
+            publicJwk: { kty: 'EC', crv, x, y },
+        }
+    } catch (err) {
+        secretKey.fill(0)
+        throw err
+    }
+}
+
+// Used for both Ed25519 and Ed25519ph
+async function deriveEd25519KeyPair(ikm: CryptoKey, info: Uint8Array): Promise<DerivedSigningKeyPair> {
+    const secretKey = await hkdfDeriveBits(ikm, info, 256)
     const publicKey = ed25519.getPublicKey(secretKey)
 
     return {
@@ -596,18 +772,41 @@ export async function deriveSigningKeyPair(params: {
     }
 }
 
+/** Signing algorithms the sign operation supports, mirroring internal/protocolv2.NormalizeSigningAlgorithm */
+export const SIGNING_ALGORITHMS = [
+    'ES256',
+    'ES384',
+    'ES512',
+    'Ed25519',
+    'Ed25519ph',
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
+] as const
+
+export type SigningAlgorithm = (typeof SIGNING_ALGORITHMS)[number]
+
+/** Reports whether keys for a signing algorithm have an OpenSSH public key form */
+export function signingAlgorithmHasSshKey(algorithm: string): boolean {
+    return isEcdsaSigningAlgorithm(algorithm) || algorithm === 'Ed25519'
+}
+
 /**
- * Signs a 32-byte digest using an ECDSA P-256 raw private scalar
- * Uses `@noble/curves` with `prehash: false` so the signature is over the supplied digest directly, matching standard ES256 verification semantics
- * Returns the raw r||s concatenation (64 bytes)
+ * Signs a pre-computed digest (SHA-256/384/512) with an ECDSA raw private scalar without re-hashing
+ * Returns a deterministic (RFC 6979), low-S raw r||s signature (64, 96, or 132 bytes)
  */
-export async function signDigestEs256(scalar: Uint8Array, digest: Uint8Array): Promise<Uint8Array> {
-    if (digest.length !== 32) {
-        throw new Error(`Expected 32-byte digest, got ${digest.length}`)
+export async function signDigestEcdsa(
+    algorithm: V2EcdsaSigningAlgorithm,
+    scalar: Uint8Array,
+    digest: Uint8Array
+): Promise<Uint8Array> {
+    const { curve, digestSize, coordinateSize } = ECDSA_PARAMETERS[algorithm]
+    if (digest.length !== digestSize) {
+        throw new Error(`Expected ${digestSize}-byte digest, got ${digest.length}`)
     }
-    const sig = p256.sign(digest, scalar, { prehash: false, format: 'compact' })
-    if (sig.length !== 64) {
-        throw new Error(`Expected 64-byte compact signature, got ${sig.length}`)
+    const sig = curve.sign(digest, scalar, { prehash: false, format: 'compact' })
+    if (sig.length !== 2 * coordinateSize) {
+        throw new Error(`Expected ${2 * coordinateSize}-byte compact signature, got ${sig.length}`)
     }
     return sig
 }
@@ -669,13 +868,64 @@ export async function signDigestEd25519ph(secretKey: Uint8Array, digest: Uint8Ar
 }
 
 /**
+ * Signs a signing-key publication payload with the signing key itself to prove possession
+ * Mirrors internal/protocolv2.VerifySigningKeyPossession
+ */
+export async function signSigningKeyPossession(params: {
+    algorithm: string
+    secretKey: Uint8Array
+    canonicalBody: string
+}): Promise<string> {
+    const message = canonicalSigningKeyPossessionMessage(params.canonicalBody)
+
+    let signature: Uint8Array
+    switch (params.algorithm) {
+        case 'ES256':
+        case 'ES384':
+        case 'ES512': {
+            const digest = new Uint8Array(
+                await crypto.subtle.digest(ECDSA_PARAMETERS[params.algorithm].hash, asBuf(message))
+            )
+            signature = await signDigestEcdsa(params.algorithm, params.secretKey, digest)
+            break
+        }
+        case 'Ed25519':
+            signature = await signMessageEd25519(params.secretKey, message)
+            break
+        case 'Ed25519ph': {
+            const digest = new Uint8Array(await crypto.subtle.digest('SHA-512', asBuf(message)))
+            signature = await signDigestEd25519ph(params.secretKey, digest)
+            break
+        }
+        case 'ML-DSA-44':
+        case 'ML-DSA-65':
+        case 'ML-DSA-87':
+            signature = await signMessageMlDsa(params.algorithm, params.secretKey, message)
+            break
+        default:
+            throw new Error(`Unsupported signing algorithm: ${params.algorithm}`)
+    }
+
+    return bytesToBase64Url(signature)
+}
+
+/**
  * Computes the RFC 7638 JWK thumbprint for a signing public key and returns it as a base64url-encoded SHA-256 digest.
+ * For AKP (ML-DSA) keys the thumbprint covers alg, kty, and pub
  */
 export async function computeSigningKeyThumbprint(jwk: V2SigningJwk): Promise<string> {
-    const canonical =
-        jwk.kty === 'EC'
-            ? `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)},"y":${JSON.stringify(jwk.y)}}`
-            : `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)}}`
+    let canonical: string
+    switch (jwk.kty) {
+        case 'EC':
+            canonical = `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)},"y":${JSON.stringify(jwk.y)}}`
+            break
+        case 'OKP':
+            canonical = `{"crv":${JSON.stringify(jwk.crv)},"kty":${JSON.stringify(jwk.kty)},"x":${JSON.stringify(jwk.x)}}`
+            break
+        case 'AKP':
+            canonical = `{"alg":${JSON.stringify(jwk.alg)},"kty":${JSON.stringify(jwk.kty)},"pub":${JSON.stringify(jwk.pub)}}`
+            break
+    }
 
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
 
@@ -688,15 +938,18 @@ export async function computeSigningKeyThumbprint(jwk: V2SigningJwk): Promise<st
 export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
     let spki: Uint8Array
     if (jwk.kty === 'EC') {
-        // Import into a CryptoKey and export for simplicy and correctness
+        // Reject curves outside ECDSA_PARAMETERS before encoding SPKI via WebCrypto
+        const { crv } = ecdsaParametersForCurve(jwk.crv)
         const pub = await crypto.subtle.importKey(
             'jwk',
-            { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true } as JsonWebKey,
-            { name: 'ECDSA', namedCurve: 'P-256' },
+            { kty: jwk.kty, crv, x: jwk.x, y: jwk.y, ext: true } as JsonWebKey,
+            { name: 'ECDSA', namedCurve: crv },
             true,
             ['verify']
         )
         spki = new Uint8Array(await crypto.subtle.exportKey('spki', pub))
+    } else if (jwk.kty === 'AKP') {
+        spki = mlDsaSigningJwkToSpki(jwk)
     } else {
         // CryptoKey doesn't support Ed25519 so we just write the SPKI header and encoded bytes directly
         const x = base64UrlToBytes(jwk.x)
@@ -724,25 +977,50 @@ export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
 
 /** Converts a signing public JWK to the OpenSSH authorized_keys public-key format */
 export function signingJwkToSshPublicKey(jwk: V2SigningJwk, comment?: string): string {
+    if (comment && /[\r\n]/.test(comment)) {
+        throw new Error('SSH public key comment must not contain line breaks')
+    }
+
     let keyType: string
     let blob: Uint8Array
-    if (jwk.kty === 'EC') {
-        const x = base64UrlToBytes(jwk.x)
-        const y = base64UrlToBytes(jwk.y)
-        if (jwk.crv !== 'P-256' || x.length !== 32 || y.length !== 32) {
-            throw new Error('Invalid P-256 public JWK')
+    if (jwk.kty === 'AKP') {
+        throw new Error(`${jwk.alg} keys have no SSH public key form`)
+    } else if (jwk.kty === 'EC') {
+        const { curve, crv, sshCurve, coordinateSize } = ecdsaParametersForCurve(jwk.crv)
+        let x: Uint8Array
+        let y: Uint8Array
+        try {
+            x = canonicalBase64UrlToBytes(jwk.x)
+            y = canonicalBase64UrlToBytes(jwk.y)
+        } catch {
+            throw new Error(`Invalid ${crv} public JWK`)
+        }
+        if (x.length !== coordinateSize || y.length !== coordinateSize) {
+            throw new Error(`Invalid ${crv} public JWK`)
         }
 
-        keyType = 'ecdsa-sha2-nistp256'
-        const curve = 'nistp256'
-        const point = new Uint8Array(65)
+        keyType = `ecdsa-sha2-${sshCurve}`
+        const point = new Uint8Array(1 + 2 * coordinateSize)
         point[0] = 0x04
         point.set(x, 1)
-        point.set(y, 33)
-        blob = sshWireStrings([new TextEncoder().encode(keyType), new TextEncoder().encode(curve), point])
+        point.set(y, 1 + coordinateSize)
+        try {
+            curve.Point.fromBytes(point)
+        } catch {
+            throw new Error(`Invalid ${crv} public JWK`)
+        }
+        blob = sshWireStrings([new TextEncoder().encode(keyType), new TextEncoder().encode(sshCurve), point])
     } else {
-        const x = base64UrlToBytes(jwk.x)
-        if (jwk.crv !== 'Ed25519' || x.length !== 32) {
+        if (jwk.crv !== 'Ed25519') {
+            throw new Error('Invalid Ed25519 public JWK')
+        }
+        let x: Uint8Array
+        try {
+            x = canonicalBase64UrlToBytes(jwk.x)
+        } catch {
+            throw new Error('Invalid Ed25519 public JWK')
+        }
+        if (x.length !== 32) {
             throw new Error('Invalid Ed25519 public JWK')
         }
 

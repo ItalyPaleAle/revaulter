@@ -9,23 +9,25 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/italypaleale/revaulter/internal/integrity"
+	"github.com/italypaleale/revaulter/internal/webclient"
 )
 
 // Options controls a single run of Check
 type Options struct {
-	// Server is the Revaulter base URL (trailing slash optional; trimmed by Check)
+	// Server is the Revaulter base URL (trailing slash optional, trimmed by Check)
 	Server string
 
-	// HTTPClient is the client used for all requests to Server
-	// Callers typically build one via NewHTTPClient; nil defaults to http.DefaultClient
+	// HTTPClient is used for requests to Server (typically from NewHTTPClient, defaulting to http.DefaultClient)
 	HTTPClient *http.Client
 
-	// NoRekorFallback disables the live Rekor lookup; the inline bundle must verify standalone
+	// NoRekorFallback disables the live Rekor lookup
+	// The inline bundle must verify standalone
 	NoRekorFallback bool
 
 	// RepoURL overrides the identity-policy repo URL
@@ -36,7 +38,7 @@ type Options struct {
 	// Leave empty to fall back to buildinfo.SigningRefPattern
 	SigningRefPattern string
 
-	// Logger is optional; nil silences per-file debug output
+	// Logger receives debug and info logs when non-nil
 	Logger *slog.Logger
 }
 
@@ -56,21 +58,28 @@ type SignatureIdentity struct {
 	Issuer  string
 }
 
-// Mismatch describes a file whose served content diverges from the signed manifest
+// Mismatch describes a served file whose content or security headers do not match expectations
 type Mismatch struct {
-	Path     string
-	Reason   string // "size" or "sha256"
+	// Path of the file relative to the server's root, or "/" for the root page
+	Path string
+	// One of "size", "sha256", or "header"
+	Reason string
+	// Header is the name of the response header, when Reason is "header"
+	Header string
+	// Pre-formatted for display when Reason is "header"
 	Expected string
 	Actual   string
 }
 
-// String returns a human-readable mismatch description matching the old CLI output
+// String returns a human-readable mismatch description
 func (m Mismatch) String() string {
 	switch m.Reason {
 	case "size":
 		return fmt.Sprintf("%s: size mismatch (manifest=%s, actual=%s)", m.Path, m.Expected, m.Actual)
 	case "sha256":
 		return fmt.Sprintf("%s: sha256 mismatch (manifest=%s, actual=%s)", m.Path, m.Expected, m.Actual)
+	case "header":
+		return fmt.Sprintf("%s: unexpected %s header %q (expected %s)", m.Path, m.Header, m.Actual, m.Expected)
 	default:
 		return fmt.Sprintf("%s: %s mismatch (manifest=%s, actual=%s)", m.Path, m.Reason, m.Expected, m.Actual)
 	}
@@ -94,10 +103,8 @@ type integrityResponse struct {
 	Bundle   json.RawMessage `json:"bundle"`
 }
 
-// Check runs the full end-to-end verification flow against opts.Server
-// It returns an error only for operational/cryptographic failures; a signed manifest whose files
-// merely diverge from what the server is currently serving is reported via Result.Mismatches
-// with a nil error
+// Check verifies opts.Server's signed integrity manifest, served files (including "/"), and response security headers
+// Operational or signature failures return an error, while file or header mismatches are returned in Result.Mismatches
 func Check(ctx context.Context, opts Options) (*Result, error) {
 	server := strings.TrimSuffix(opts.Server, "/")
 	if server == "" {
@@ -154,7 +161,7 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 		)
 		fbResult, fbErr := integrity.VerifyViaRekorWithPolicy(ctx, manifestBytes, "", policy)
 		if fbErr != nil {
-			return nil, fmt.Errorf("signature verification failed: primary=%s; rekor fallback=%w", primaryErr.Error(), fbErr)
+			return nil, fmt.Errorf("signature verification failed: primary=%s - rekor fallback=%w", primaryErr.Error(), fbErr)
 		}
 		vr = fbResult
 		usedRekor = true
@@ -184,7 +191,7 @@ func Check(ctx context.Context, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("manifest commit %q does not match /info commit %q (possible downgrade)", manifest.Commit, info.Commit)
 	}
 
-	// Step 5: fetch each file and hash it; accumulate mismatches
+	// Step 5: fetch each file and the root page, hash them, and check their headers
 	mismatches, err := verifyManifestFiles(ctx, client, log, server, manifest)
 	if err != nil {
 		return nil, err
@@ -246,65 +253,169 @@ func fetchIntegrity(ctx context.Context, client *http.Client, server string) (*i
 	return &res, nil
 }
 
-// verifyManifestFiles downloads each file listed in the manifest, hashes it, and compares against the manifest entry
-// It returns the mismatch list (empty on success) plus any operational error
+// verifyManifestFiles checks every manifest file and "/" against the manifest and expected security headers
 func verifyManifestFiles(ctx context.Context, client *http.Client, log *slog.Logger, server string, manifest integrity.Manifest) ([]Mismatch, error) {
-	var mismatches []Mismatch
-	for _, f := range manifest.Files {
+	var (
+		mismatches []Mismatch
+		index      *integrity.FileEntry
+	)
+	for i, f := range manifest.Files {
 		err := ctx.Err()
 		if err != nil {
 			return nil, err
 		}
 
-		gotSha, gotSize, err := hashRemoteFile(ctx, client, server+"/"+f.Path)
-		if err != nil {
-			return nil, fmt.Errorf("fetch %s: %w", f.Path, err)
+		if f.Path == "index.html" {
+			index = &manifest.Files[i]
 		}
 
-		switch {
-		case gotSize != f.Size:
-			mismatches = append(mismatches, Mismatch{
-				Path:     f.Path,
-				Reason:   "size",
-				Expected: strconv.FormatInt(f.Size, 10),
-				Actual:   strconv.FormatInt(gotSize, 10),
-			})
-		case gotSha != f.Sha256:
-			mismatches = append(mismatches, Mismatch{
-				Path:     f.Path,
-				Reason:   "sha256",
-				Expected: f.Sha256,
-				Actual:   gotSha,
-			})
-		default:
-			log.Debug("ok", slog.String("path", f.Path))
+		found, err := verifyServedFile(ctx, client, log, server, f.Path, f)
+		if err != nil {
+			return nil, err
 		}
+		mismatches = append(mismatches, found...)
+	}
+
+	// Also verify "/" against index.html so a server or proxy cannot cloak the root page
+	if index == nil {
+		return nil, errors.New("manifest has no entry for index.html")
+	}
+	found, err := verifyServedFile(ctx, client, log, server, "/", *index)
+	if err != nil {
+		return nil, err
+	}
+	mismatches = append(mismatches, found...)
+
+	return mismatches, nil
+}
+
+// verifyServedFile fetches urlPath (the manifest path or "/") and checks its size, SHA-256, and headers against f
+func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger, server string, urlPath string, f integrity.FileEntry) ([]Mismatch, error) {
+	fullURL := server + "/" + strings.TrimPrefix(urlPath, "/")
+	gotSha, gotSize, header, err := fetchRemoteFile(ctx, client, fullURL)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", urlPath, err)
+	}
+
+	var mismatches []Mismatch
+	switch {
+	case gotSize != f.Size:
+		mismatches = append(mismatches, Mismatch{
+			Path:     urlPath,
+			Reason:   "size",
+			Expected: strconv.FormatInt(f.Size, 10),
+			Actual:   strconv.FormatInt(gotSize, 10),
+		})
+	case gotSha != f.Sha256:
+		mismatches = append(mismatches, Mismatch{
+			Path:     urlPath,
+			Reason:   "sha256",
+			Expected: f.Sha256,
+			Actual:   gotSha,
+		})
+	}
+
+	// Header rules depend on the file, so the root page gets the rules of index.html
+	mismatches = append(mismatches, checkHeaders(urlPath, f.Path, header)...)
+
+	if len(mismatches) == 0 {
+		log.Debug("ok", slog.String("path", urlPath))
 	}
 
 	return mismatches, nil
 }
 
-func hashRemoteFile(ctx context.Context, client *http.Client, fullURL string) (sha string, size int64, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
-	if err != nil {
-		return "", 0, err
+// checkHeaders checks response security headers using rules for entryPath, reporting mismatches under displayPath
+func checkHeaders(displayPath string, entryPath string, header http.Header) []Mismatch {
+	var mismatches []Mismatch
+	add := func(name string, expected string) {
+		mismatches = append(mismatches, Mismatch{
+			Path:     displayPath,
+			Reason:   "header",
+			Header:   name,
+			Expected: expected,
+			Actual:   headerValue(header, name),
+		})
 	}
 
+	if !strings.EqualFold(headerValue(header, "X-Content-Type-Options"), webclient.ContentTypeOptions) {
+		add("X-Content-Type-Options", strconv.Quote(webclient.ContentTypeOptions))
+	}
+	if !strings.EqualFold(headerValue(header, "Referrer-Policy"), webclient.ReferrerPolicy) {
+		add("Referrer-Policy", strconv.Quote(webclient.ReferrerPolicy))
+	}
+	if !strings.EqualFold(headerValue(header, "Cross-Origin-Resource-Policy"), webclient.CrossOriginResourcePolicy) {
+		add("Cross-Origin-Resource-Policy", strconv.Quote(webclient.CrossOriginResourcePolicy))
+	}
+
+	mediaType, params, _ := mime.ParseMediaType(headerValue(header, "Content-Type"))
+	if webclient.IsHTMLPage(entryPath) {
+		if headerValue(header, "Content-Security-Policy") != webclient.ContentSecurityPolicy {
+			add("Content-Security-Policy", strconv.Quote(webclient.ContentSecurityPolicy))
+		}
+		if !strings.EqualFold(headerValue(header, "X-Frame-Options"), webclient.FrameOptions) {
+			add("X-Frame-Options", strconv.Quote(webclient.FrameOptions))
+		}
+		if !strings.EqualFold(headerValue(header, "Cross-Origin-Opener-Policy"), webclient.CrossOriginOpenerPolicy) {
+			add("Cross-Origin-Opener-Policy", strconv.Quote(webclient.CrossOriginOpenerPolicy))
+		}
+		if mediaType != "text/html" || !strings.EqualFold(params["charset"], "utf-8") {
+			add("Content-Type", strconv.Quote("text/html; charset=utf-8"))
+		}
+	} else if mediaType == "" || mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+		// Non-HTML assets lack CSP headers, so reject responses served with an HTML or missing Content-Type
+		add("Content-Type", "a type that isn't an HTML page")
+	}
+
+	// Unhashed files must require revalidation so a compromised response cannot persist in browser caches
+	if !webclient.IsHashedAsset(entryPath) && !requiresRevalidation(headerValue(header, "Cache-Control")) {
+		add("Cache-Control", "no-cache or no-store")
+	}
+
+	return mismatches
+}
+
+func headerValue(header http.Header, name string) string {
+	return strings.Join(header.Values(name), ", ")
+}
+
+// requiresRevalidation reports whether cacheControl contains a standalone no-cache or no-store directive
+func requiresRevalidation(cacheControl string) bool {
+	for directive := range strings.SplitSeq(cacheControl, ",") {
+		directive = strings.ToLower(strings.TrimSpace(directive))
+		if directive == "no-cache" || directive == "no-store" {
+			return true
+		}
+	}
+
+	return false
+}
+
+func fetchRemoteFile(ctx context.Context, client *http.Client, fullURL string) (sha string, size int64, header http.Header, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return "", 0, nil, err
+	}
+
+	// #nosec G704 -- redirects are disabled on the client and req targets are built from the already parsed server URL used to create the verifier client
 	res, err := client.Do(req)
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
-		return "", 0, fmt.Errorf("unexpected status %d", res.StatusCode)
+		return "", 0, nil, fmt.Errorf("unexpected status %d", res.StatusCode)
 	}
 
 	h := sha256.New()
-	n, err := io.Copy(h, res.Body)
+	n, err := io.Copy(h, io.LimitReader(res.Body, maxDocumentSize+1))
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
+	}
+	if n > maxDocumentSize {
+		return "", 0, nil, ErrDocumentTooLarge
 	}
 
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return hex.EncodeToString(h.Sum(nil)), n, res.Header, nil
 }

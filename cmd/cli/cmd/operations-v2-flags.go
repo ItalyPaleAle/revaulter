@@ -2,14 +2,12 @@ package cmd
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"crypto/sha512"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"maps"
 	"os"
@@ -69,11 +67,11 @@ type v2OperationFlagsBase struct {
 	// Each operation accepts a different subset of values, validated in its own Validate()
 	// - encrypt: only "json" (default)
 	// - decrypt: "json" (default) or "raw" (write decrypted plaintext as raw bytes)
-	// - sign:    "json" (default: JSON envelope), "jws" (compact JWS string), or "raw" (64-byte r||s signature)
+	// - sign:    "json" (default: JSON envelope), "jws" (compact JWS string), or "raw" (raw signature bytes)
 	Format string
 
 	// Trust store: the CLI pins the server's hybrid anchor (ES384 + ML-DSA-87) on first contact and refuses to proceed on mismatch
-	// --trust-store picks the file; --no-trust-store disables both pinning and verification.
+	// --trust-store picks the file, --no-trust-store disables both pinning and verification.
 	TrustStorePath      string
 	NoTrustStore        bool
 	YesIKnowWhatImDoing bool
@@ -95,7 +93,7 @@ func (f *v2OperationFlagsBase) BindBase(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.RequestKeyFile, "request-key-file", "", "Path to a file containing the per-user request key, mutually exclusive with --request-key")
 	cmd.MarkFlagsMutuallyExclusive("request-key", "request-key-file")
 	cmd.MarkFlagsOneRequired("request-key", "request-key-file")
-	cmd.Flags().StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI. Required when the request key is a JWT")
+	cmd.Flags().StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI under Settings → User. Required the first time you connect to a server, and when the request key is a JWT")
 
 	// Each operation marks --key-label required (or accepts it from --json) in its own BindToCommand
 	cmd.Flags().StringVarP(&f.KeyLabel, "key-label", "l", "", "Logical key label used for v2 key derivation")
@@ -168,6 +166,11 @@ type v2OperationPayload struct {
 	AdditionalData string
 }
 
+// v2OperationPreparer is implemented by operations that need the server to finish resolving their inputs after Validate
+type v2OperationPreparer interface {
+	Prepare(ctx context.Context, client *clientcore.Client) error
+}
+
 type v2OperationFlags interface {
 	BindToCommand(cmd *cobra.Command)
 	Validate() error
@@ -208,13 +211,14 @@ type v2OperationFlagsEncrypt struct {
 func (f *v2OperationFlagsEncrypt) BindToCommand(cmd *cobra.Command) {
 	f.BindBase(cmd)
 
-	// --algorithm and --key-label are required for encrypt
-	_ = cmd.MarkFlagRequired("algorithm")
 	_ = cmd.MarkFlagRequired("key-label")
+	f.Algorithm = protocolv2.DefaultEncryptionAlgorithm
+	cmd.Flag("algorithm").DefValue = protocolv2.DefaultEncryptionAlgorithm
+	cmd.Flag("algorithm").Usage = "Encryption algorithm: 'XC20P' (XChaCha20-Poly1305), 'A256GCM' (AES-256-GCM), or 'C20P' (ChaCha20-Poly1305)"
 
 	cmd.Flag("format").Usage = "Output format: 'json'"
 	cmd.Flags().StringVarP(&f.Message, "message", "m", "", "The message to encrypt as a raw string (UTF-8). Mutually exclusive with --input and --json")
-	cmd.Flags().StringVarP(&f.Input, "input", "i", "", "Path to the message file to encrypt; use '-' to read from stdin. Mutually exclusive with --message and --json")
+	cmd.Flags().StringVarP(&f.Input, "input", "i", "", "Path to the message file to encrypt - use '-' to read from stdin. Mutually exclusive with --message and --json")
 	cmd.Flags().StringVar(&f.JSON, "json", "", `Path to a JSON file (use '-' to read from stdin) of shape {"value":"<base64url>","additionalData":"<base64url>"}. Mutually exclusive with --message, --input, and --aad`)
 	cmd.Flags().Var(&f.AdditionalData, "aad", "Additional authenticated data, base64-encoded (when not using --json)")
 	cmd.MarkFlagsMutuallyExclusive("message", "input", "json")
@@ -228,6 +232,10 @@ func (f *v2OperationFlagsEncrypt) Validate() error {
 	}
 	if f.Format != "json" {
 		return fmt.Errorf("invalid --format %q: encrypt only supports 'json'", f.Format)
+	}
+	err = validateEncryptionAlgorithmFlag(f.Algorithm)
+	if err != nil {
+		return err
 	}
 
 	// Exactly one of --message, --input, --json must be supplied
@@ -302,7 +310,8 @@ func (f *v2OperationFlagsEncrypt) Validate() error {
 		f.resolvedAADB64 = f.AdditionalData.String()
 
 	case f.Message != "":
-		// --message takes a raw UTF-8 string; the browser decodes the inner Value field as base64url, so we encode here
+		// --message takes a raw UTF-8 string
+		// The browser decodes the inner Value field as base64url, so we encode here
 		rErr := ensureWithinInputLimit("--message", len(f.Message))
 		if rErr != nil {
 			return rErr
@@ -383,6 +392,17 @@ func (f *v2OperationFlagsEncrypt) FormatResult(state string, plain []byte, forma
 		return nil, errors.New("encrypt response missing value/nonce/tag")
 	}
 
+	err = validateNonceAndTagB64(resp.Algorithm, resp.Nonce, resp.Tag)
+	if err != nil {
+		return nil, fmt.Errorf("invalid encrypt response: %w", err)
+	}
+
+	// Verify that the browser bound the requested additional data
+	err = checkEchoedAdditionalData(f.resolvedAADB64, resp.AdditionalData)
+	if err != nil {
+		return nil, err
+	}
+
 	out := encryptOutputJSON{
 		Kind:           cliEnvelopeKind,
 		Algorithm:      resp.Algorithm,
@@ -449,7 +469,8 @@ func (f *v2OperationFlagsDecrypt) Validate() error {
 		return fmt.Errorf("invalid --format %q: decrypt supports 'json' or 'raw'", f.Format)
 	}
 
-	// When --json is set, the envelope supplies kind, algorithm, and keyLabel; they're populated onto the flag struct before calling base.Validate so the base normalizer sees them
+	// When --json is set, the envelope supplies kind, algorithm, and keyLabel
+	// They're populated onto the flag struct before calling base.Validate so the base normalizer sees them
 	if f.JSON != "" {
 		raw, rErr := readMaybeStdin(f.JSON)
 		if rErr != nil {
@@ -482,9 +503,19 @@ func (f *v2OperationFlagsDecrypt) Validate() error {
 			return err
 		}
 
+		err = validateEncryptionAlgorithmFlag(f.Algorithm)
+		if err != nil {
+			return err
+		}
+
 		rErr = checkDecryptInputSizes(parsed.Value, parsed.AdditionalData, "--json")
 		if rErr != nil {
 			return rErr
+		}
+
+		rErr = validateNonceAndTagB64(f.Algorithm, parsed.Nonce, parsed.Tag)
+		if rErr != nil {
+			return fmt.Errorf("--json: %w", rErr)
 		}
 
 		f.resolvedValueB64 = parsed.Value
@@ -502,11 +533,22 @@ func (f *v2OperationFlagsDecrypt) Validate() error {
 	if f.Algorithm == "" {
 		return errors.New("--algorithm is required")
 	}
+
+	err = validateEncryptionAlgorithmFlag(f.Algorithm)
+	if err != nil {
+		return err
+	}
+
 	if f.Value.String() == "" {
 		return errors.New("either --value or --json is required")
 	}
 
 	rErr := checkDecryptInputSizes(f.Value.String(), f.AdditionalData.String(), "")
+	if rErr != nil {
+		return rErr
+	}
+
+	rErr = validateNonceAndTagB64(f.Algorithm, f.Nonce.String(), f.Tag.String())
 	if rErr != nil {
 		return rErr
 	}
@@ -535,6 +577,47 @@ func checkDecryptInputSizes(valueB64, aadB64, prefix string) error {
 	}
 
 	return ensureWithinInputLimit(aadLabel, decodedSizeFromBase64(aadB64))
+}
+
+func validateEncryptionAlgorithmFlag(algorithm string) error {
+	if !protocolv2.IsSupportedEncryptionAlgorithm(algorithm) {
+		return fmt.Errorf("unsupported encryption algorithm %q: expected 'XC20P', 'A256GCM', or 'C20P'", algorithm)
+	}
+
+	return nil
+}
+
+// checkEchoedAdditionalData checks that echoedB64 decodes to the same bytes as requestedB64
+func checkEchoedAdditionalData(requestedB64 string, echoedB64 string) error {
+	requested, err := utils.DecodeBase64String(requestedB64)
+	if err != nil {
+		return fmt.Errorf("invalid additional data: %w", err)
+	}
+
+	echoed, err := utils.DecodeBase64String(echoedB64)
+	if err != nil {
+		return fmt.Errorf("invalid additionalData in encrypt response: %w", err)
+	}
+
+	if !bytes.Equal(requested, echoed) {
+		return errors.New("encrypt response additional data does not match the request")
+	}
+
+	return nil
+}
+
+func validateNonceAndTagB64(algorithm string, nonceB64 string, tagB64 string) error {
+	nonce, err := utils.DecodeBase64String(nonceB64)
+	if err != nil {
+		return fmt.Errorf("invalid nonce: %w", err)
+	}
+
+	tag, err := utils.DecodeBase64String(tagB64)
+	if err != nil {
+		return fmt.Errorf("invalid tag: %w", err)
+	}
+
+	return protocolv2.ValidateEncryptionNonceAndTag(algorithm, nonce, tag)
 }
 
 func (f *v2OperationFlagsDecrypt) InnerPayload() v2OperationPayload {
@@ -597,7 +680,8 @@ func (f *v2OperationFlagsDecrypt) FormatResult(state string, plain []byte, forma
 }
 
 // decryptJSONInput is the shape accepted by `decrypt --json`
-// It mirrors the JSON envelope produced by `encrypt`; `kind`, `algorithm`, and `keyLabel` are required and supply the corresponding flags
+// It mirrors the JSON envelope produced by `encrypt`
+// `kind`, `algorithm`, and `keyLabel` are required and supply the corresponding flags
 type decryptJSONInput struct {
 	Kind           string `json:"kind"`
 	Algorithm      string `json:"algorithm"`
@@ -617,7 +701,7 @@ type v2OperationFlagsSign struct {
 	Digest    string
 	JwsHeader string
 
-	// Resolved state after Validate()
+	// Resolved state after Validate() or after Prepare() for ML-DSA
 	resolvedValueB64  string // base64url-encoded bytes sent to the browser's signing primitive
 	jwsOutput         bool   // emit compact JWS
 	jwsHeaderSegment  string // base64url header segment
@@ -630,10 +714,11 @@ func (f *v2OperationFlagsSign) BindToCommand(cmd *cobra.Command) {
 	// --algorithm and --key-label are required for sign
 	_ = cmd.MarkFlagRequired("algorithm")
 	_ = cmd.MarkFlagRequired("key-label")
+	cmd.Flag("algorithm").Usage = "Signing algorithm: 'ES256', 'ES384', 'ES512', 'Ed25519', 'Ed25519ph', 'ML-DSA-44', 'ML-DSA-65', or 'ML-DSA-87'"
 
-	cmd.Flag("format").Usage = "Output format: 'json' (default: JSON envelope with base64url signature), 'jws' (compact JWS string), or 'raw' (raw 64-byte signature). 'jws' requires --input and is supported only for ES256 and Ed25519"
-	cmd.Flags().StringVarP(&f.Input, "input", "i", "", "Path to the message file to sign; use '-' to read from stdin")
-	cmd.Flags().StringVarP(&f.Digest, "digest", "d", "", "Pre-computed digest (hex or base64url): 32-byte SHA-256 for ES256, 64-byte SHA-512 for Ed25519ph")
+	cmd.Flag("format").Usage = "Output format: 'json' (default: JSON envelope with base64url signature), 'jws' (compact JWS string), or 'raw' (raw signature bytes). 'jws' requires --input and isn't supported for Ed25519ph"
+	cmd.Flags().StringVarP(&f.Input, "input", "i", "", "Path to the message file to sign - use '-' to read from stdin")
+	cmd.Flags().StringVarP(&f.Digest, "digest", "d", "", "Pre-computed digest (hex or base64url): SHA-256 for ES256, SHA-384 for ES384, SHA-512 for ES512 and Ed25519ph - not supported for Ed25519 and ML-DSA")
 	cmd.Flags().StringVar(&f.JwsHeader, "jws-header", "", "Optional JSON fragment merged into the default protected header when building a JWS from --input")
 	cmd.MarkFlagsMutuallyExclusive("input", "digest")
 }
@@ -677,7 +762,12 @@ func (f *v2OperationFlagsSign) Validate() error {
 	}
 
 	if f.Algorithm == protocolv2.SigningAlgEd25519 && f.Digest != "" {
-		return errors.New("--digest is not supported for Ed25519; use --input so the raw message bytes can be signed")
+		return errors.New("--digest is not supported for Ed25519 - use --input so the raw message bytes can be signed")
+	}
+
+	isMLDSA := protocolv2.IsMLDSASigningAlgorithm(f.Algorithm)
+	if isMLDSA && f.Digest != "" {
+		return fmt.Errorf("--digest is not supported for %s - use --input, and the CLI computes what to sign from the message", f.Algorithm)
 	}
 
 	if f.jwsOutput && f.Digest != "" {
@@ -689,11 +779,52 @@ func (f *v2OperationFlagsSign) Validate() error {
 	}
 
 	switch {
+	case f.Input != "" && isMLDSA:
+		// ML-DSA signs μ, which needs the public key from the server, so Prepare reads the input once there's a client
+		return nil
 	case f.Input != "":
 		return f.resolveFromInput()
 	case f.Digest != "":
 		return f.resolveFromDigest()
 	}
+	return nil
+}
+
+// Prepare reads the input of ML-DSA sign requests, and computes μ from it and the public key on the server
+// The input can be of any size, but the user must have created the key in the web UI
+func (f *v2OperationFlagsSign) Prepare(ctx context.Context, client *clientcore.Client) error {
+	if !protocolv2.IsMLDSASigningAlgorithm(f.Algorithm) {
+		return nil
+	}
+
+	in, err := openMaybeStdin(f.Input)
+	if err != nil {
+		return fmt.Errorf("failed to read input: %w", err)
+	}
+	defer in.Close()
+
+	var r io.Reader = in
+	if f.jwsOutput {
+		// A JWS embeds the payload, so it must be read in full, and the signature covers the JWS signing input rather than the payload
+		data, err := io.ReadAll(in)
+		if err != nil {
+			return fmt.Errorf("failed to read input: %w", err)
+		}
+
+		signingInput, err := f.buildJWSSigningInput(data)
+		if err != nil {
+			return err
+		}
+
+		r = bytes.NewReader(signingInput)
+	}
+
+	mu, err := client.ComputeMLDSAMu(ctx, f.KeyLabel, f.Algorithm, r)
+	if err != nil {
+		return err
+	}
+
+	f.resolvedValueB64 = base64.RawURLEncoding.EncodeToString(mu)
 	return nil
 }
 
@@ -728,7 +859,7 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 	}
 	defer in.Close()
 
-	// ES256 and Ed25519ph send only a digest, so without JWS the input is hashed while it's read, and it can be of any size
+	// ECDSA and Ed25519ph send only a digest, so without JWS the input is hashed while it's read, and it can be of any size
 	if !f.jwsOutput && f.Algorithm != protocolv2.SigningAlgEd25519 {
 		valueB64, hashErr := hashSignInput(f.Algorithm, in)
 		if hashErr != nil {
@@ -746,7 +877,7 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 			return fmt.Errorf("failed to read input: %w", err)
 		}
 		if len(data) > maxInputBytes {
-			return fmt.Errorf("input exceeds the maximum allowed size of %d KB for Ed25519; use ES256 or Ed25519ph to sign larger inputs", maxInputBytes>>10)
+			return fmt.Errorf("input exceeds the maximum allowed size of %d KB for Ed25519 - use ES256, ES384, ES512, or Ed25519ph to sign larger inputs", maxInputBytes>>10)
 		}
 	} else {
 		// A JWS embeds the payload, so it must be read in full
@@ -761,14 +892,30 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 		return nil
 	}
 
+	signingInput, err := f.buildJWSSigningInput(data)
+	if err != nil {
+		return err
+	}
+
+	valueB64, err := encodeSignInputValue(f.Algorithm, signingInput)
+	if err != nil {
+		return err
+	}
+	f.resolvedValueB64 = valueB64
+
+	return nil
+}
+
+// buildJWSSigningInput builds the JWS protected header and payload segments for data, and returns the JWS signing input "<header>.<payload>"
+func (f *v2OperationFlagsSign) buildJWSSigningInput(data []byte) ([]byte, error) {
 	// Build the JWS protected header, starting from the default and merging any user-supplied header JSON
 	// The `alg` field is always forced to the JOSE algorithm that matches the selected signing algorithm
 	header := map[string]any{"alg": signJWSProtectedAlg(f.Algorithm)}
 	if f.JwsHeader != "" {
 		var user map[string]any
-		err = json.Unmarshal([]byte(f.JwsHeader), &user)
+		err := json.Unmarshal([]byte(f.JwsHeader), &user)
 		if err != nil {
-			return fmt.Errorf("invalid --jws-header JSON: %w", err)
+			return nil, fmt.Errorf("invalid --jws-header JSON: %w", err)
 		}
 		maps.Copy(header, user)
 		header["alg"] = signJWSProtectedAlg(f.Algorithm)
@@ -776,54 +923,32 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 
 	headerJSON, err := json.Marshal(header)
 	if err != nil {
-		return fmt.Errorf("failed to serialize JWS header: %w", err)
+		return nil, fmt.Errorf("failed to serialize JWS header: %w", err)
 	}
 
 	f.jwsHeaderSegment = base64.RawURLEncoding.EncodeToString(headerJSON)
 	f.jwsPayloadSegment = base64.RawURLEncoding.EncodeToString(data)
 
-	signingInput := []byte(f.jwsHeaderSegment + "." + f.jwsPayloadSegment)
-	valueB64, resolveErr := encodeSignInputValue(f.Algorithm, signingInput)
-	if resolveErr != nil {
-		return resolveErr
-	}
-	f.resolvedValueB64 = valueB64
-
-	return nil
+	return []byte(f.jwsHeaderSegment + "." + f.jwsPayloadSegment), nil
 }
 
 func encodeSignInputValue(algorithm string, data []byte) (string, error) {
-	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		// ECDSA with P-256 uses SHA256
-		return utils.SHA256Base64URL(data), nil
-
-	case protocolv2.SigningAlgEd25519:
-		// With Ed25519, data is hashed during the signing process
+	// With Ed25519, data is hashed during the signing process
+	if algorithm == protocolv2.SigningAlgEd25519 {
 		return base64.RawURLEncoding.EncodeToString(data), nil
-
-	case protocolv2.SigningAlgEd25519ph:
-		// Ed25519 pre-hashed uses SHA-512
-		sum := sha512.Sum512(data)
-		return base64.RawURLEncoding.EncodeToString(sum[:]), nil
-
-	default:
-		return "", fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
+
+	return hashSignInput(algorithm, bytes.NewReader(data))
 }
 
 // hashSignInput returns the digest that the browser signs for algorithms that sign a hash of the message, reading the input as a stream
 func hashSignInput(algorithm string, r io.Reader) (string, error) {
-	var h hash.Hash
-	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		h = sha256.New()
-	case protocolv2.SigningAlgEd25519ph:
-		h = sha512.New()
-	default:
+	digestHash, ok := protocolv2.SigningDigestHash(algorithm)
+	if !ok {
 		return "", fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
 
+	h := digestHash.New()
 	_, err := io.Copy(h, r)
 	if err != nil {
 		return "", fmt.Errorf("failed to read input: %w", err)
@@ -836,8 +961,9 @@ func signJWSProtectedAlg(algorithm string) string {
 	switch algorithm {
 	case protocolv2.SigningAlgEd25519:
 		return "EdDSA"
-	case protocolv2.SigningAlgES256:
-		return protocolv2.SigningAlgES256
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512,
+		protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		return algorithm
 	default:
 		// Indicates a development-time error
 		panic("signJWSProtectedAlg called for unsupported JWS algorithm: " + algorithm)
@@ -846,25 +972,29 @@ func signJWSProtectedAlg(algorithm string) string {
 
 // resolveFromDigest decodes a pre-computed digest from hex or base64url
 func (f *v2OperationFlagsSign) resolveFromDigest() error {
+	digestHash, ok := protocolv2.SigningDigestHash(f.Algorithm)
+	if !ok {
+		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
+	}
+
+	trimmed := strings.TrimRight(f.Digest, "=")
 	raw, err := hex.DecodeString(f.Digest)
 	if err != nil {
-		raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(f.Digest, "="))
+		raw, err = utils.DecodeBase64URLCanonical(trimmed)
 		if err != nil {
 			return errors.New("invalid --digest: not valid hex or base64url")
 		}
+	} else if len(raw) != digestHash.Size() && len(raw) != 32 && len(raw) != 48 && len(raw) != 64 {
+		// An 86-character base64url SHA-512 digest whose characters are all hex digits decodes as 43 hex bytes
+		// Keep 32-, 48-, and 64-byte hex digests as hex so passing a SHA-256 hex digest to ES384 still fails
+		b64, b64Err := utils.DecodeBase64URLCanonical(trimmed)
+		if b64Err == nil && len(b64) == digestHash.Size() {
+			raw = b64
+		}
 	}
 
-	switch f.Algorithm {
-	case protocolv2.SigningAlgES256:
-		if len(raw) != sha256.Size {
-			return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", sha256.Size, len(raw))
-		}
-	case protocolv2.SigningAlgEd25519ph:
-		if len(raw) != sha512.Size {
-			return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", sha512.Size, len(raw))
-		}
-	default:
-		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
+	if len(raw) != digestHash.Size() {
+		return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", digestHash.Size(), len(raw))
 	}
 
 	f.resolvedValueB64 = base64.RawURLEncoding.EncodeToString(raw)
@@ -919,9 +1049,12 @@ func parseAndValidateV2SignResponse(state, keyLabel, algorithm string, plain []b
 		return nil, nil, fmt.Errorf("invalid signature base64url: %w", err)
 	}
 
-	// All signatures we support are exactly 64 bytes
-	if len(sigBytes) != 64 {
-		return nil, nil, fmt.Errorf("unexpected signature length: got %d bytes, want 64", len(sigBytes))
+	sigSize, err := protocolv2.SigningSignatureSize(algorithm)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(sigBytes) != sigSize {
+		return nil, nil, fmt.Errorf("unexpected signature length: got %d bytes, want %d", len(sigBytes), sigSize)
 	}
 
 	return &resp, sigBytes, nil
@@ -930,7 +1063,7 @@ func parseAndValidateV2SignResponse(state, keyLabel, algorithm string, plain []b
 // FormatResult shapes the decrypted plaintext depending on the selected output format
 // - `json` (default) emits the indented JSON envelope produced by the browser
 // - `jws` emits `<header>.<payload>.<sig>`
-// - `raw` emits the 64 raw signature bytes
+// - `raw` emits the raw signature bytes
 func (f *v2OperationFlagsSign) FormatResult(state string, plain []byte, format string) ([]byte, error) {
 	_, sigBytes, err := parseAndValidateV2SignResponse(state, f.KeyLabel, f.Algorithm, plain)
 	if err != nil {

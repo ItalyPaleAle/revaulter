@@ -2,9 +2,12 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -21,24 +24,36 @@ import (
 )
 
 type testSigningKeyMaterial struct {
-	JWK     protocolv2.ECP256SigningJWK
-	JWKJSON json.RawMessage
-	PEM     string
-	ID      string
+	Algorithm string
+	Priv      *ecdsa.PrivateKey
+	JWK       protocolv2.ECSigningJWK
+	JWKJSON   json.RawMessage
+	PEM       string
+	ID        string
 }
 
+// newSigningKeyMaterial returns an ES256 signing key with the JWK and PEM the web client sends for it
 func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 	t.Helper()
 
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	return newECSigningKeyMaterial(t, protocolv2.SigningAlgES256)
+}
+
+// newECSigningKeyMaterial returns a signing key for an ECDSA algorithm, with the JWK and PEM the web client sends for it
+func newECSigningKeyMaterial(t *testing.T, algorithm string) testSigningKeyMaterial {
+	t.Helper()
+
+	params, ok := protocolv2.ECDSAParameters(algorithm)
+	require.True(t, ok)
+	priv, err := ecdsa.GenerateKey(params.Curve, rand.Reader)
 	require.NoError(t, err)
 
-	jwk, err := protocolv2.ECP256SigningJWKFromECDH(priv.PublicKey())
+	jwk, err := protocolv2.ECSigningJWKFromECDSA(&priv.PublicKey)
 	require.NoError(t, err)
 	jwkJSON, err := json.Marshal(jwk)
 	require.NoError(t, err)
 
-	spki, err := x509.MarshalPKIXPublicKey(priv.PublicKey())
+	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	require.NoError(t, err)
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
 
@@ -46,17 +61,37 @@ func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 	require.NoError(t, err)
 
 	return testSigningKeyMaterial{
-		JWK:     jwk,
-		JWKJSON: jwkJSON,
-		PEM:     string(pemBytes),
-		ID:      id,
+		Algorithm: algorithm,
+		Priv:      priv,
+		JWK:       jwk,
+		JWKJSON:   jwkJSON,
+		PEM:       string(pemBytes),
+		ID:        id,
 	}
 }
 
+// possession signs canonicalBody with km.Priv to build a possessionSignature
+func (km testSigningKeyMaterial) possession(t *testing.T, canonicalBody string) string {
+	t.Helper()
+
+	params, ok := protocolv2.ECDSAParameters(km.Algorithm)
+	require.True(t, ok)
+	payload, err := protocolv2.ParseSigningKeyPublicationPayload(canonicalBody)
+	require.NoError(t, err)
+	h := params.Hash.New()
+	_, _ = h.Write(protocolv2.CanonicalSigningKeyPossessionMessage(&payload))
+	r, s, err := ecdsa.Sign(rand.Reader, km.Priv, h.Sum(nil))
+	require.NoError(t, err)
+
+	sig := make([]byte, params.SignatureSize())
+	r.FillBytes(sig[:params.CoordinateSize])
+	s.FillBytes(sig[params.CoordinateSize:])
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
+
 func TestV2SigningKeyRequestsHaveProofOnlyWhenComplete(t *testing.T) {
-	createReq := &v2SigningKeyCreateRequest{
-		PublicationPayload: "payload",
-	}
+	createReq := &v2SigningKeyCreateRequest{}
+	createReq.PublicationPayload = "payload"
 	require.False(t, createReq.HasProof())
 
 	createReq.PublicationSignatureEs384 = "es384"
@@ -65,9 +100,8 @@ func TestV2SigningKeyRequestsHaveProofOnlyWhenComplete(t *testing.T) {
 	createReq.PublicationSignatureMldsa87 = "mldsa87"
 	require.True(t, createReq.HasProof())
 
-	setPublishedReq := &v2SigningKeySetPublishedRequest{
-		PublicationPayload: "payload",
-	}
+	setPublishedReq := &v2SigningKeySetPublishedRequest{}
+	setPublishedReq.PublicationPayload = "payload"
 	require.False(t, setPublishedReq.HasProof())
 
 	setPublishedReq.PublicationSignatureEs384 = "es384"
@@ -143,6 +177,7 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 		"publicationPayload":          mainPayload,
 		"publicationSignatureEs384":   mainSigEs,
 		"publicationSignatureMldsa87": mainSigMl,
+		"possessionSignature":         km.possession(t, mainPayload),
 	})
 	require.Equal(t, http.StatusUnauthorized, status)
 
@@ -166,6 +201,7 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 		"publicationPayload":          mainPayload,
 		"publicationSignatureEs384":   mainSigEs,
 		"publicationSignatureMldsa87": mainSigMl,
+		"possessionSignature":         km.possession(t, mainPayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 	var pubResp map[string]any
@@ -186,6 +222,7 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 		"publicationPayload":          dupPayload,
 		"publicationSignatureEs384":   dupSigEs,
 		"publicationSignatureMldsa87": dupSigMl,
+		"possessionSignature":         km.possession(t, dupPayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusConflict, status, "unexpected body: %s", body)
 
@@ -214,12 +251,18 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 	require.Equal(t, aliceAnchor.Es384JWKBody, jwkResp["anchorEs384PublicKey"])
 	require.Equal(t, aliceAnchor.Mldsa87PubBase64, jwkResp["anchorMldsa87PublicKey"])
 
-	// Unauthenticated PEM fetch returns the stored bytes verbatim as application/x-pem-file
+	// Unauthenticated PEM fetch returns the re-encoded key as application/x-pem-file, which for a canonical submission is the same bytes
+	// Browsers must never run it as a page, since anyone can publish a key on this origin
 	status, header, body = doGet(t, "/v2/signing-keys/"+km.ID+".pem")
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, "public, max-age=600", header.Get("Cache-Control"))
 	require.Contains(t, header.Get("Content-Type"), "application/x-pem-file")
-	require.Equal(t, km.PEM, string(body), "PEM must be byte-for-byte the submitted PEM")
+	require.Equal(t, "nosniff", header.Get("X-Content-Type-Options"))
+	require.Equal(t, "same-origin", header.Get("Referrer-Policy"))
+	require.Equal(t, "same-origin", header.Get("Cross-Origin-Opener-Policy"))
+	require.Equal(t, "same-origin", header.Get("Cross-Origin-Resource-Policy"))
+	require.Equal(t, "default-src 'none'; sandbox", header.Get("Content-Security-Policy"))
+	require.Equal(t, km.PEM, string(body))
 
 	// Unknown ids return 404 without leaking whether a user/label exists
 	status, _, _ = doGet(t, "/v2/signing-keys/"+"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"+".jwk")
@@ -343,6 +386,7 @@ func TestServerV2SigningKeyPublishAndFetch(t *testing.T) {
 		"publicationPayload":          rePayload,
 		"publicationSignatureEs384":   reSigEs,
 		"publicationSignatureMldsa87": reSigMl,
+		"possessionSignature":         km.possession(t, rePayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 }
@@ -373,8 +417,12 @@ func TestServerV2SigningKeyPublishValidatesInputs(t *testing.T) {
 
 	km := newSigningKeyMaterial(t)
 
-	// Unsupported algorithm rejected (only ES256 is valid in v1)
-	status := doPost(t, map[string]any{"algorithm": "ES384", "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
+	// Unsupported algorithm rejected
+	status := doPost(t, map[string]any{"algorithm": "RS256", "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
+	require.Equal(t, http.StatusBadRequest, status)
+
+	// A P-256 key can't be stored for another ECDSA algorithm
+	status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES384, "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
 	require.Equal(t, http.StatusBadRequest, status)
 
 	// Missing keyLabel
@@ -405,6 +453,43 @@ func TestServerV2SigningKeyPublishValidatesInputs(t *testing.T) {
 	longLabel := strings.Repeat("a", 130)
 	status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES256, "keyLabel": longLabel, "jwk": km.JWKJSON, "pem": km.PEM})
 	require.Equal(t, http.StatusBadRequest, status)
+
+	// A PEM with anything besides the key block is rejected, since the server would otherwise publish those bytes from its own origin
+	for name, pemStr := range map[string]string{
+		"data before the block": "<html><script>alert(1)</script></html>\n" + km.PEM,
+		"data after the block":  km.PEM + "<html><script>alert(1)</script></html>\n",
+		"a second block":        km.PEM + other.PEM,
+		"headers":               strings.Replace(km.PEM, "-----\n", "-----\nComment: hello\n\n", 1),
+	} {
+		status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES256, "keyLabel": "k", "jwk": km.JWKJSON, "pem": pemStr})
+		require.Equal(t, http.StatusBadRequest, status, "PEM with %s must be rejected", name)
+	}
+}
+
+func TestValidateSigningJWKAndPEMReencodesPEM(t *testing.T) {
+	km := newSigningKeyMaterial(t)
+
+	// Whitespace differences are allowed, but the stored PEM is always the canonical encoding
+	submitted := "\r\n\n" + strings.ReplaceAll(km.PEM, "\n", "\r\n") + "\n\n"
+	key, err := validateSigningJWKAndPEM(protocolv2.SigningAlgES256, km.JWKJSON, submitted)
+	require.NoError(t, err)
+	require.Equal(t, km.ID, key.ID)
+	require.Equal(t, km.PEM, key.PEM)
+
+	// Same for Ed25519 keys
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edJWK, err := protocolv2.Ed25519SigningJWKFromPublicKey(pub)
+	require.NoError(t, err)
+	edJWKJSON, err := json.Marshal(edJWK)
+	require.NoError(t, err)
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	require.NoError(t, err)
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
+
+	key, err = validateSigningJWKAndPEM(protocolv2.SigningAlgEd25519, edJWKJSON, strings.ReplaceAll(edPEM, "\n", "\r\n"))
+	require.NoError(t, err)
+	require.Equal(t, edPEM, key.PEM)
 }
 
 // TestServerV2SigningKeyAutoStoreOnSign exercises the full auto-store flow:
@@ -471,14 +556,10 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 	}
 
 	// Build the ECDH transport JWK used only to satisfy the create-request body schema; the sign inner payload is opaque to the server
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
 
 	// Create a sign request; keyLabel is the discriminator the auto-store keys on
 	keyLabel := "auto-sign-label"
-	createBody := newV2CreateRequestBody(keyLabel, protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody(keyLabel, protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -489,14 +570,10 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 	km := newSigningKeyMaterial(t)
 
 	// Confirm with both responseEnvelope and publicKey
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	status, body := doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": km.JWKJSON,
 			"pem": km.PEM,
@@ -534,6 +611,7 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 		"publicationPayload":          dupPayload,
 		"publicationSignatureEs384":   dupSigEs,
 		"publicationSignatureMldsa87": dupSigMl,
+		"possessionSignature":         km.possession(t, dupPayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusConflict, status, "unexpected body: %s", body)
 
@@ -548,6 +626,7 @@ func TestServerV2SigningKeyAutoStoreOnSign(t *testing.T) {
 		"publicationPayload":          promotePayload,
 		"publicationSignatureEs384":   promoteSigEs,
 		"publicationSignatureMldsa87": promoteSigMl,
+		"possessionSignature":         km.possession(t, promotePayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
 	var pubResp map[string]any
@@ -694,27 +773,18 @@ func TestServerV2SigningKeyAutoStoreSkippedOnNonSign(t *testing.T) {
 
 	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-skip-sign", "Alice")
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
-	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM", clientJWK))
+	res, createResp := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", aliceUser.RequestKey, newV2CreateRequestBody("disk-key", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, res.StatusCode, "unexpected body: %v", createResp)
 	state, _ := createResp["state"].(string)
 	require.NotEmpty(t, state)
 
 	km := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 
 	confirmBody, err := json.Marshal(map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		// publicKey sent on a non-sign op must be ignored rather than fail the confirm
 		"publicKey": map[string]any{
 			"jwk": km.JWKJSON,
@@ -776,6 +846,7 @@ func TestServerV2SigningKeyUniqueLabelRejectsDuplicate(t *testing.T) {
 			"publicationPayload":          payload,
 			"publicationSignatureEs384":   sigEs,
 			"publicationSignatureMldsa87": sigMl,
+			"possessionSignature":         km.possession(t, payload),
 		})
 		require.NoError(t, err)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/api/signing-keys", testServerPort), bytes.NewReader(body))
@@ -890,6 +961,7 @@ func TestServerV2SigningKeyGetForUser(t *testing.T) {
 		"publicationPayload":          pubPayload,
 		"publicationSignatureEs384":   pubSigEs,
 		"publicationSignatureMldsa87": pubSigMl,
+		"possessionSignature":         published.possession(t, pubPayload),
 	}, aliceCookie)
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 
@@ -924,11 +996,7 @@ func TestServerV2SigningKeyGetForUser(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 
 	// Auto-stored rows (published=false) must also be returned by the authenticated GET — the UI uses this to re-export an auto-stored key without publishing it
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-	createBody := newV2CreateRequestBody("get-auto", protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody("get-auto", protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -936,14 +1004,10 @@ func TestServerV2SigningKeyGetForUser(t *testing.T) {
 	require.NotEmpty(t, state)
 
 	auto := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	status, body = doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": auto.JWKJSON,
 			"pem": auto.PEM,
@@ -1006,6 +1070,7 @@ func TestServerV2SigningKeyProofRejectsTampered(t *testing.T) {
 		"publicationPayload":          wrongKidPayload,
 		"publicationSignatureEs384":   wrongKidSigEs,
 		"publicationSignatureMldsa87": wrongKidSigMl,
+		"possessionSignature":         km.possession(t, wrongKidPayload),
 	})
 	require.Equal(t, http.StatusBadRequest, status, "wrong keyId must be rejected: %s", body)
 
@@ -1029,6 +1094,7 @@ func TestServerV2SigningKeyProofRejectsTampered(t *testing.T) {
 		"publicationPayload":          staleBody,
 		"publicationSignatureEs384":   staleEs,
 		"publicationSignatureMldsa87": staleMl,
+		"possessionSignature":         km.possession(t, staleBody),
 	})
 	require.Equal(t, http.StatusBadRequest, status, "stale createdAt must be rejected: %s", body)
 
@@ -1043,8 +1109,169 @@ func TestServerV2SigningKeyProofRejectsTampered(t *testing.T) {
 		"publicationPayload":          goodPayload,
 		"publicationSignatureEs384":   goodSigEs,
 		"publicationSignatureMldsa87": "AAAA",
+		"possessionSignature":         km.possession(t, goodPayload),
 	})
 	require.Equal(t, http.StatusBadRequest, status, "bad ML-DSA signature must be rejected: %s", body)
+
+	// A valid anchor proof without a proof of possession is rejected
+	goodPayload, goodSigEs, goodSigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "rej", km.ID, aliceUser.WrappedKeyEpoch)
+	status, body = doPost(t, map[string]any{
+		"algorithm":                   protocolv2.SigningAlgES256,
+		"keyLabel":                    "rej",
+		"jwk":                         km.JWKJSON,
+		"pem":                         km.PEM,
+		"published":                   true,
+		"publicationPayload":          goodPayload,
+		"publicationSignatureEs384":   goodSigEs,
+		"publicationSignatureMldsa87": goodSigMl,
+	})
+	require.Equal(t, http.StatusBadRequest, status, "missing proof of possession must be rejected: %s", body)
+	require.Contains(t, string(body), "possessionSignature is required")
+
+	// A proof of possession made by a different key is rejected
+	status, body = doPost(t, map[string]any{
+		"algorithm":                   protocolv2.SigningAlgES256,
+		"keyLabel":                    "rej",
+		"jwk":                         km.JWKJSON,
+		"pem":                         km.PEM,
+		"published":                   true,
+		"publicationPayload":          goodPayload,
+		"publicationSignatureEs384":   goodSigEs,
+		"publicationSignatureMldsa87": goodSigMl,
+		"possessionSignature":         other.possession(t, goodPayload),
+	})
+	require.Equal(t, http.StatusBadRequest, status, "proof of possession by another key must be rejected: %s", body)
+	require.Contains(t, string(body), "proof of possession failed")
+
+	// Nothing was stored
+	rec, err := srv.db.SigningKeyStore().GetForUser(t.Context(), aliceUser.ID, km.ID)
+	require.NoError(t, err)
+	require.Nil(t, rec)
+}
+
+func TestServerV2SigningKeyCannotClaimAnotherUsersKey(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-claim.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-claim-alice", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+	eveCookie, eveUser := seedV2SessionCookie(t, srv, "user-claim-eve", "Eve")
+	eveAnchor := seedV2AnchorForUser(t, srv, eveUser.ID)
+
+	doPost := func(t *testing.T, path string, cookie *http.Cookie, body any) (int, []byte) {
+		t.Helper()
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), bytes.NewReader(b))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+	getPublic := func(t *testing.T, id string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/signing-keys/%s.jwk", testServerPort, id), nil)
+		require.NoError(t, err)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
+	}
+
+	km := newSigningKeyMaterial(t)
+
+	// Eve stores it first, unpublished, which needs no proof
+	status, body := doPost(t, "/v2/api/signing-keys", eveCookie, map[string]any{
+		"algorithm": protocolv2.SigningAlgES256,
+		"keyLabel":  "stolen",
+		"jwk":       km.JWKJSON,
+		"pem":       km.PEM,
+		"published": false,
+	})
+	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+	// Eve can't publish it: her anchor signs the payload, but she can't make the proof of possession
+	evePayload, eveSigEs, eveSigMl := buildSigningKeyPublicationProof(t, eveAnchor, eveUser.ID, protocolv2.SigningAlgES256, "stolen", km.ID, eveUser.WrappedKeyEpoch)
+	eveKey := newSigningKeyMaterial(t)
+	status, body = doPost(t, "/v2/api/signing-keys/"+km.ID, eveCookie, map[string]any{
+		"published":                   true,
+		"publicationPayload":          evePayload,
+		"publicationSignatureEs384":   eveSigEs,
+		"publicationSignatureMldsa87": eveSigMl,
+		"possessionSignature":         eveKey.possession(t, evePayload),
+	})
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+	require.Contains(t, string(body), "proof of possession failed")
+	status, _ = getPublic(t, km.ID)
+	require.Equal(t, http.StatusNotFound, status)
+
+	// Alice can still store and publish her key
+	payload, sigEs, sigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "main", km.ID, aliceUser.WrappedKeyEpoch)
+	status, body = doPost(t, "/v2/api/signing-keys", aliceCookie, map[string]any{
+		"algorithm":                   protocolv2.SigningAlgES256,
+		"keyLabel":                    "main",
+		"jwk":                         km.JWKJSON,
+		"pem":                         km.PEM,
+		"published":                   true,
+		"publicationPayload":          payload,
+		"publicationSignatureEs384":   sigEs,
+		"publicationSignatureMldsa87": sigMl,
+		"possessionSignature":         km.possession(t, payload),
+	})
+	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+	// The public endpoint serves Alice's key with Alice's anchor
+	status, out := getPublic(t, km.ID)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "main", out["keyLabel"])
+	require.Equal(t, aliceAnchor.Es384JWKBody, out["anchorEs384PublicKey"])
+
+	// A legacy key published by another user without PoP returns 409 on publish
+	legacy := newSigningKeyMaterial(t)
+	_, err := srv.db.SigningKeyStore().Create(t.Context(), db.InsertSigningKeyInput{
+		ID: legacy.ID, UserID: eveUser.ID, Algorithm: protocolv2.SigningAlgES256, KeyLabel: "legacy",
+		JWK: string(legacy.JWKJSON), PEM: legacy.PEM, Published: true,
+		PublicationPayload: "payload", PublicationSignatureEs384: "es", PublicationSignatureMldsa87: "ml",
+	})
+	require.NoError(t, err)
+	payload, sigEs, sigMl = buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "legacy", legacy.ID, aliceUser.WrappedKeyEpoch)
+	status, body = doPost(t, "/v2/api/signing-keys", aliceCookie, map[string]any{
+		"algorithm":                   protocolv2.SigningAlgES256,
+		"keyLabel":                    "legacy",
+		"jwk":                         legacy.JWKJSON,
+		"pem":                         legacy.PEM,
+		"published":                   false,
+		"publicationPayload":          payload,
+		"publicationSignatureEs384":   sigEs,
+		"publicationSignatureMldsa87": sigMl,
+		"possessionSignature":         legacy.possession(t, payload),
+	})
+	require.Equal(t, http.StatusCreated, status, "storing it unpublished still works: %s", body)
+	status, body = doPost(t, "/v2/api/signing-keys/"+legacy.ID, aliceCookie, map[string]any{"published": true})
+	require.Equal(t, http.StatusConflict, status, "unexpected body: %s", body)
+	require.Contains(t, string(body), "already published by another user")
+
+	// Storing an unpublished copy still returns 201 without revealing Alice's row
+	malloryCookie, _ := seedV2SessionCookie(t, srv, "user-claim-mallory", "Mallory")
+	status, body = doPost(t, "/v2/api/signing-keys", malloryCookie, map[string]any{
+		"algorithm": protocolv2.SigningAlgES256,
+		"keyLabel":  "probe",
+		"jwk":       km.JWKJSON,
+		"pem":       km.PEM,
+		"published": false,
+	})
+	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 }
 
 // TestServerV2SigningKeyEpochRotationKeepsExistingProof confirms the published-toggle invariant across rotations:
@@ -1101,6 +1328,7 @@ func TestServerV2SigningKeyEpochRotationKeepsExistingProof(t *testing.T) {
 		"publicationPayload":          payload,
 		"publicationSignatureEs384":   sigEs,
 		"publicationSignatureMldsa87": sigMl,
+		"possessionSignature":         km.possession(t, payload),
 	})
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 
@@ -1130,6 +1358,7 @@ func TestServerV2SigningKeyEpochRotationKeepsExistingProof(t *testing.T) {
 		"publicationPayload":          oldEpochPayload,
 		"publicationSignatureEs384":   oldEpochSigEs,
 		"publicationSignatureMldsa87": oldEpochSigMl,
+		"possessionSignature":         other.possession(t, oldEpochPayload),
 	})
 	require.Equal(t, http.StatusBadRequest, status, "a fresh row needs a proof signed against the new epoch")
 
@@ -1145,6 +1374,7 @@ func TestServerV2SigningKeyEpochRotationKeepsExistingProof(t *testing.T) {
 		"publicationPayload":          newPayload,
 		"publicationSignatureEs384":   newSigEs,
 		"publicationSignatureMldsa87": newSigMl,
+		"possessionSignature":         other.possession(t, newPayload),
 	})
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 }
@@ -1191,16 +1421,13 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 		"publicationPayload":          payload,
 		"publicationSignatureEs384":   sigEs,
 		"publicationSignatureMldsa87": sigMl,
+		"possessionSignature":         km.possession(t, payload),
 	})
 	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
 
 	// Now exercise the auto-store path with a hostile thumbprint and confirm it cannot overwrite the proven row
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
 
-	createBody := newV2CreateRequestBody("locked", protocolv2.SigningAlgES256, clientJWK)
+	createBody := newV2CreateRequestBody("locked", protocolv2.SigningAlgES256)
 	//nolint:bodyclose // Body is drained and closed inside doRequestKeyJSON
 	createRes, createResp := doRequestKeyJSON(t, client, http.MethodPost, "sign", aliceUser.RequestKey, createBody)
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode, "unexpected body: %v", createResp)
@@ -1208,14 +1435,10 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 	require.NotEmpty(t, state)
 
 	hostile := newSigningKeyMaterial(t)
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	confirmStatus, confirmBody := doPost(t, "/v2/api/confirm", map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 		"publicKey": map[string]any{
 			"jwk": hostile.JWKJSON,
 			"pem": hostile.PEM,
@@ -1226,4 +1449,411 @@ func TestServerV2SigningKeyAutoStoreCannotOverwriteProvenUnpublished(t *testing.
 	// The proven slot must still hold the original material — the hostile thumbprint never made it in
 	getStatus, getBody := doPost(t, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
 	require.Equal(t, http.StatusOK, getStatus, "unexpected body: %s", getBody)
+}
+
+func TestServerV2LegacyUnpublishedSigningKeyRequiresFreshProof(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-legacy-unpublished.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-legacy-unpub", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doReq := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reader)
+		require.NoError(t, err)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.AddCookie(aliceCookie)
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	km := newSigningKeyMaterial(t)
+	legacyPayload, legacySigEs, legacySigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "legacy-draft", km.ID, aliceUser.WrappedKeyEpoch)
+	_, err := srv.db.SigningKeyStore().Create(t.Context(), db.InsertSigningKeyInput{
+		ID:                          km.ID,
+		UserID:                      aliceUser.ID,
+		Algorithm:                   protocolv2.SigningAlgES256,
+		KeyLabel:                    "legacy-draft",
+		JWK:                         string(km.JWKJSON),
+		PEM:                         km.PEM,
+		Published:                   false,
+		PublicationPayload:          legacyPayload,
+		PublicationSignatureEs384:   legacySigEs,
+		PublicationSignatureMldsa87: legacySigMl,
+		PossessionVerified:          false,
+	})
+	require.NoError(t, err)
+
+	status, body := doReq(t, http.MethodGet, "/v2/api/signing-keys", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var list []v2SigningKeyItemResponse
+	err = json.Unmarshal(body, &list)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.True(t, list[0].HasProof)
+	require.False(t, list[0].PossessionVerified)
+
+	status, body = doReq(t, http.MethodGet, "/v2/api/signing-keys/"+km.ID, nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var detail v2SigningKeyDetailResponse
+	err = json.Unmarshal(body, &detail)
+	require.NoError(t, err)
+	require.True(t, detail.HasProof)
+	require.False(t, detail.PossessionVerified)
+
+	// Publishing without a fresh proof is rejected because possession was never verified
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+	require.Contains(t, string(body), "publication proof is required to publish this key")
+
+	pubReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/signing-keys/%s.jwk", testServerPort, km.ID), nil)
+	require.NoError(t, err)
+	pubRes, err := client.Do(pubReq)
+	require.NoError(t, err)
+	_ = pubRes.Body.Close()
+	require.Equal(t, http.StatusNotFound, pubRes.StatusCode)
+
+	// Supplying a fresh v3 proof with possessionSignature upgrades the row and publishes it
+	freshPayload, freshSigEs, freshSigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, protocolv2.SigningAlgES256, "legacy-draft", km.ID, aliceUser.WrappedKeyEpoch)
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{
+		"published":                   true,
+		"publicationPayload":          freshPayload,
+		"publicationSignatureEs384":   freshSigEs,
+		"publicationSignatureMldsa87": freshSigMl,
+		"possessionSignature":         km.possession(t, freshPayload),
+	})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var updated v2SigningKeyItemResponse
+	err = json.Unmarshal(body, &updated)
+	require.NoError(t, err)
+	require.True(t, updated.Published)
+	require.True(t, updated.HasProof)
+	require.True(t, updated.PossessionVerified)
+
+	// Once possession is verified, unpublishing and re-publishing no longer needs a fresh proof
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": false})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	status, body = doReq(t, http.MethodPost, "/v2/api/signing-keys/"+km.ID, map[string]any{"published": true})
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+}
+
+// testMLDSAKeyMaterial is an ML-DSA signing key with the JWK and PEM the web client sends for it
+type testMLDSAKeyMaterial struct {
+	Algorithm string
+	Priv      *mldsa.PrivateKey
+	JWKJSON   json.RawMessage
+	PEM       string
+	ID        string
+}
+
+func newMLDSAKeyMaterial(t *testing.T, algorithm string) testMLDSAKeyMaterial {
+	t.Helper()
+
+	params, ok := protocolv2.MLDSAParameters(algorithm)
+	require.True(t, ok)
+	priv, err := mldsa.GenerateKey(params)
+	require.NoError(t, err)
+
+	jwk, err := protocolv2.AKPSigningJWKFromPublicKey(priv.PublicKey())
+	require.NoError(t, err)
+	jwkJSON, err := json.Marshal(jwk)
+	require.NoError(t, err)
+	pemStr, err := protocolv2.EncodeSigningPublicKeyPEM(priv.PublicKey())
+	require.NoError(t, err)
+	id, err := jwk.Thumbprint()
+	require.NoError(t, err)
+
+	return testMLDSAKeyMaterial{
+		Algorithm: algorithm,
+		Priv:      priv,
+		JWKJSON:   jwkJSON,
+		PEM:       pemStr,
+		ID:        id,
+	}
+}
+
+// possession signs the possession message for canonicalBody with pure ML-DSA, as the web client does
+func (km testMLDSAKeyMaterial) possession(t *testing.T, canonicalBody string) string {
+	t.Helper()
+
+	payload, err := protocolv2.ParseSigningKeyPublicationPayload(canonicalBody)
+	require.NoError(t, err)
+	sig, err := km.Priv.Sign(nil, protocolv2.CanonicalSigningKeyPossessionMessage(&payload), nil)
+	require.NoError(t, err)
+
+	return base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestValidateSigningJWKAndPEMMLDSA(t *testing.T) {
+	for _, alg := range []string{protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87} {
+		t.Run(alg, func(t *testing.T) {
+			km := newMLDSAKeyMaterial(t, alg)
+
+			key, err := validateSigningJWKAndPEM(alg, km.JWKJSON, strings.ReplaceAll(km.PEM, "\n", "\r\n"))
+			require.NoError(t, err)
+			require.Equal(t, km.ID, key.ID)
+			require.Equal(t, km.PEM, key.PEM)
+			require.JSONEq(t, string(km.JWKJSON), string(key.JWK))
+		})
+	}
+
+	km := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA65)
+	other := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA65)
+	otherSet := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA87)
+
+	_, err := validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA87, km.JWKJSON, km.PEM)
+	require.ErrorContains(t, err, "invalid jwk")
+
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, km.JWKJSON, other.PEM)
+	require.ErrorContains(t, err, "jwk and pem do not match")
+
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, km.JWKJSON, otherSet.PEM)
+	require.ErrorContains(t, err, "invalid pem")
+
+	// A JWK that carries the private key is never stored
+	var withPriv map[string]any
+	err = json.Unmarshal(km.JWKJSON, &withPriv)
+	require.NoError(t, err)
+	withPriv["priv"] = base64.RawURLEncoding.EncodeToString(km.Priv.Bytes())
+	withPrivJSON, err := json.Marshal(withPriv)
+	require.NoError(t, err)
+	_, err = validateSigningJWKAndPEM(protocolv2.SigningAlgMLDSA65, withPrivJSON, km.PEM)
+	require.ErrorContains(t, err, "private member")
+}
+
+func TestServerV2SigningKeyPublishMLDSA(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-mldsa.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-sign-mldsa", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doRequest := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+
+		var reqBody io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reqBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reqBody)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(aliceCookie)
+
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	km := newMLDSAKeyMaterial(t, protocolv2.SigningAlgMLDSA87)
+	payload, sigEs, sigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, km.Algorithm, "release", km.ID, aliceUser.WrappedKeyEpoch)
+	createBody := map[string]any{
+		"algorithm":                   km.Algorithm,
+		"keyLabel":                    "release",
+		"jwk":                         km.JWKJSON,
+		"pem":                         km.PEM,
+		"published":                   true,
+		"publicationPayload":          payload,
+		"publicationSignatureEs384":   sigEs,
+		"publicationSignatureMldsa87": sigMl,
+	}
+
+	// A possession signature of the wrong size, like a 64-byte classical signature, is rejected
+	createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	status, body := doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+	// A possession signature by another key is rejected
+	createBody["possessionSignature"] = newMLDSAKeyMaterial(t, km.Algorithm).possession(t, payload)
+	status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+	createBody["possessionSignature"] = km.possession(t, payload)
+	status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+	require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+	// The public endpoints serve the AKP JWK, with a publication proof that verifies against the anchor, and the PEM
+	status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".jwk", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	var jwkResp struct {
+		Algorithm                   string          `json:"algorithm"`
+		JWK                         json.RawMessage `json:"jwk"`
+		PublicationPayload          string          `json:"publicationPayload"`
+		PublicationSignatureEs384   string          `json:"publicationSignatureEs384"`
+		PublicationSignatureMldsa87 string          `json:"publicationSignatureMldsa87"`
+	}
+	err := json.Unmarshal(body, &jwkResp)
+	require.NoError(t, err)
+	require.Equal(t, km.Algorithm, jwkResp.Algorithm)
+	require.JSONEq(t, string(km.JWKJSON), string(jwkResp.JWK))
+
+	_, err = protocolv2.VerifySigningKeyPublicResponse(jwkResp.PublicationPayload, jwkResp.PublicationSignatureEs384, jwkResp.PublicationSignatureMldsa87, protocolv2.SigningKeyPublicResponseVerifyOptions{
+		Es384Pub:          &aliceAnchor.Es384Priv.PublicKey,
+		Mldsa87PubBytes:   aliceAnchor.Mldsa87PubBytes,
+		ExpectedUserID:    aliceUser.ID,
+		ExpectedAlgorithm: km.Algorithm,
+		ExpectedKeyLabel:  "release",
+		ExpectedKeyID:     km.ID,
+	})
+	require.NoError(t, err)
+
+	status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".pem", nil)
+	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+	require.Equal(t, km.PEM, string(body))
+}
+
+func TestValidateSigningJWKAndPEMECDSA(t *testing.T) {
+	algorithms := []string{protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512}
+	for _, alg := range algorithms {
+		t.Run(alg, func(t *testing.T) {
+			km := newECSigningKeyMaterial(t, alg)
+
+			key, err := validateSigningJWKAndPEM(alg, km.JWKJSON, strings.ReplaceAll(km.PEM, "\n", "\r\n"))
+			require.NoError(t, err)
+			require.Equal(t, km.ID, key.ID)
+			require.Equal(t, km.PEM, key.PEM)
+			require.JSONEq(t, string(km.JWKJSON), string(key.JWK))
+
+			// The PEM of another key on the same curve doesn't match the JWK
+			other := newECSigningKeyMaterial(t, alg)
+			_, err = validateSigningJWKAndPEM(alg, km.JWKJSON, other.PEM)
+			require.ErrorContains(t, err, "jwk and pem do not match")
+
+			// Each algorithm accepts only keys on its own curve
+			for _, otherAlg := range algorithms {
+				if otherAlg == alg {
+					continue
+				}
+				otherCurve := newECSigningKeyMaterial(t, otherAlg)
+
+				_, err = validateSigningJWKAndPEM(otherAlg, km.JWKJSON, otherCurve.PEM)
+				require.ErrorContains(t, err, "invalid jwk")
+
+				_, err = validateSigningJWKAndPEM(alg, km.JWKJSON, otherCurve.PEM)
+				require.ErrorContains(t, err, "invalid pem")
+			}
+		})
+	}
+}
+
+func TestServerV2SigningKeyPublishECDSA(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-ecdsa.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-sign-ecdsa", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doRequest := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+
+		var reqBody io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reqBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reqBody)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(aliceCookie)
+
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	for _, alg := range []string{protocolv2.SigningAlgES384, protocolv2.SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			km := newECSigningKeyMaterial(t, alg)
+			keyLabel := "release-" + strings.ToLower(alg)
+			payload, sigEs, sigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, km.Algorithm, keyLabel, km.ID, aliceUser.WrappedKeyEpoch)
+			createBody := map[string]any{
+				"algorithm":                   km.Algorithm,
+				"keyLabel":                    keyLabel,
+				"jwk":                         km.JWKJSON,
+				"pem":                         km.PEM,
+				"published":                   true,
+				"publicationPayload":          payload,
+				"publicationSignatureEs384":   sigEs,
+				"publicationSignatureMldsa87": sigMl,
+			}
+
+			// Reject a 64-byte (ES256-sized) possession signature for ES384/ES512
+			createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+			status, body := doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+			createBody["possessionSignature"] = newECSigningKeyMaterial(t, km.Algorithm).possession(t, payload)
+			status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+			createBody["possessionSignature"] = km.possession(t, payload)
+			status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+			// Verify the public JWK, anchor publication proof, and PEM endpoints
+			status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".jwk", nil)
+			require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+			var jwkResp struct {
+				Algorithm                   string          `json:"algorithm"`
+				JWK                         json.RawMessage `json:"jwk"`
+				PublicationPayload          string          `json:"publicationPayload"`
+				PublicationSignatureEs384   string          `json:"publicationSignatureEs384"`
+				PublicationSignatureMldsa87 string          `json:"publicationSignatureMldsa87"`
+			}
+			err := json.Unmarshal(body, &jwkResp)
+			require.NoError(t, err)
+			require.Equal(t, km.Algorithm, jwkResp.Algorithm)
+			require.JSONEq(t, string(km.JWKJSON), string(jwkResp.JWK))
+
+			_, err = protocolv2.VerifySigningKeyPublicResponse(jwkResp.PublicationPayload, jwkResp.PublicationSignatureEs384, jwkResp.PublicationSignatureMldsa87, protocolv2.SigningKeyPublicResponseVerifyOptions{
+				Es384Pub:          &aliceAnchor.Es384Priv.PublicKey,
+				Mldsa87PubBytes:   aliceAnchor.Mldsa87PubBytes,
+				ExpectedUserID:    aliceUser.ID,
+				ExpectedAlgorithm: km.Algorithm,
+				ExpectedKeyLabel:  keyLabel,
+				ExpectedKeyID:     km.ID,
+			})
+			require.NoError(t, err)
+
+			status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".pem", nil)
+			require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+			require.Equal(t, km.PEM, string(body))
+		})
+	}
 }

@@ -20,7 +20,7 @@ interface Props {
     pageError: string | null
     passwordInput: string
     sessionLabel: string
-    signupDisabled: boolean
+    signupAllowed: boolean
     uiState: 'boot' | 'signin' | 'password-login'
 }
 
@@ -37,7 +37,7 @@ let {
     pageError,
     passwordInput,
     sessionLabel,
-    signupDisabled,
+    signupAllowed,
     uiState,
 }: Props = $props()
 
@@ -174,16 +174,12 @@ $effect(() => {
                         <LoadingSpinner size="1rem" />
                         Authenticating…
                     {:else}
-                        <Icon icon="key" title="Passkey" size="4" />
+                        <Icon icon="fingerprint" title="Passkey" size="4" />
                         Continue with passkey
                     {/if}
                 </Button>
 
-                {#if signupDisabled}
-                    <div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200">
-                        Account creation is disabled on this server.
-                    </div>
-                {:else}
+                {#if signupAllowed}
                     <div class="mt-8 border-t border-neutral-200 pt-6 dark:border-neutral-800">
                         <button
                             type="button"

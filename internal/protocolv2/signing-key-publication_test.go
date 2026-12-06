@@ -1,11 +1,16 @@
 package protocolv2
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +277,144 @@ func TestVerifySigningKeyPublicResponse(t *testing.T) {
 			Mldsa87PubBytes: mlPubBytes,
 		})
 		require.ErrorContains(t, err, "unsupported publication version")
+	})
+}
+
+func TestVerifySigningKeyPossession(t *testing.T) {
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ecJWK, err := ECSigningJWKFromECDSA(&ecPriv.PublicKey)
+	require.NoError(t, err)
+	ecJWKJSON, err := json.Marshal(ecJWK)
+	require.NoError(t, err)
+
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edJWK, err := Ed25519SigningJWKFromPublicKey(edPub)
+	require.NoError(t, err)
+	edJWKJSON, err := json.Marshal(edJWK)
+	require.NoError(t, err)
+
+	payload := testSigningKeyPublicationPayload()
+	msg := CanonicalSigningKeyPossessionMessage(payload)
+
+	signES256 := func(t *testing.T, m []byte) []byte {
+		t.Helper()
+		digest := sha256.Sum256(m)
+		r, s, err := ecdsa.Sign(rand.Reader, ecPriv, digest[:])
+		require.NoError(t, err)
+		sig := make([]byte, 64)
+		r.FillBytes(sig[:32])
+		s.FillBytes(sig[32:])
+		return sig
+	}
+	signEd25519ph := func(t *testing.T, m []byte) []byte {
+		t.Helper()
+		digest := sha512.Sum512(m)
+		sig, err := edPriv.Sign(nil, digest[:], &ed25519.Options{Hash: crypto.SHA512})
+		require.NoError(t, err)
+		return sig
+	}
+
+	esSig := signES256(t, msg)
+	edSig := ed25519.Sign(edPriv, msg)
+	edphSig := signEd25519ph(t, msg)
+
+	t.Run("valid signatures", func(t *testing.T) {
+		err := VerifySigningKeyPossession(SigningAlgES256, ecJWKJSON, payload, esSig)
+		require.NoError(t, err)
+		err = VerifySigningKeyPossession(SigningAlgEd25519, edJWKJSON, payload, edSig)
+		require.NoError(t, err)
+		err = VerifySigningKeyPossession(SigningAlgEd25519ph, edJWKJSON, payload, edphSig)
+		require.NoError(t, err)
+	})
+
+	t.Run("signature by another key", func(t *testing.T) {
+		otherPub, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		require.NotEqual(t, edPub, otherPub)
+		err = VerifySigningKeyPossession(SigningAlgEd25519, edJWKJSON, payload, ed25519.Sign(otherPriv, msg))
+		require.ErrorContains(t, err, "invalid signature")
+	})
+
+	t.Run("changed payload", func(t *testing.T) {
+		mutated := *payload
+		mutated.UserID = "another-user"
+		err := VerifySigningKeyPossession(SigningAlgES256, ecJWKJSON, &mutated, esSig)
+		require.ErrorContains(t, err, "invalid signature")
+		err = VerifySigningKeyPossession(SigningAlgEd25519, edJWKJSON, &mutated, edSig)
+		require.ErrorContains(t, err, "invalid signature")
+		err = VerifySigningKeyPossession(SigningAlgEd25519ph, edJWKJSON, &mutated, edphSig)
+		require.ErrorContains(t, err, "invalid signature")
+	})
+
+	t.Run("anchor publication prefix", func(t *testing.T) {
+		// A signature over the anchor's publication message must not count as a proof of possession
+		pubMsg := CanonicalSigningKeyPublicationMessage(payload)
+		err := VerifySigningKeyPossession(SigningAlgES256, ecJWKJSON, payload, signES256(t, pubMsg))
+		require.ErrorContains(t, err, "invalid signature")
+		err = VerifySigningKeyPossession(SigningAlgEd25519, edJWKJSON, payload, ed25519.Sign(edPriv, pubMsg))
+		require.ErrorContains(t, err, "invalid signature")
+	})
+
+	t.Run("Ed25519 and Ed25519ph signatures aren't interchangeable", func(t *testing.T) {
+		err := VerifySigningKeyPossession(SigningAlgEd25519ph, edJWKJSON, payload, edSig)
+		require.ErrorContains(t, err, "invalid signature")
+		err = VerifySigningKeyPossession(SigningAlgEd25519, edJWKJSON, payload, edphSig)
+		require.ErrorContains(t, err, "invalid signature")
+	})
+
+	t.Run("key that doesn't match the algorithm", func(t *testing.T) {
+		err := VerifySigningKeyPossession(SigningAlgES256, edJWKJSON, payload, esSig)
+		require.ErrorContains(t, err, "invalid jwk")
+		err = VerifySigningKeyPossession(SigningAlgEd25519, ecJWKJSON, payload, edSig)
+		require.ErrorContains(t, err, "invalid jwk")
+	})
+
+	t.Run("wrong signature size", func(t *testing.T) {
+		err := VerifySigningKeyPossession(SigningAlgES256, ecJWKJSON, payload, esSig[:63])
+		require.ErrorContains(t, err, "signature must be 64 bytes")
+	})
+
+	t.Run("unsupported algorithm", func(t *testing.T) {
+		err := VerifySigningKeyPossession("RS256", ecJWKJSON, payload, esSig)
+		require.ErrorContains(t, err, "unsupported signing algorithm")
+	})
+
+	t.Run("ES384 and ES512 curves and cross-curve rejection", func(t *testing.T) {
+		algs := []string{SigningAlgES256, SigningAlgES384, SigningAlgES512}
+		jwks := map[string][]byte{}
+		sigs := map[string][]byte{}
+		for _, alg := range algs {
+			params, ok := ECDSAParameters(alg)
+			require.True(t, ok)
+			priv, err := params.KeyFromSeed(make([]byte, params.SeedSize()))
+			require.NoError(t, err)
+			jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
+			require.NoError(t, err)
+			jwkJSON, err := json.Marshal(jwk)
+			require.NoError(t, err)
+			jwks[alg] = jwkJSON
+
+			h := params.Hash.New()
+			_, _ = h.Write(msg)
+			r, s, err := ecdsa.Sign(rand.Reader, priv, h.Sum(nil))
+			require.NoError(t, err)
+			sig := make([]byte, params.SignatureSize())
+			r.FillBytes(sig[:params.CoordinateSize])
+			s.FillBytes(sig[params.CoordinateSize:])
+			sigs[alg] = sig
+
+			err = VerifySigningKeyPossession(alg, jwkJSON, payload, sig)
+			require.NoError(t, err)
+		}
+
+		// Cross-curve JWK and stripped leading-zero P-521 signature are rejected
+		err := VerifySigningKeyPossession(SigningAlgES384, jwks[SigningAlgES256], payload, sigs[SigningAlgES384])
+		require.ErrorContains(t, err, "invalid jwk")
+		err = VerifySigningKeyPossession(SigningAlgES512, jwks[SigningAlgES384], payload, sigs[SigningAlgES512])
+		require.ErrorContains(t, err, "invalid jwk")
+		err = VerifySigningKeyPossession(SigningAlgES512, jwks[SigningAlgES512], payload, sigs[SigningAlgES512][1:])
+		require.ErrorContains(t, err, "signature must be 132 bytes")
 	})
 }

@@ -2,9 +2,9 @@ package protocolv2
 
 import (
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/sha512"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/big"
@@ -25,19 +25,9 @@ const (
 	WrappedAnchorAADFmt = "revaulter/v2/wrapped-anchor\nuserId=%s\nv=1"
 )
 
-// Pubkey bundle signature versions
-// The bundle is hybrid-signed exactly once, in the browser at signup
-// The anchor and request-encryption pubkeys it covers are immutable afterwards, so the signature is never regenerated
-// V1 (legacy) bound the user's wrapped-key epoch into the signed payload, which was always 1 at signup
-// The live epoch advances on password changes (it tracks re-wraps of the primary key, not the bundle), so verifiers of v1 bundles must reconstruct the payload with PubkeyBundleWrappedKeyEpoch, NOT the user's current epoch
-// V2 drops the epoch entirely and instead binds an explicit `v` line, so the signed bytes carry an authenticated format version
-const (
-	PubkeyBundleVersion1 int64 = 1
-	PubkeyBundleVersion2 int64 = 2
-
-	// PubkeyBundleWrappedKeyEpoch is the wrappedKeyEpoch value bound into every v1 pubkey bundle signature
-	PubkeyBundleWrappedKeyEpoch int64 = 1
-)
+// PubkeyBundleVersion is the only accepted pubkey bundle version (`v` in the signed payload)
+// Earlier versions covered pre-v3 request keys and are rejected
+const PubkeyBundleVersion int64 = 3
 
 // Fixed sizes for the PQ and classical legs of the hybrid anchor
 const (
@@ -69,17 +59,21 @@ func (p AttestationPayload) CanonicalBody() string {
 // The signed `CreatedAt` is one of the few non-replay defenses we have: an attacker who captured a signed attestation could otherwise re-submit it later under the same `(userId, credentialId, hash, epoch)` and have the verifier accept the canonical bytes
 // In practice, attacks of this kind are unlikely, but this offers an extra layer of protection
 func (p AttestationPayload) ValidateCreatedAt(now time.Time, skew time.Duration) error {
+	return validateAttestationCreatedAt(p.CreatedAt, now, skew)
+}
+
+func validateAttestationCreatedAt(createdAt int64, now time.Time, skew time.Duration) error {
 	if skew <= 0 {
 		return errors.New("skew must be positive")
 	}
-	if p.CreatedAt <= 0 {
-		return fmt.Errorf("createdAt is missing or non-positive: %d", p.CreatedAt)
+	if createdAt <= 0 {
+		return fmt.Errorf("createdAt is missing or non-positive: %d", createdAt)
 	}
 
-	created := time.Unix(p.CreatedAt, 0)
+	created := time.Unix(createdAt, 0)
 	delta := now.Sub(created)
 	if delta < -skew || delta > skew {
-		return fmt.Errorf("createdAt %d is outside the ±%s acceptance window of server time", p.CreatedAt, skew)
+		return fmt.Errorf("createdAt %d is outside the ±%s acceptance window of server time; check that your device's clock is accurate", createdAt, skew)
 	}
 
 	return nil
@@ -97,25 +91,142 @@ func ParseAttestationPayload(body string) (AttestationPayload, error) {
 	return p, nil
 }
 
-// PubkeyBundlePayload is the canonicalized payload that the anchor signs to bind the user's long-lived transport pubkeys and the anchor pubkeys together into a single hybrid-signed bundle
+// Attestation payload versions
+// V1 has no `v` line or credential type, and is always for a passkey
+// V2 adds both, and is used for every new credential
+const (
+	AttestationVersion1 int64 = 1
+	AttestationVersion2 int64 = 2
+)
+
+// AttestationPayloadV2 is the v2 canonical payload that the anchor signs when a new credential is enrolled
+// CredentialPublicKeyHash is the COSE key hash for passkeys, and DevicePublicKeys.Hash for devices
+// The order is critical: client and server must produce identical bytes
+type AttestationPayloadV2 struct {
+	UserID                  string `key:"userId"`
+	CredentialID            string `key:"credentialId"`
+	CredentialType          string `key:"credentialType"`
+	CredentialPublicKeyHash string `key:"credentialPublicKeyHash"`
+	WrappedKeyEpoch         int64  `key:"wrappedKeyEpoch"`
+	CreatedAt               int64  `key:"createdAt"`
+	V                       int64  `key:"v"`
+}
+
+// CanonicalBody encodes the v2 attestation payload as ordered key=value lines separated by '\n', with no trailing newline
+func (p AttestationPayloadV2) CanonicalBody() string {
+	return canonicalBodyFromTaggedFields(p)
+}
+
+// ValidateCreatedAt is AttestationPayload.ValidateCreatedAt for v2 payloads
+func (p AttestationPayloadV2) ValidateCreatedAt(now time.Time, skew time.Duration) error {
+	return validateAttestationCreatedAt(p.CreatedAt, now, skew)
+}
+
+// ParseAttestationPayloadV2 parses a canonical body string back into an AttestationPayloadV2
+// The input must list every expected key in the documented order, exactly once, with `v=2` and a known credential type
+func ParseAttestationPayloadV2(body string) (AttestationPayloadV2, error) {
+	var p AttestationPayloadV2
+	err := parseTaggedFields(body, &p)
+	if err != nil {
+		return p, err
+	}
+
+	if p.V != AttestationVersion2 {
+		return p, fmt.Errorf("unsupported attestation version %d", p.V)
+	}
+	if !IsValidCredentialType(p.CredentialType) {
+		return p, fmt.Errorf("unsupported credential type %q", p.CredentialType)
+	}
+
+	return p, nil
+}
+
+// AttestationPayloadVersion returns n for a canonical attestation body ending in `v=<n>`, or 1 without that line
+// Strict parsing of keys and order keeps the formats from being confused
+func AttestationPayloadVersion(body string) (int64, error) {
+	idx := strings.LastIndexByte(body, '\n')
+	last := body[idx+1:]
+
+	value, ok := strings.CutPrefix(last, "v=")
+	if !ok {
+		return AttestationVersion1, nil
+	}
+
+	v, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid attestation version: %w", err)
+	}
+	if strconv.FormatInt(v, 10) != value {
+		return 0, errors.New("invalid attestation version: non-canonical integer")
+	}
+
+	return v, nil
+}
+
+// CanonicalAttestationMessageV2 returns the domain-separated message that both anchor legs sign for a v2 credential attestation
+// It shares v1's prefix, since strict parsing of keys and order keeps the two bodies apart
+func CanonicalAttestationMessageV2(payload *AttestationPayloadV2) []byte {
+	return prefixedMessage(CredAttestPrefix, payload.CanonicalBody())
+}
+
+// VerifyHybridAttestationV2 verifies that both legs of the hybrid signature cover the canonical v2 attestation message
+// SECURITY: As with VerifyHybridAttestation, callers must independently trust the anchor public keys and cross-check every payload field
+func VerifyHybridAttestationV2(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *AttestationPayloadV2, sigEs384, sigMldsa87 []byte) error {
+	if payload.V != AttestationVersion2 {
+		return fmt.Errorf("unsupported attestation version %d", payload.V)
+	}
+	if !IsValidCredentialType(payload.CredentialType) {
+		return fmt.Errorf("unsupported credential type %q", payload.CredentialType)
+	}
+
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
+	msg := CanonicalAttestationMessageV2(payload)
+	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
+}
+
+// PubkeyBundlePayload is the canonical payload signed by the anchor to bind the user's request public key and anchor public keys
 // The order is critical: client and server must produce identical bytes
 // The ES384 anchor pubkey is flattened to its JWK members (crv, kty, x, y) so every field stays on a single line, consistent with every other key=value canonical body in this codebase
 type PubkeyBundlePayload struct {
 	UserID                 string `key:"userId"`
-	RequestEncEcdhPubkey   string `key:"requestEncEcdhPubkey"`
-	RequestEncMlkemPubkey  string `key:"requestEncMlkemPubkey"`
+	RequestEncAlg          string `key:"requestEncAlg"`
+	RequestEncPubkey       string `key:"requestEncPubkey"`
 	AnchorEs384Crv         string `key:"anchorEs384Crv"`
 	AnchorEs384Kty         string `key:"anchorEs384Kty"`
 	AnchorEs384X           string `key:"anchorEs384X"`
 	AnchorEs384Y           string `key:"anchorEs384Y"`
 	AnchorMldsa87PublicKey string `key:"anchorMldsa87PublicKey"`
-	WrappedKeyEpoch        int64  `key:"wrappedKeyEpoch"`
+	V                      int64  `key:"v"`
 }
 
 // CanonicalBody encodes the pubkey-bundle payload as ordered key=value lines separated by '\n', with no trailing newline
 // This is the body that (with the domain-separation prefix) is signed by both anchor legs
 func (p PubkeyBundlePayload) CanonicalBody() string {
 	return canonicalBodyFromTaggedFields(p)
+}
+
+// CheckTaggedFieldValues rejects string fields containing CR or LF so values cannot inject extra key=value lines
+func CheckTaggedFieldValues(payload any) error {
+	return checkTaggedFieldValues(payload)
+}
+
+// checkTaggedFieldValues rejects string fields containing CR or LF so values cannot inject extra key=value lines
+func checkTaggedFieldValues(payload any) error {
+	v := reflect.Indirect(reflect.ValueOf(payload))
+	t := v.Type()
+
+	for i := range t.NumField() {
+		fieldValue := v.Field(i)
+		if fieldValue.Kind() == reflect.String && strings.ContainsAny(fieldValue.String(), "\r\n") {
+			return fmt.Errorf("field %s contains a line break", t.Field(i).Tag.Get("key"))
+		}
+	}
+
+	return nil
 }
 
 func canonicalBodyFromTaggedFields(payload any) string {
@@ -165,39 +276,6 @@ func ParsePubkeyBundlePayload(body string) (PubkeyBundlePayload, error) {
 	return p, nil
 }
 
-// PubkeyBundlePayloadV2 is the v2 canonicalized pubkey-bundle payload
-// It replaces the legacy wrappedKeyEpoch line (which carried no actual _raison d'etre_) with an explicit `v` line, so the signed bytes carry an authenticated format version
-// The order is critical: client and server must produce identical bytes
-type PubkeyBundlePayloadV2 struct {
-	UserID                 string `key:"userId"`
-	RequestEncEcdhPubkey   string `key:"requestEncEcdhPubkey"`
-	RequestEncMlkemPubkey  string `key:"requestEncMlkemPubkey"`
-	AnchorEs384Crv         string `key:"anchorEs384Crv"`
-	AnchorEs384Kty         string `key:"anchorEs384Kty"`
-	AnchorEs384X           string `key:"anchorEs384X"`
-	AnchorEs384Y           string `key:"anchorEs384Y"`
-	AnchorMldsa87PublicKey string `key:"anchorMldsa87PublicKey"`
-	V                      int64  `key:"v"`
-}
-
-// CanonicalBody encodes the v2 pubkey-bundle payload as ordered key=value lines separated by '\n', with no trailing newline
-// This is the body that (with the domain-separation prefix) is signed by both anchor legs
-func (p PubkeyBundlePayloadV2) CanonicalBody() string {
-	return canonicalBodyFromTaggedFields(p)
-}
-
-// ParsePubkeyBundlePayloadV2 parses a canonical body string back into a PubkeyBundlePayloadV2
-// The input must list every expected key in the documented order, exactly once, separated by '\n', with no trailing newline
-func ParsePubkeyBundlePayloadV2(body string) (PubkeyBundlePayloadV2, error) {
-	var p PubkeyBundlePayloadV2
-	err := parseTaggedFields(body, &p)
-	if err != nil {
-		return p, err
-	}
-
-	return p, nil
-}
-
 func parseTaggedFields(body string, out any) error {
 	v := reflect.ValueOf(out)
 	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
@@ -206,12 +284,13 @@ func parseTaggedFields(body string, out any) error {
 
 	v = v.Elem()
 	t := v.Type()
-	lines := strings.Split(body, "\n")
-	if len(lines) != t.NumField() {
-		return fmt.Errorf("expected %d lines, got %d", t.NumField(), len(lines))
-	}
+	numFields := t.NumField()
+	i := 0
+	for line := range strings.SplitSeq(body, "\n") {
+		if i >= numFields {
+			return fmt.Errorf("expected %d lines", numFields)
+		}
 
-	for i, line := range lines {
 		fieldType := t.Field(i)
 		expectedKey := fieldType.Tag.Get("key")
 		if expectedKey == "" {
@@ -235,10 +314,17 @@ func parseTaggedFields(body string, out any) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", expectedKey, err)
 			}
+			if strconv.FormatInt(n, 10) != value {
+				return fmt.Errorf("%s: non-canonical integer", expectedKey)
+			}
 			fieldValue.SetInt(n)
 		default:
 			panic(fmt.Sprintf("protocolv2: field %s has unsupported kind %s", fieldType.Name, fieldValue.Kind()))
 		}
+		i++
+	}
+	if i != numFields {
+		return fmt.Errorf("expected %d lines, got %d", numFields, i)
 	}
 
 	return nil
@@ -262,16 +348,6 @@ func CanonicalPubkeyBundleMessage(payload *PubkeyBundlePayload) []byte {
 	return out
 }
 
-// CanonicalPubkeyBundleMessageV2 returns the domain-separated, canonically-encoded v2 bundle message signed by both anchor legs
-// The domain-separation prefix is shared with v1: the two formats cannot be confused because the canonical bodies differ (v1 ends with a wrappedKeyEpoch line, v2 with a v line) and parsing is strict about keys and order
-func CanonicalPubkeyBundleMessageV2(payload *PubkeyBundlePayloadV2) []byte {
-	body := payload.CanonicalBody()
-	out := make([]byte, len(PubkeyBundlePrefix)+len(body))
-	copy(out[0:len(PubkeyBundlePrefix)], PubkeyBundlePrefix)
-	copy(out[len(PubkeyBundlePrefix):], body)
-	return out
-}
-
 // VerifyHybridAttestation verifies that both legs of the hybrid signature cover the canonical attestation message
 // Both must validate; if either fails the call returns an error describing which legs rejected the signature
 //
@@ -280,30 +356,39 @@ func CanonicalPubkeyBundleMessageV2(payload *PubkeyBundlePayloadV2) []byte {
 // Callers MUST independently verify that the anchor pubkeys belong to the expected principal (for example, by matching them against values stored at registration time) AND cross-check the payload fields (UserID, CredentialID, CredentialPublicKeyHash, ...) against an independent source of truth
 // Without those checks an attacker can present attacker-controlled pubkeys and signatures that verify consistently but bind to nothing the server trusts
 func VerifyHybridAttestation(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *AttestationPayload, sigEs384, sigMldsa87 []byte) error {
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalAttestationMessage(payload)
 	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }
 
 // VerifyHybridBundle verifies both legs of the hybrid signature covering the canonical pubkey-bundle message
 //
-// SECURITY: This is a consistency check only - it proves that the holder of both anchor private keys
-// produced the bundle, but it does NOT establish trust in those pubkeys
-// In a self-signed bundle (like the one submitted during signup) the signer's pubkeys are chosen by the caller, so a successful verification only confirms internal consistency
-// Callers MUST independently bind the anchor pubkeys to the principal they represent (e.g., by pinning them at registration and comparing on subsequent use) before trusting the payload.
+// SECURITY: This checks only that both anchor private keys signed the bundle
+// Callers must verify that the anchor public keys belong to the expected user before trusting the payload
 func VerifyHybridBundle(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *PubkeyBundlePayload, sigEs384 []byte, sigMldsa87 []byte) error {
-	msg := CanonicalPubkeyBundleMessage(payload)
-	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
-}
-
-// VerifyHybridBundleV2 verifies both legs of the hybrid signature covering the canonical v2 pubkey-bundle message
-// The same security caveats as VerifyHybridBundle apply: this is a consistency check only, and callers MUST independently bind the anchor pubkeys to the principal they represent
-func VerifyHybridBundleV2(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *PubkeyBundlePayloadV2, sigEs384 []byte, sigMldsa87 []byte) error {
-	if payload.V != PubkeyBundleVersion2 {
+	if payload.V != PubkeyBundleVersion {
 		return fmt.Errorf("unsupported pubkey bundle version %d", payload.V)
 	}
+	if payload.RequestEncAlg != TransportAlg {
+		return fmt.Errorf("unsupported requestEncAlg %q", payload.RequestEncAlg)
+	}
 
-	msg := CanonicalPubkeyBundleMessageV2(payload)
-	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
+	msg := CanonicalPubkeyBundleMessage(payload)
+	err = verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func verifyHybrid(es384Pub *ecdsa.PublicKey, mldsa87PubBytes, msg, sigEs384, sigMldsa87 []byte) error {
@@ -327,6 +412,9 @@ func verifyHybrid(es384Pub *ecdsa.PublicKey, mldsa87PubBytes, msg, sigEs384, sig
 func verifyES384(pub *ecdsa.PublicKey, msg, sig []byte) error {
 	if pub == nil {
 		return errors.New("public key is nil")
+	}
+	if pub.Curve != elliptic.P384() {
+		return errors.New("public key is not on P-384")
 	}
 
 	if len(sig) != ES384SignatureSize {
@@ -383,6 +471,9 @@ func AnchorFingerprint(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte) (strin
 	if es384Pub == nil {
 		return "", errors.New("ES384 public key is nil")
 	}
+	if es384Pub.Curve != elliptic.P384() {
+		return "", errors.New("ES384 public key is not on P-384")
+	}
 	if len(mldsa87PubBytes) != MLDSA87PublicKeySize {
 		return "", fmt.Errorf("ML-DSA-87 public key must be %d bytes, got %d", MLDSA87PublicKeySize, len(mldsa87PubBytes))
 	}
@@ -398,14 +489,13 @@ func AnchorFingerprint(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte) (strin
 	return utils.SHA256Hex(es384Bytes, mldsa87PubBytes), nil
 }
 
-// DecodeBase64Signature decodes a base64url-encoded signature of the given size
-// Signatures on the wire are always base64url (raw, no padding).
+// DecodeBase64Signature decodes a canonical unpadded base64url signature and checks expectedSize when positive
 func DecodeBase64Signature(s string, expectedSize int) ([]byte, error) {
 	if s == "" {
 		return nil, errors.New("signature is empty")
 	}
 
-	b, err := base64.RawURLEncoding.DecodeString(s)
+	b, err := utils.DecodeBase64URLCanonical(s)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}

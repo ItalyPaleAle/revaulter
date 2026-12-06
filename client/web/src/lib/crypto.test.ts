@@ -1,32 +1,72 @@
 import { argon2id } from '@awasm/noble'
 import { ed25519, ed25519ph } from '@noble/curves/ed25519.js'
-import { p256 } from '@noble/curves/nist.js'
+import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { bytesToHex } from '@noble/curves/utils.js'
+
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
 import { describe, expect, it } from 'vitest'
 
 import {
     computeSigningKeyThumbprint,
+    decodeMlkem1024P384PublicKey,
+    decryptRequestPayload,
     decryptTransportEnvelope,
     deriveOperationKeyBytes,
     deriveRequestEncKeyPair,
-    deriveRequestEncMlkemKeyPair,
     deriveSigningKeyPair,
     deriveWrappingKey,
     encryptTransportEnvelope,
     generatePrimaryKey,
+    MAX_ENVELOPE_CIPHERTEXT_SIZE,
+    MLKEM1024_P384_CIPHERTEXT_SIZE,
+    MLKEM1024_P384_PUBLIC_KEY_SIZE,
     parseWrappedPrimaryKeyEnvelope,
+    signDigestEcdsa,
     signDigestEd25519ph,
-    signDigestEs256,
     signingJwkToPem,
     signingJwkToSshPublicKey,
     signMessageEd25519,
+    TRANSPORT_ALG,
     unwrapPrimaryKey,
     wrapPrimaryKey,
 } from '$lib/crypto'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import type { V2EcdsaSigningAlgorithm, V2EcSigningJwk, V2Ed25519SigningJwk } from '$lib/v2-types'
 
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
+
+function invalidMlkem1024P384PublicKeys(): Record<string, string> {
+    const valid = ml_kem1024_p384.keygen().publicKey
+    const out: Record<string, string> = {}
+
+    // Set the first 12-bit ML-KEM-1024 coefficient to unreduced values (0xFFF and q = 3329)
+    const unreducedMax = valid.slice()
+    unreducedMax[0] = 0xff
+    unreducedMax[1] |= 0x0f
+    out['ML-KEM coefficient 0xFFF'] = bytesToBase64Url(unreducedMax)
+    const unreducedQ = valid.slice()
+    unreducedQ[0] = 0x01
+    unreducedQ[1] = (unreducedQ[1] & 0xf0) | 0x0d
+    out['ML-KEM coefficient 3329'] = bytesToBase64Url(unreducedQ)
+
+    // Off-curve P-384 point (y set to 0)
+    const offCurve = valid.slice()
+    offCurve.fill(0, 1568 + 1 + 48)
+    out['off-curve P-384 point'] = bytesToBase64Url(offCurve)
+
+    // Compressed P-384 point prefix
+    const compressed = valid.slice()
+    compressed[1568] = 0x02
+    out['compressed P-384 point'] = bytesToBase64Url(compressed)
+
+    // Point at infinity
+    const infinity = valid.slice()
+    infinity.fill(0, 1568)
+    out['P-384 point at infinity'] = bytesToBase64Url(infinity)
+
+    return out
+}
 
 // Shared test PRF secret: 32 bytes of 0xBB (used for wrapping key derivation tests)
 const TEST_PRF_SECRET = new Uint8Array(32).fill(0xbb)
@@ -321,11 +361,11 @@ describe('parseWrappedPrimaryKeyEnvelope', () => {
         expect(() => parseWrappedPrimaryKeyEnvelope(encoded)).toThrow('argon2id params missing')
     })
 
-    function passwordEnvelope(argon2id: { m: number; t: number; p: number }): string {
+    function passwordEnvelope(argon2id: { m: number; t: number; p: number }, salt = 'c2FsdHNhbHRzYWx0c2FsdA'): string {
         const json = JSON.stringify({
             v: 1,
             passwordRequired: true,
-            argon2id: { ...argon2id, salt: 'c2FsdHNhbHRzYWx0c2FsdA' },
+            argon2id: { ...argon2id, salt },
             nonce: 'aaa',
             ciphertext: 'bbb',
         })
@@ -333,21 +373,39 @@ describe('parseWrappedPrimaryKeyEnvelope', () => {
     }
 
     it.each([
+        ['15 bytes', 15],
+        ['17 bytes', 17],
+        ['1 byte', 1],
+    ])('rejects an Argon2id salt of %s', (_name, length) => {
+        const salt = bytesToBase64Url(new Uint8Array(length).fill(0x42))
+        expect(() => parseWrappedPrimaryKeyEnvelope(passwordEnvelope({ m: 1024, t: 4, p: 1 }, salt))).toThrow(
+            'Argon2id salt must be 16 bytes'
+        )
+    })
+
+    it('accepts an Argon2id salt of 16 bytes', () => {
+        const salt = bytesToBase64Url(new Uint8Array(16).fill(0x42))
+        expect(parseWrappedPrimaryKeyEnvelope(passwordEnvelope({ m: 1024, t: 4, p: 1 }, salt)).argon2id?.salt).toBe(
+            salt
+        )
+    })
+
+    it.each([
         ['the production cost', { m: 128 << 10, t: 4, p: 1 }],
         ['the e2e cost', { m: 8, t: 1, p: 1 }],
-        ['the maximum cost', { m: 1 << 20, t: 16, p: 8 }],
+        ['the maximum cost', { m: 256 << 10, t: 8, p: 4 }],
     ])('accepts %s', (_name, argon2id) => {
         expect(parseWrappedPrimaryKeyEnvelope(passwordEnvelope(argon2id)).argon2id).toMatchObject(argon2id)
     })
 
-    // The envelope comes from the server, so absurd values must not reach Argon2id and hang the tab
+    // The envelope comes from the server, so absurd values must not reach Argon2id and stall the unlock
     it.each([
-        ['memory above 1 GiB', { m: (1 << 20) + 1, t: 4, p: 1 }, 'memory'],
+        ['memory above 256 MiB', { m: (256 << 10) + 1, t: 4, p: 1 }, 'memory'],
         ['memory below 8 KiB per lane', { m: 15, t: 1, p: 2 }, 'memory'],
         ['non-integer memory', { m: 1024.5, t: 4, p: 1 }, 'memory'],
-        ['too many iterations', { m: 1024, t: 17, p: 1 }, 'iterations'],
+        ['too many iterations', { m: 1024, t: 9, p: 1 }, 'iterations'],
         ['zero iterations', { m: 1024, t: 0, p: 1 }, 'iterations'],
-        ['too much parallelism', { m: 1024, t: 4, p: 9 }, 'parallelism'],
+        ['too much parallelism', { m: 1024, t: 4, p: 5 }, 'parallelism'],
         ['zero parallelism', { m: 1024, t: 4, p: 0 }, 'parallelism'],
     ])('rejects %s', (_name, argon2id, field) => {
         expect(() => parseWrappedPrimaryKeyEnvelope(passwordEnvelope(argon2id))).toThrow(`Argon2id ${field}`)
@@ -363,6 +421,19 @@ describe('deriveOperationKeyBytes', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(key.length).toBe(32)
+    })
+
+    it('refuses a key label that is not in canonical form', async () => {
+        for (const keyLabel of ['Disk-Key', 'disk key', '']) {
+            await expect(
+                deriveOperationKeyBytes({
+                    userId: 'user-1',
+                    keyLabel,
+                    algorithm: 'A256GCM',
+                    primaryKey: TEST_PRIMARY_KEY,
+                })
+            ).rejects.toThrow()
+        }
     })
 
     it('is deterministic', async () => {
@@ -422,14 +493,14 @@ describe('deriveRequestEncKeyPair', () => {
         const params = { userId: 'user-1', primaryKey: TEST_PRIMARY_KEY }
         const kp1 = await deriveRequestEncKeyPair(params)
         const kp2 = await deriveRequestEncKeyPair(params)
-        expect(kp1.publicKeyJwk.x).toBe(kp2.publicKeyJwk.x)
-        expect(kp1.publicKeyJwk.y).toBe(kp2.publicKeyJwk.y)
+        expect(kp1.publicKeyB64).toBe(kp2.publicKeyB64)
+        expect(bytesToHex(kp1.secretKey)).toBe(bytesToHex(kp2.secretKey))
     })
 
     it('produces different keys for different users', async () => {
         const kp1 = await deriveRequestEncKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
         const kp2 = await deriveRequestEncKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
-        expect(kp1.publicKeyJwk.x).not.toBe(kp2.publicKeyJwk.x)
+        expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
     it('produces different keys for different primary keys', async () => {
@@ -438,86 +509,219 @@ describe('deriveRequestEncKeyPair', () => {
             userId: 'user-1',
             primaryKey: new Uint8Array(32).fill(0xcc),
         })
-        expect(kp1.publicKeyJwk.x).not.toBe(kp2.publicKeyJwk.x)
+        expect(kp1.publicKeyB64).not.toBe(kp2.publicKeyB64)
     })
 
-    it('returns a valid P-256 JWK', async () => {
-        const { publicKeyJwk } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
-        expect(publicKeyJwk.kty).toBe('EC')
-        expect(publicKeyJwk.crv).toBe('P-256')
-        expect(publicKeyJwk.x.length).toBeGreaterThan(0)
-        expect(publicKeyJwk.y.length).toBeGreaterThan(0)
-    })
-
-    it('private scalar is usable for ECDH against a peer', async () => {
-        const { scalar } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
-        expect(scalar).toBeInstanceOf(Uint8Array)
-        expect(scalar.length).toBe(32)
-
-        // Pair with a peer generated via noble and confirm getSharedSecret returns the expected 33-byte compressed shared point
-        const peer = p256.utils.randomSecretKey()
-        const peerPub = p256.getPublicKey(peer, false)
-        const shared = p256.getSharedSecret(scalar, peerPub)
-        expect(shared.length).toBe(33)
-    })
-})
-
-describe('deriveRequestEncMlkemKeyPair', () => {
-    it('is deterministic', async () => {
-        const params = { userId: 'user-1', primaryKey: TEST_PRIMARY_KEY }
-        const kp1 = await deriveRequestEncMlkemKeyPair(params)
-        const kp2 = await deriveRequestEncMlkemKeyPair(params)
-        expect(kp1.encapsulationKeyB64).toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('produces different keys for different primary keys', async () => {
-        const kp1 = await deriveRequestEncMlkemKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncMlkemKeyPair({
-            userId: 'user-1',
-            primaryKey: new Uint8Array(32).fill(0xcc),
-        })
-        expect(kp1.encapsulationKeyB64).not.toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('produces different keys for different users', async () => {
-        const kp1 = await deriveRequestEncMlkemKeyPair({ userId: 'user-1', primaryKey: TEST_PRIMARY_KEY })
-        const kp2 = await deriveRequestEncMlkemKeyPair({ userId: 'user-2', primaryKey: TEST_PRIMARY_KEY })
-        expect(kp1.encapsulationKeyB64).not.toBe(kp2.encapsulationKeyB64)
-    })
-
-    it('encapsulation key is 1184 bytes (ML-KEM-768)', async () => {
-        const { encapsulationKeyB64 } = await deriveRequestEncMlkemKeyPair({
+    it('returns a 32-byte seed and a 1665-byte MLKEM1024-P384 public key', async () => {
+        const { secretKey, publicKeyB64 } = await deriveRequestEncKeyPair({
             userId: 'u',
             primaryKey: TEST_PRIMARY_KEY,
         })
-        // base64url decode to check raw size
-        const raw = Uint8Array.from(atob(encapsulationKeyB64.replace(/-/g, '+').replace(/_/g, '/')), (c) =>
-            c.charCodeAt(0)
+        expect(secretKey.length).toBe(32)
+        expect(base64UrlToBytes(publicKeyB64).length).toBe(MLKEM1024_P384_PUBLIC_KEY_SIZE)
+        expect(bytesToBase64Url(ml_kem1024_p384.getPublicKey(secretKey))).toBe(publicKeyB64)
+    })
+})
+
+describe('decryptRequestPayload', () => {
+    async function encryptRequest(publicKeyB64: string, inner: object, aad: Uint8Array) {
+        const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(base64UrlToBytes(publicKeyB64))
+        const hkdfKey = await crypto.subtle.importKey('raw', sharedSecret, 'HKDF', false, ['deriveKey'])
+        const aesKey = await crypto.subtle.deriveKey(
+            {
+                name: 'HKDF',
+                hash: 'SHA-256',
+                salt: new Uint8Array(),
+                info: new TextEncoder().encode('revaulter/v2/request-enc'),
+            },
+            hkdfKey,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['encrypt']
         )
-        expect(raw.length).toBe(1184)
+        const nonce = crypto.getRandomValues(new Uint8Array(12))
+        const ciphertext = await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv: nonce, additionalData: aad as BufferSource },
+            aesKey,
+            new TextEncoder().encode(JSON.stringify(inner))
+        )
+        return {
+            kemCiphertext: bytesToBase64Url(cipherText),
+            nonce: bytesToBase64Url(nonce),
+            ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
+        }
+    }
+
+    const aad = new TextEncoder().encode('algorithm=A256GCM\nkeyLabel=disk-key\noperation=encrypt\nv=1')
+    const transportKey = bytesToBase64Url(ml_kem1024_p384.keygen().publicKey)
+
+    it('decrypts a request encrypted to the request key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        const inner = await decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+        expect(inner.value).toBe('aGVsbG8')
+        expect(inner.clientTransportKey).toBe(transportKey)
+
+        await expect(
+            decryptRequestPayload({ userId: 'other', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+        ).rejects.toThrow()
+        await expect(
+            decryptRequestPayload({
+                userId: 'u',
+                primaryKey: TEST_PRIMARY_KEY,
+                aad: new TextEncoder().encode('algorithm=A256GCM\nkeyLabel=disk-key\noperation=decrypt\nv=1'),
+                ...env,
+            })
+        ).rejects.toThrow()
+    })
+
+    it('rejects envelope fields of the wrong size', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+
+        await expect(
+            decryptRequestPayload({ ...params, ...env, kemCiphertext: bytesToBase64Url(new Uint8Array(1568)) })
+        ).rejects.toThrow(`KEM ciphertext must be ${MLKEM1024_P384_CIPHERTEXT_SIZE} bytes`)
+        await expect(
+            decryptRequestPayload({ ...params, ...env, nonce: bytesToBase64Url(new Uint8Array(16)) })
+        ).rejects.toThrow('nonce must be 12 bytes')
+        await expect(
+            decryptRequestPayload({ ...params, ...env, ciphertext: bytesToBase64Url(new Uint8Array(15)) })
+        ).rejects.toThrow('ciphertext must be at least 16 bytes')
+    })
+
+    it('rejects an invalid P-384 point in the KEM ciphertext', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+        const kemCiphertext = base64UrlToBytes(env.kemCiphertext)
+        kemCiphertext.fill(0, 1568)
+
+        await expect(
+            decryptRequestPayload({
+                userId: 'u',
+                primaryKey: TEST_PRIMARY_KEY,
+                aad,
+                ...env,
+                kemCiphertext: bytesToBase64Url(kemCiphertext),
+            })
+        ).rejects.toThrow()
+    })
+
+    it('rejects envelope fields that are not canonical base64url', async () => {
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        // A 12-byte nonce plus one character decodes to 12 bytes with a lenient decoder
+        await expect(decryptRequestPayload({ ...params, ...env, nonce: `${env.nonce}A` })).rejects.toThrow('base64url')
+        await expect(decryptRequestPayload({ ...params, ...env, nonce: `${env.nonce}==` })).rejects.toThrow('base64url')
+        await expect(
+            decryptRequestPayload({
+                ...params,
+                ...env,
+                kemCiphertext: `${env.kemCiphertext.slice(0, 10)}\n${env.kemCiphertext.slice(10)}`,
+            })
+        ).rejects.toThrow('base64url')
+    })
+
+    it('rejects an oversized ciphertext', async () => {
+        const params = { userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad }
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey: transportKey }, aad)
+
+        await expect(
+            decryptRequestPayload({
+                ...params,
+                ...env,
+                ciphertext: bytesToBase64Url(new Uint8Array(MAX_ENVELOPE_CIPHERTEXT_SIZE + 1)),
+            })
+        ).rejects.toThrow('cannot be larger than 300 KB')
+        await expect(
+            decryptRequestPayload({ ...params, ...env, ciphertext: 'A'.repeat(MAX_ENVELOPE_CIPHERTEXT_SIZE * 2) })
+        ).rejects.toThrow('cannot be larger than 300 KB')
+    })
+
+    it('rejects a request whose transport key is not a valid MLKEM1024-P384 key', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+
+        for (const [name, clientTransportKey] of Object.entries(invalidMlkem1024P384PublicKeys())) {
+            const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env }),
+                name
+            ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
+        }
+    })
+
+    it('rejects a request whose transport key is not canonical base64url', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const valid = base64UrlToBytes(transportKey)
+        const nonCanonical = [
+            `${transportKey.slice(0, 100)}\n${transportKey.slice(100)}`,
+            `${transportKey}==`,
+            btoa(String.fromCharCode(...valid)),
+        ]
+
+        for (const clientTransportKey of nonCanonical) {
+            const env = await encryptRequest(publicKeyB64, { value: 'aGVsbG8', clientTransportKey }, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+            ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
+        }
+    })
+
+    it('rejects a payload that does not have the expected shape', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const payloads: object[] = [
+            [],
+            { value: 'aGVsbG8' },
+            { value: 'aGVsbG8', clientTransportKey: 42 },
+            { value: 42, clientTransportKey: transportKey },
+            { value: 'aGVsbG8', nonce: {}, clientTransportKey: transportKey },
+            { value: 'aGVsbG8', clientTransportKey: transportKey, verificationCode: 123456 },
+        ]
+
+        for (const inner of payloads) {
+            const env = await encryptRequest(publicKeyB64, inner, aad)
+            await expect(
+                decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })
+            ).rejects.toThrow('Invalid request payload')
+        }
+    })
+
+    it('rejects a request whose transport key has the wrong size', async () => {
+        const { publicKeyB64 } = await deriveRequestEncKeyPair({ userId: 'u', primaryKey: TEST_PRIMARY_KEY })
+        const env = await encryptRequest(
+            publicKeyB64,
+            { value: 'aGVsbG8', clientTransportKey: bytesToBase64Url(new Uint8Array(1216)) },
+            aad
+        )
+
+        await expect(decryptRequestPayload({ userId: 'u', primaryKey: TEST_PRIMARY_KEY, aad, ...env })).rejects.toThrow(
+            'Invalid MLKEM1024-P384 public key'
+        )
+    })
+})
+
+describe('decodeMlkem1024P384PublicKey', () => {
+    it('accepts a valid key', () => {
+        const { publicKey } = ml_kem1024_p384.keygen()
+        expect(decodeMlkem1024P384PublicKey(bytesToBase64Url(publicKey))).toEqual(publicKey)
+    })
+
+    it('rejects keys that requests cannot be encrypted to', () => {
+        for (const [name, key] of Object.entries(invalidMlkem1024P384PublicKeys())) {
+            expect(() => decodeMlkem1024P384PublicKey(key), name).toThrow('Invalid MLKEM1024-P384 public key')
+        }
     })
 })
 
 describe('transport envelope encrypt/decrypt round-trip', () => {
-    /** Reconstructs the public JWK from a P-256 scalar so test code can hand it to encryptTransportEnvelope */
-    function publicJwkFromScalar(scalar: Uint8Array) {
-        const pub = p256.getPublicKey(scalar, false)
-        return {
-            kty: 'EC' as const,
-            crv: 'P-256' as const,
-            x: bytesToBase64Url(pub.subarray(1, 33)),
-            y: bytesToBase64Url(pub.subarray(33, 65)),
-        }
-    }
-
-    it('encrypts and decrypts with hybrid ECDH + ML-KEM', async () => {
-        // Simulate CLI: generate transport key pairs as raw scalar/public-key bytes
-        const ecdhScalar = p256.utils.randomSecretKey()
-
-        // ML-KEM key pair for transport
-        const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js')
-        const mlkemKP = ml_kem768.keygen(crypto.getRandomValues(new Uint8Array(64)))
-        const mlkemPubB64 = bytesToBase64Url(mlkemKP.publicKey)
+    it('encrypts and decrypts with MLKEM1024-P384', async () => {
+        // Simulate the CLI, which generates a new MLKEM1024-P384 transport key for each request
+        const transport = ml_kem1024_p384.keygen()
 
         const plaintext = new TextEncoder().encode('secret response data')
         const aad = new TextEncoder().encode('algorithm=A256GCM\noperation=encrypt\nstate=test-state\nv=1')
@@ -525,41 +729,48 @@ describe('transport envelope encrypt/decrypt round-trip', () => {
         // Browser encrypts the response envelope
         const envelope = await encryptTransportEnvelope(
             'test-state',
-            publicJwkFromScalar(ecdhScalar),
-            mlkemPubB64,
+            bytesToBase64Url(transport.publicKey),
             plaintext,
             aad
         )
 
-        expect(envelope.transportAlg).toBe('ecdh-p256+mlkem768+a256gcm')
-        expect(envelope.mlkemCiphertext).toBeTruthy()
-        expect(envelope.nonce).toBeTruthy()
+        expect(envelope.transportAlg).toBe(TRANSPORT_ALG)
+        expect(base64UrlToBytes(envelope.kemCiphertext).length).toBe(MLKEM1024_P384_CIPHERTEXT_SIZE)
+        expect(base64UrlToBytes(envelope.nonce).length).toBe(12)
         expect(envelope.ciphertext).toBeTruthy()
 
         // CLI decrypts the response envelope
-        const decrypted = await decryptTransportEnvelope('test-state', ecdhScalar, mlkemKP.secretKey, envelope, aad)
+        const decrypted = await decryptTransportEnvelope('test-state', transport.secretKey, envelope, aad)
 
         expect(new TextDecoder().decode(decrypted)).toBe('secret response data')
     })
 
     it('rejects envelope with wrong state', async () => {
-        const ecdhScalar = p256.utils.randomSecretKey()
-
-        const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js')
-        const mlkemKP = ml_kem768.keygen(crypto.getRandomValues(new Uint8Array(64)))
-        const mlkemPubB64 = bytesToBase64Url(mlkemKP.publicKey)
-
-        const plaintext = new TextEncoder().encode('data')
-
+        const transport = ml_kem1024_p384.keygen()
         const envelope = await encryptTransportEnvelope(
             'state-A',
-            publicJwkFromScalar(ecdhScalar),
-            mlkemPubB64,
-            plaintext
+            bytesToBase64Url(transport.publicKey),
+            new TextEncoder().encode('data')
         )
 
         // Decrypt with a different state — HKDF produces a different key, so decryption fails
-        await expect(decryptTransportEnvelope('state-B', ecdhScalar, mlkemKP.secretKey, envelope)).rejects.toThrow()
+        await expect(decryptTransportEnvelope('state-B', transport.secretKey, envelope)).rejects.toThrow()
+    })
+
+    it('rejects transport keys that are not MLKEM1024-P384 keys', async () => {
+        await expect(
+            encryptTransportEnvelope(
+                'state-A',
+                bytesToBase64Url(new Uint8Array(1568)),
+                new TextEncoder().encode('data')
+            )
+        ).rejects.toThrow('Invalid MLKEM1024-P384 public key')
+
+        const infinity = ml_kem1024_p384.keygen().publicKey
+        infinity.fill(0, 1568)
+        await expect(
+            encryptTransportEnvelope('state-A', bytesToBase64Url(infinity), new TextEncoder().encode('data'))
+        ).rejects.toThrow()
     })
 })
 
@@ -619,7 +830,7 @@ describe('deriveSigningKeyPair', () => {
             deriveSigningKeyPair({
                 userId: 'u',
                 keyLabel: 'k',
-                algorithm: 'ES384',
+                algorithm: 'RS256',
                 primaryKey: TEST_PRIMARY_KEY,
             })
         ).rejects.toThrow(/Unsupported signing algorithm/)
@@ -645,7 +856,7 @@ describe('deriveSigningKeyPair', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(es256.publicJwk.kty).toBe('EC')
-        expect(es256.publicJwk.crv).toBe('P-256')
+        expect((es256.publicJwk as V2EcSigningJwk).crv).toBe('P-256')
         expect((es256.publicJwk as Record<string, unknown>).d).toBeUndefined()
 
         const ed25519Key = await deriveSigningKeyPair({
@@ -655,12 +866,12 @@ describe('deriveSigningKeyPair', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(ed25519Key.publicJwk.kty).toBe('OKP')
-        expect(ed25519Key.publicJwk.crv).toBe('Ed25519')
+        expect((ed25519Key.publicJwk as V2Ed25519SigningJwk).crv).toBe('Ed25519')
         expect((ed25519Key.publicJwk as Record<string, unknown>).d).toBeUndefined()
     })
 })
 
-describe('signDigestEs256', () => {
+describe('signDigestEcdsa', () => {
     /** Reconstructs the uncompressed P-256 public key bytes (0x04 || X || Y) from the public JWK */
     function publicKeyBytesFromJwk(jwk: { x: string; y: string }): Uint8Array {
         const x = base64UrlToBytes(jwk.x)
@@ -681,7 +892,7 @@ describe('signDigestEs256', () => {
         })
         const digest = new Uint8Array(32)
         crypto.getRandomValues(digest)
-        const sig = await signDigestEs256(secretKey, digest)
+        const sig = await signDigestEcdsa('ES256', secretKey, digest)
         expect(sig).toBeInstanceOf(Uint8Array)
         expect(sig.length).toBe(64)
         expect(publicJwk.kty).toBe('EC')
@@ -704,7 +915,7 @@ describe('signDigestEs256', () => {
         })
         const digest = new Uint8Array(32)
         crypto.getRandomValues(digest)
-        const sig = await signDigestEs256(secretKey, digest)
+        const sig = await signDigestEcdsa('ES256', secretKey, digest)
         expect(publicJwk.kty).toBe('EC')
         if (publicJwk.kty !== 'EC') {
             throw new Error('expected EC signing key')
@@ -725,8 +936,84 @@ describe('signDigestEs256', () => {
             algorithm: 'ES256',
             primaryKey: TEST_PRIMARY_KEY,
         })
-        await expect(signDigestEs256(secretKey, new Uint8Array(31))).rejects.toThrow(/32-byte digest/)
-        await expect(signDigestEs256(secretKey, new Uint8Array(33))).rejects.toThrow(/32-byte digest/)
+        await expect(signDigestEcdsa('ES256', secretKey, new Uint8Array(31))).rejects.toThrow(/32-byte digest/)
+        await expect(signDigestEcdsa('ES256', secretKey, new Uint8Array(33))).rejects.toThrow(/32-byte digest/)
+    })
+
+    const ecdsaCases: {
+        algorithm: V2EcdsaSigningAlgorithm
+        curve: typeof p384 | typeof p521
+        crv: string
+        hash: string
+        digestSize: number
+        coordinateSize: number
+    }[] = [
+        { algorithm: 'ES384', curve: p384, crv: 'P-384', hash: 'SHA-384', digestSize: 48, coordinateSize: 48 },
+        { algorithm: 'ES512', curve: p521, crv: 'P-521', hash: 'SHA-512', digestSize: 64, coordinateSize: 66 },
+    ]
+
+    it.each(ecdsaCases)(
+        '$algorithm signs a $digestSize-byte digest with a deterministic, low-S signature on $crv',
+        async ({ algorithm, curve, crv, hash, digestSize, coordinateSize }) => {
+            const { secretKey, publicJwk } = await deriveSigningKeyPair({
+                userId: 'u',
+                keyLabel: 'k',
+                algorithm,
+                primaryKey: TEST_PRIMARY_KEY,
+            })
+            expect(secretKey.length).toBe(coordinateSize)
+            if (publicJwk.kty !== 'EC') {
+                throw new Error('expected EC signing key')
+            }
+            expect(publicJwk.crv).toBe(crv)
+            expect(base64UrlToBytes(publicJwk.x).length).toBe(coordinateSize)
+            expect(base64UrlToBytes(publicJwk.y).length).toBe(coordinateSize)
+
+            const message = new TextEncoder().encode('the message to sign')
+            const digest = new Uint8Array(await crypto.subtle.digest(hash, message as BufferSource))
+            expect(digest.length).toBe(digestSize)
+
+            const sig = await signDigestEcdsa(algorithm, secretKey, digest)
+            expect(sig.length).toBe(2 * coordinateSize)
+            expect(await signDigestEcdsa(algorithm, secretKey, digest)).toEqual(sig)
+
+            // noble's verify rejects high-S signatures by default, so this also checks the signature is low-S
+            const pubBytes = new Uint8Array(1 + 2 * coordinateSize)
+            pubBytes[0] = 0x04
+            pubBytes.set(base64UrlToBytes(publicJwk.x), 1)
+            pubBytes.set(base64UrlToBytes(publicJwk.y), 1 + coordinateSize)
+            expect(curve.verify(sig, digest, pubBytes, { prehash: false, format: 'compact' })).toBe(true)
+
+            // WebCrypto verifies the same signature over the message, as a JWS verifier would
+            const pub = await crypto.subtle.importKey(
+                'jwk',
+                { ...publicJwk, ext: true } as JsonWebKey,
+                { name: 'ECDSA', namedCurve: crv },
+                false,
+                ['verify']
+            )
+            expect(
+                await crypto.subtle.verify({ name: 'ECDSA', hash }, pub, sig as BufferSource, message as BufferSource)
+            ).toBe(true)
+
+            await expect(signDigestEcdsa(algorithm, secretKey, new Uint8Array(32))).rejects.toThrow(
+                new RegExp(`${digestSize}-byte digest`)
+            )
+        }
+    )
+
+    it('derives a different key for each ECDSA algorithm', async () => {
+        const thumbprints = new Set<string>()
+        for (const algorithm of ['ES256', 'ES384', 'ES512']) {
+            const { publicJwk } = await deriveSigningKeyPair({
+                userId: 'u',
+                keyLabel: 'k',
+                algorithm,
+                primaryKey: TEST_PRIMARY_KEY,
+            })
+            thumbprints.add(await computeSigningKeyThumbprint(publicJwk))
+        }
+        expect(thumbprints.size).toBe(3)
     })
 })
 
@@ -742,7 +1029,7 @@ describe('signMessageEd25519', () => {
         const sig = await signMessageEd25519(secretKey, msg)
         expect(sig.length).toBe(64)
         expect(sig).toStrictEqual(ed25519.sign(msg, secretKey))
-        expect(ed25519.verify(sig, msg, base64UrlToBytes(publicJwk.x))).toBe(true)
+        expect(ed25519.verify(sig, msg, base64UrlToBytes((publicJwk as V2Ed25519SigningJwk).x))).toBe(true)
     })
 })
 
@@ -759,7 +1046,7 @@ describe('signDigestEd25519ph', () => {
         const sig = await signDigestEd25519ph(secretKey, digest)
         expect(sig.length).toBe(64)
         expect(sig).toStrictEqual(ed25519ph.sign(msg, secretKey))
-        expect(ed25519ph.verify(sig, msg, base64UrlToBytes(publicJwk.x))).toBe(true)
+        expect(ed25519ph.verify(sig, msg, base64UrlToBytes((publicJwk as V2Ed25519SigningJwk).x))).toBe(true)
     })
 
     it('rejects digests that are not 64 bytes', async () => {
@@ -862,6 +1149,42 @@ describe('signingJwkToPem', () => {
         expect(reJwk.y).toBe(publicJwk.y)
     })
 
+    it.each([
+        { algorithm: 'ES384', crv: 'P-384' },
+        { algorithm: 'ES512', crv: 'P-521' },
+    ])('round-trips an $algorithm key through SPKI', async ({ algorithm, crv }) => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm,
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+        const pem = await signingJwkToPem(publicJwk)
+
+        const body = pem.replace('-----BEGIN PUBLIC KEY-----\n', '').replace('-----END PUBLIC KEY-----\n', '')
+        const der = Uint8Array.from(atob(body.replaceAll('\n', '')), (c) => c.charCodeAt(0))
+        const pub = await crypto.subtle.importKey(
+            'spki',
+            der as BufferSource,
+            { name: 'ECDSA', namedCurve: crv },
+            true,
+            ['verify']
+        )
+        const reJwk = (await crypto.subtle.exportKey('jwk', pub)) as JsonWebKey
+        expect(reJwk.crv).toBe(crv)
+        expect(reJwk.x).toBe(publicJwk.x)
+        expect(reJwk.y).toBe(publicJwk.y)
+    })
+
+    it('rejects an EC JWK on a curve no signing algorithm uses', async () => {
+        await expect(
+            signingJwkToPem({ kty: 'EC', crv: 'P-192', x: 'AA', y: 'AA' } as unknown as V2EcSigningJwk)
+        ).rejects.toThrow(/Unsupported EC curve/)
+    })
+
     it('serializes an Ed25519 public JWK as PKIX PEM', async () => {
         const { publicJwk } = await deriveSigningKeyPair({
             userId: 'u',
@@ -912,6 +1235,44 @@ describe('signingJwkToSshPublicKey', () => {
         expect(offset).toBe(blob.length)
     })
 
+    it.each([
+        { algorithm: 'ES384', keyType: 'ecdsa-sha2-nistp384', curve: 'nistp384', coordinateSize: 48 },
+        { algorithm: 'ES512', keyType: 'ecdsa-sha2-nistp521', curve: 'nistp521', coordinateSize: 66 },
+    ])('serializes an $algorithm JWK as $keyType', async ({ algorithm, keyType, curve, coordinateSize }) => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm,
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+        const ssh = signingJwkToSshPublicKey(publicJwk, `k-${algorithm}`)
+        const parts = ssh.trim().split(' ')
+        expect(parts).toHaveLength(3)
+        expect(parts[0]).toBe(keyType)
+
+        const blob = Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0))
+        let offset = 0
+        const readString = () => {
+            const len = (blob[offset] << 24) | (blob[offset + 1] << 16) | (blob[offset + 2] << 8) | blob[offset + 3]
+            offset += 4
+            const out = blob.slice(offset, offset + len)
+            offset += len
+            return out
+        }
+
+        expect(new TextDecoder().decode(readString())).toBe(keyType)
+        expect(new TextDecoder().decode(readString())).toBe(curve)
+        const point = readString()
+        expect(point.length).toBe(1 + 2 * coordinateSize)
+        expect(point[0]).toBe(0x04)
+        expect(bytesToBase64Url(point.slice(1, 1 + coordinateSize))).toBe(publicJwk.x)
+        expect(bytesToBase64Url(point.slice(1 + coordinateSize))).toBe(publicJwk.y)
+        expect(offset).toBe(blob.length)
+    })
+
     it('serializes an Ed25519 JWK as an OpenSSH authorized_keys line', async () => {
         const { publicJwk } = await deriveSigningKeyPair({
             userId: 'u',
@@ -924,5 +1285,28 @@ describe('signingJwkToSshPublicKey', () => {
         expect(parts).toHaveLength(3)
         expect(parts[0]).toBe('ssh-ed25519')
         expect(parts[2]).toBe('k-Ed25519')
+    })
+
+    it('rejects off-curve or unpadded EC JWKs and line breaks in SSH comments', async () => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm: 'ES512',
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+
+        expect(() => signingJwkToSshPublicKey(publicJwk, 'bad\ncomment')).toThrow(/line breaks/)
+        expect(() => signingJwkToSshPublicKey(publicJwk, 'bad\rcomment')).toThrow(/line breaks/)
+
+        // 65-byte unpadded P-521 coordinate must be rejected
+        const shortX = bytesToBase64Url(new Uint8Array(65))
+        expect(() => signingJwkToSshPublicKey({ ...publicJwk, x: shortX })).toThrow(/Invalid P-521 public JWK/)
+
+        // 66-byte coordinate >= field prime (top byte 0xff) or off-curve point must be rejected
+        const outOfRangeX = bytesToBase64Url(new Uint8Array(66).fill(0xff))
+        expect(() => signingJwkToSshPublicKey({ ...publicJwk, x: outOfRangeX })).toThrow(/Invalid P-521 public JWK/)
     })
 })

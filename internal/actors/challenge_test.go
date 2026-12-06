@@ -16,6 +16,15 @@ func TestChallengeActorID(t *testing.T) {
 		assert.Equal(t, "login:abc", id)
 	})
 
+	t.Run("device login challenges are keyed by their ID", func(t *testing.T) {
+		id, err := challengeActorID(ChallengeKindDeviceLogin, "abc", "")
+		require.NoError(t, err)
+		assert.Equal(t, "device-login:abc", id)
+
+		_, err = challengeActorID(ChallengeKindDeviceLogin, "a/b", "")
+		require.ErrorIs(t, err, ErrInvalidChallenge)
+	})
+
 	t.Run("add-credential challenges are keyed by the user", func(t *testing.T) {
 		id, err := challengeActorID(ChallengeKindAddCredential, "abc", "user-1")
 		require.NoError(t, err)
@@ -31,6 +40,15 @@ func TestChallengeActorID(t *testing.T) {
 
 	t.Run("add-credential challenges require a user", func(t *testing.T) {
 		_, err := challengeActorID(ChallengeKindAddCredential, "abc", "")
+		require.Error(t, err)
+	})
+
+	t.Run("reauth challenges are keyed by the user", func(t *testing.T) {
+		id, err := challengeActorID(ChallengeKindReauth, "abc", "user-1")
+		require.NoError(t, err)
+		assert.Equal(t, "reauth:user-1", id)
+
+		_, err = challengeActorID(ChallengeKindReauth, "abc", "")
 		require.Error(t, err)
 	})
 
@@ -54,6 +72,18 @@ func TestChallengeActor(t *testing.T) {
 
 		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindLogin, challengeID, "")
 		require.ErrorIs(t, err, ErrInvalidChallenge)
+	})
+
+	t.Run("device login challenge can't be used for a passkey sign-in", func(t *testing.T) {
+		challengeID, err := h.BeginChallenge(t.Context(), ChallengeKindDeviceLogin, "", time.Now().Add(time.Minute), []byte(`{"challenge":"d1"}`))
+		require.NoError(t, err)
+
+		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindLogin, challengeID, "")
+		require.ErrorIs(t, err, ErrInvalidChallenge)
+
+		payload, err := h.ConsumeChallenge(t.Context(), ChallengeKindDeviceLogin, challengeID, "")
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"challenge":"d1"}`, string(payload))
 	})
 
 	t.Run("unknown and invalid challenges", func(t *testing.T) {
@@ -120,6 +150,38 @@ func TestChallengeActor(t *testing.T) {
 		payload, err := h.ConsumeChallenge(t.Context(), ChallengeKindAddCredential, second, userID)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"n":2}`, string(payload))
+	})
+
+	t.Run("reauth challenge is separate from the add-credential challenge", func(t *testing.T) {
+		const userID = "user-reauth"
+
+		addCredentialID, err := h.BeginChallenge(t.Context(), ChallengeKindAddCredential, userID, time.Now().Add(time.Minute), []byte(`{"n":1}`))
+		require.NoError(t, err)
+		reauthID, err := h.BeginChallenge(t.Context(), ChallengeKindReauth, userID, time.Now().Add(time.Minute), []byte(`{"n":2}`))
+		require.NoError(t, err)
+
+		// A reauth challenge doesn't count as a pending passkey registration
+		pending, err := h.HasPendingAddCredentialChallenge(t.Context(), userID)
+		require.NoError(t, err)
+		assert.True(t, pending)
+
+		// The ID of one kind can't be consumed as the other
+		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindAddCredential, reauthID, userID)
+		require.ErrorIs(t, err, ErrInvalidChallenge)
+		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindReauth, addCredentialID, userID)
+		require.ErrorIs(t, err, ErrInvalidChallenge)
+
+		// Another user can't consume it
+		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindReauth, reauthID, "user-other")
+		require.ErrorIs(t, err, ErrInvalidChallenge)
+
+		payload, err := h.ConsumeChallenge(t.Context(), ChallengeKindReauth, reauthID, userID)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"n":2}`, string(payload))
+
+		// It can be used once only
+		_, err = h.ConsumeChallenge(t.Context(), ChallengeKindReauth, reauthID, userID)
+		require.ErrorIs(t, err, ErrInvalidChallenge)
 	})
 
 	t.Run("expired add-credential challenge isn't pending", func(t *testing.T) {

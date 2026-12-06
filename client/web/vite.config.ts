@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
 
     // Additional plugins, which may not always be used
     const additionalPlugins = []
-    const libChunkPattern = /[\\/]node_modules[\\/](svelte|date-fns)[\\/]/
+    const libChunkPattern = /[\\/]node_modules[\\/](svelte|svelte-spa-router|regexparam|date-fns)[\\/]/
     const cryptoChunkPattern =
         /[\\/]node_modules[\\/](@noble\/(curves|post-quantum)|@awasm\/noble|arraybuffer-encoding)[\\/]/
 
@@ -22,6 +22,20 @@ export default defineConfig(({ mode }) => {
     // In "analyze" mode, add the analyzer plugin
     if (mode == 'analyze') {
         additionalPlugins.push(analyzer())
+    }
+
+    // Emit a marker file so scripts/build-binaries.sh rejects e2e builds (must match E2E_WEB_CLIENT_MARKER)
+    if (isE2E) {
+        additionalPlugins.push({
+            name: 'e2e-build-marker',
+            generateBundle() {
+                this.emitFile({
+                    type: 'asset',
+                    fileName: 'e2e-build.txt',
+                    source: 'REVAULTER_E2E_WEB_CLIENT_BUILD: this web client was built for the e2e tests and must not be released\n',
+                })
+            },
+        })
     }
 
     // Argon2id cost baked into the bundle at build time
@@ -38,20 +52,10 @@ export default defineConfig(({ mode }) => {
             svelte(),
             tailwindcss(),
             VitePWA({
-                registerType: 'autoUpdate',
-                workbox: {
-                    // Include the compiled files and assets
-                    globPatterns: ['**/*.{js,css,html,svg,png,ico,woff,woff2}'],
-                    globIgnores: ['**/*.map', '**/manifest*.json', '**/*.LICENSE.txt'],
-                    // Inline the Workbox runtime into the sw.js file
-                    inlineWorkboxRuntime: true,
-                    // Disable navigation fallback so SW only serves exact precached URLs
-                    navigateFallback: null,
-                    // No runtime caching - only serve precached assets
-                    runtimeCaching: [],
-                    // Clean up old caches from previous versions
-                    cleanupOutdatedCaches: true,
-                },
+                // Keep the installable web manifest, and generate a self-unregistering sw.js to clear legacy service workers
+                selfDestroying: true,
+                // Skip registration for new visitors; browsers with an older sw.js still poll it for updates
+                injectRegister: false,
                 manifest: {
                     name: 'Revaulter',
                     short_name: 'Revaulter',

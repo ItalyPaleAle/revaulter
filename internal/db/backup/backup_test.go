@@ -45,14 +45,11 @@ const (
 // canonicalFixture builds the canonical fixture used by the round-trip tests
 //
 // The values are chosen to exercise every supported columnKind: text, bool, uuid, json (jsonb on Postgres), int64, and nullable columns
-//
-// SchemaLevel must match the count of embedded migrations
-// If a new migration is added under internal/db/migrations, bump this value
 func canonicalFixture() fixtureBackup {
 	const ts = int64(1700000000)
 
 	return fixtureBackup{
-		SchemaLevel: 5,
+		SchemaLevel: latestSchemaLevel,
 		Tables: []fixtureTable{
 			tableFixture("v2_audit_events", [][]any{
 				{fxAuditID1, ts, "auth.login.finish", "success", "session", fxUserAID, fxUserAID, nil, nil, fxRequestID, "http-1", "127.0.0.1", "ua/1.0", `{"flow":"webauthn"}`},
@@ -62,23 +59,27 @@ func canonicalFixture() fixtureBackup {
 				{"some_setting", "some-value", "etag-1"},
 			}),
 			tableFixture("v2_users", [][]any{
-				{fxUserAID, "Alice", "active", "wa-A", "rk-A", "ecdh-A", "mlkem-A", "es384-A", "mldsa-A", "sig-es-A", "sig-mldsa-A", int64(1), "10.0.0.0/8", true, ts, ts, int64(1), true, true, `[{"id":"oidc-1","issuer":"https://token.actions.githubusercontent.com","audience":"https://revaulter.example.com","subject":"repo:example/app:*","createdAt":1700000000}]`},
-				{fxUserBID, "Bob", "active", "wa-B", "rk-B", "", "", "", "", "", "", int64(2), "", false, ts - 100, ts - 50, int64(2), true, false, `[]`},
+				{fxUserAID, "Alice", "active", "wa-A", "rk-A", "es384-A", "mldsa-A", "sig-es-A", "sig-mldsa-A", int64(1), "10.0.0.0/8", true, ts, ts, int64(1), true, true, `[{"id":"oidc-1","issuer":"https://token.actions.githubusercontent.com","audience":"https://revaulter.example.com","subject":"repo:example/app:*","createdAt":1700000000}]`, "request-enc-A"},
+				{fxUserBID, "Bob", "active", "wa-B", "rk-B", "", "", "", "", int64(2), "", false, ts - 100, ts - 50, int64(2), true, false, `[]`, ""},
 			}),
 			tableFixture("v2_published_signing_keys", [][]any{
-				{fxSigningID, fxUserAID, "ES384", "label-1", `{"jwk":1}`, "PEMDATA", true, "pub-payload", "pub-sig-es", "pub-sig-mldsa", ts, ts},
+				{fxSigningID, fxUserAID, "ES384", "label-1", `{"jwk":1}`, "PEMDATA", true, "pub-payload", "pub-sig-es", "pub-sig-mldsa", ts, ts, true},
 			}),
 			tableFixture("v2_user_credentials", [][]any{
-				{fxCredAID, fxUserAID, "raw-cred-id", "Cred-A", "pubkey-blob", int64(7), "wpk", "wak", "att-payload", "att-sig-es", "att-sig-mldsa", int64(1), ts, ts + 10},
+				{fxCredAID, fxUserAID, "raw-cred-id", "Cred-A", "pubkey-blob", int64(7), "wpk", "wak", "att-payload", "att-sig-es", "att-sig-mldsa", int64(1), ts, ts + 10, "passkey"},
 			}),
 		},
 	}
 }
 
-// tableFixture builds a fixtureTable, validating that each row has one value per column in the spec
 func tableFixture(name string, rows [][]any) fixtureTable {
+	return tableFixtureAtLevel(latestSchemaLevel, name, rows)
+}
+
+// tableFixtureAtLevel builds a fixtureTable for level and checks each row's column count
+func tableFixtureAtLevel(level int, name string, rows [][]any) fixtureTable {
 	var spec tableSpec
-	for _, s := range backupTables {
+	for _, s := range tablesAtLevel(level) {
 		if s.name == name {
 			spec = s
 			break
@@ -300,13 +301,14 @@ func sortRows(rows [][]any) [][]any {
 func requireRowsEqual(t *testing.T, table string, columns []string, exp [][]any, act [][]any) {
 	t.Helper()
 
-	idx := slices.IndexFunc(backupTables, func(spec tableSpec) bool {
+	tables := tablesAtLevel(latestSchemaLevel)
+	idx := slices.IndexFunc(tables, func(spec tableSpec) bool {
 		return spec.name == table
 	})
 	require.GreaterOrEqual(t, idx, 0, "table %q has no backup spec", table)
 
-	isJSON := make(map[string]bool, len(backupTables[idx].columns))
-	for _, c := range backupTables[idx].columns {
+	isJSON := make(map[string]bool, len(tables[idx].columns))
+	for _, c := range tables[idx].columns {
 		isJSON[c.name] = c.kind == colKindJSON
 	}
 
@@ -336,7 +338,7 @@ func requireRowsEqual(t *testing.T, table string, columns []string, exp [][]any,
 
 // TestBackupSkipsTheAuditShippingKey verifies the backup format carries neither backend's audit stream shipping key
 func TestBackupSkipsTheAuditShippingKey(t *testing.T) {
-	for _, spec := range backupTables {
+	for _, spec := range tableHistory {
 		if spec.name != "v2_audit_events" {
 			continue
 		}
@@ -349,8 +351,9 @@ func TestBackupSkipsTheAuditShippingKey(t *testing.T) {
 
 // TestBackupIncludesTheKVTable verifies v2_kv is backed up, with only the audit stream cursor row left out
 func TestBackupIncludesTheKVTable(t *testing.T) {
-	names := make([]string, 0, len(backupTables))
-	for _, spec := range backupTables {
+	tables := tablesAtLevel(latestSchemaLevel)
+	names := make([]string, 0, len(tables))
+	for _, spec := range tables {
 		names = append(names, spec.name)
 	}
 	require.Contains(t, names, "v2_kv")
@@ -577,4 +580,202 @@ func newPostgresTestDB(t *testing.T) *db.DB {
 	})
 
 	return conn
+}
+
+// fixtureRow builds an ordered row slice for table at level from values, requiring every column
+func fixtureRow(t *testing.T, level int, table string, values map[string]any) []any {
+	t.Helper()
+
+	idx := slices.IndexFunc(tablesAtLevel(level), func(spec tableSpec) bool {
+		return spec.name == table
+	})
+	require.GreaterOrEqual(t, idx, 0, "table %q doesn't exist at level %d", table, level)
+	spec := tablesAtLevel(level)[idx]
+	require.Len(t, values, len(spec.columns), "values for %q at level %d", table, level)
+
+	row := make([]any, len(spec.columns))
+	for i, c := range spec.columns {
+		v, ok := values[c.name]
+		require.True(t, ok, "missing value for %s.%s", table, c.name)
+		row[i] = v
+	}
+	return row
+}
+
+func TestRestoreBackupFromBeforeAMigrationThatDropsColumns_SQLite(t *testing.T) {
+	runRestoreBeforeDroppedColumns(t, newSQLiteTestDB(t))
+}
+
+func TestRestoreBackupFromBeforeAMigrationThatDropsColumns_Postgres(t *testing.T) {
+	runRestoreBeforeDroppedColumns(t, newPostgresTestDB(t))
+}
+
+// runRestoreBeforeDroppedColumns tests restoring a level-6 backup whose columns are dropped by migration 7
+func runRestoreBeforeDroppedColumns(t *testing.T, conn *db.DB) {
+	t.Helper()
+
+	const level = 6
+	const ts = int64(1700000000)
+	fixture := fixtureBackup{
+		SchemaLevel: level,
+		Tables: []fixtureTable{
+			tableFixtureAtLevel(level, "v2_users", [][]any{
+				fixtureRow(t, level, "v2_users", map[string]any{
+					"id":                              fxUserAID,
+					"display_name":                    "Alice",
+					"status":                          "active",
+					"webauthn_user_id":                "wa-A",
+					"request_key":                     "rk-A",
+					"request_enc_ecdh_pubkey":         "ecdh-A",
+					"request_enc_mlkem_pubkey":        "mlkem-A",
+					"anchor_es384_public_key":         "es384-A",
+					"anchor_mldsa87_public_key":       "mldsa-A",
+					"pubkey_bundle_signature_es384":   "sig-es-A",
+					"pubkey_bundle_signature_mldsa87": "sig-mldsa-A",
+					"wrapped_key_epoch":               int64(1),
+					"allowed_ips":                     "",
+					"ready":                           true,
+					"created_at":                      ts,
+					"updated_at":                      ts,
+					"pubkey_bundle_version":           int64(2),
+					"request_key_enabled":             true,
+					"request_oidc_enabled":            false,
+					"request_oidc":                    `[]`,
+				}),
+			}),
+		},
+	}
+
+	var fixtureBytes bytes.Buffer
+	err := writeFixture(&fixtureBytes, fixture)
+	require.NoError(t, err)
+	err = Restore(t.Context(), conn, &fixtureBytes)
+	require.NoError(t, err)
+
+	// The database is at the backup's level, with the old columns and their values
+	var ecdh, mlkem string
+	err = conn.QueryRow(t.Context(), `SELECT request_enc_ecdh_pubkey, request_enc_mlkem_pubkey FROM v2_users WHERE id = $1`, fxUserAID).Scan(&ecdh, &mlkem)
+	require.NoError(t, err)
+	require.Equal(t, "ecdh-A", ecdh)
+	require.Equal(t, "mlkem-A", mlkem)
+
+	// The application applies the remaining migrations on its next startup
+	err = db.RunMigrations(t.Context(), conn, nil)
+	require.NoError(t, err)
+
+	user, err := conn.AuthStore().GetUserByID(t.Context(), fxUserAID)
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	require.Equal(t, "Alice", user.DisplayName)
+	require.Equal(t, "es384-A", user.AnchorEs384PublicKey)
+	require.Empty(t, user.RequestEncPubkey)
+	require.Empty(t, user.PubkeyBundleSignatureEs384)
+	require.EqualValues(t, 0, user.PubkeyBundleVersion)
+
+	//nolint:rowserrcheck,sqlclosecheck
+	_, err = conn.Query(t.Context(), `SELECT request_enc_ecdh_pubkey FROM v2_users`)
+	require.Error(t, err, "migration 7 drops the old request key columns")
+}
+
+func TestBackupRefusesANewerSchema(t *testing.T) {
+	conn := newSQLiteTestDB(t)
+	err := db.RunMigrations(t.Context(), conn, nil)
+	require.NoError(t, err)
+
+	// A newer binary migrated the database further
+	_, err = conn.Exec(t.Context(), `UPDATE `+metadataTableName+` SET value = '99' WHERE key = '`+metadataKeyMigrations+`'`)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	err = Backup(t.Context(), conn.DatabaseConn, &buf)
+	require.ErrorContains(t, err, "only knows up to level")
+}
+
+func TestTableHistoryMatchesTheMigrations_SQLite(t *testing.T) {
+	runTableHistoryMatchesMigrations(t, newSQLiteTestDB)
+}
+
+func TestTableHistoryMatchesTheMigrations_Postgres(t *testing.T) {
+	runTableHistoryMatchesMigrations(t, newPostgresTestDB)
+}
+
+// runTableHistoryMatchesMigrations checks tables_gen.go against the migrated schema at each level
+func runTableHistoryMatchesMigrations(t *testing.T, newDB func(t *testing.T) *db.DB) {
+	t.Helper()
+
+	// These mirror skipTables and skipColumns in gen/main.go, plus the migrations metadata table
+	skipTables := map[string]bool{metadataTableName: true, "v2_request_payloads": true}
+	skipColumns := map[string]bool{"v2_audit_events.seq": true, "v2_audit_events.xact_id": true}
+
+	for level := 1; level <= latestSchemaLevel; level++ {
+		t.Run(fmt.Sprintf("level %d", level), func(t *testing.T) {
+			conn := newDB(t)
+			err := db.RunMigrationsUpTo(t.Context(), conn, nil, level)
+			require.NoError(t, err)
+
+			expected := make(map[string][]string)
+			for _, spec := range tablesAtLevel(level) {
+				names := spec.columnNames()
+				slices.Sort(names)
+				expected[spec.name] = names
+			}
+
+			actual := make(map[string][]string)
+			for _, table := range listTestTables(t, conn) {
+				if skipTables[table] {
+					continue
+				}
+				var names []string
+				for _, col := range listTestColumns(t, conn, table) {
+					if !skipColumns[table+"."+col] {
+						names = append(names, col)
+					}
+				}
+				slices.Sort(names)
+				actual[table] = names
+			}
+
+			require.Equal(t, expected, actual, "run go generate ./internal/db/backup/ to update tables_gen.go")
+		})
+	}
+}
+
+func listTestTables(t *testing.T, conn *db.DB) []string {
+	t.Helper()
+
+	query := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
+	if conn.Kind() == db.BackendPostgres {
+		query = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()`
+	}
+
+	return queryTestStrings(t, conn, query)
+}
+
+func listTestColumns(t *testing.T, conn *db.DB, table string) []string {
+	t.Helper()
+
+	if conn.Kind() == db.BackendPostgres {
+		return queryTestStrings(t, conn, `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`, table)
+	}
+	return queryTestStrings(t, conn, `SELECT name FROM pragma_table_info($1)`, table)
+}
+
+func queryTestStrings(t *testing.T, conn *db.DB, query string, args ...any) []string {
+	t.Helper()
+
+	rows, err := conn.Query(t.Context(), query, args...)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var s string
+		err = rows.Scan(&s)
+		require.NoError(t, err)
+		out = append(out, s)
+	}
+	err = rows.Err()
+	require.NoError(t, err)
+
+	return out
 }

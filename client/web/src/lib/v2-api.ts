@@ -1,7 +1,7 @@
 import ndjson from '$lib/ndjson'
 import { Request, ResponseNotOkError } from '$lib/request'
+import { RequestQueue } from '$lib/request-queue'
 import type {
-    EcP256PublicJwk,
     V2AddCredentialBeginResponse,
     V2AuditEventsResponse,
     V2AuthSessionInfo,
@@ -9,7 +9,11 @@ import type {
     V2LoginBeginResponse,
     V2LoginFinishResponse,
     V2PendingRequestItem,
+    V2PubkeyBundle,
     V2PublishedSigningKey,
+    V2ReauthAction,
+    V2ReauthAssertion,
+    V2ReauthBeginResponse,
     V2RegisterBeginResponse,
     V2RequestAuthMethods,
     V2RequestDetail,
@@ -53,14 +57,10 @@ export async function v2LoginFinish(args: { challengeId: string; credential: unk
     return res.data
 }
 
-/**
- * Finalizes the signup by storing the transport pubkeys, the wrapped primary key,
- * the user's long-lived hybrid anchor pubkeys + self-signatures over the pubkey
- * bundle, and the first credential's wrapped anchor + hybrid attestation.
- */
+/** Finalizes signup by storing the user's wrapped keys, anchor, signed pubkey bundle, and first-credential attestation */
 export async function v2FinalizeSignup(args: {
-    requestEncEcdhPubkey: EcP256PublicJwk
-    requestEncMlkemPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     wrappedPrimaryKey?: string
     anchorEs384PublicKey: string
     anchorMldsa87PublicKey: string
@@ -73,8 +73,8 @@ export async function v2FinalizeSignup(args: {
     attestationSignatureMldsa87: string
 }) {
     const body: Record<string, unknown> = {
-        requestEncEcdhPubkey: args.requestEncEcdhPubkey,
-        requestEncMlkemPubkey: args.requestEncMlkemPubkey,
+        requestEncAlg: args.requestEncAlg,
+        requestEncPubkey: args.requestEncPubkey,
         anchorEs384PublicKey: args.anchorEs384PublicKey,
         anchorMldsa87PublicKey: args.anchorMldsa87PublicKey,
         pubkeyBundleSignatureEs384: args.pubkeyBundleSignatureEs384,
@@ -94,53 +94,64 @@ export async function v2FinalizeSignup(args: {
     return res.data
 }
 
+/** Starts the passkey assertion that confirms a sensitive action */
+export async function v2ReauthBegin(action: V2ReauthAction) {
+    const res = await Request<V2ReauthBeginResponse>('/v2/auth/reauth/begin', {
+        postData: { action },
+    })
+    return res.data
+}
+
 /** Updates the currently signed-in user's allowed IP allowlist */
-export async function v2SetAllowedIPs(allowedIps: string[]) {
+export async function v2SetAllowedIPs(allowedIps: string[], reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; allowedIps: string[] }>('/v2/auth/allowed-ips', {
-        postData: { allowedIps },
+        postData: { allowedIps, reauth },
     })
     return res.data
 }
 
 /** Regenerates the currently signed-in user's request key */
-export async function v2RegenerateRequestKey() {
+export async function v2RegenerateRequestKey(reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; requestKey: string }>('/v2/auth/regenerate-request-key', {
-        method: 'POST',
+        postData: { reauth },
     })
     return res.data
 }
 
 /** Sets which credentials the CLI can use to authenticate requests: the static request key, JWTs from trusted OIDC issuers, or both */
-export async function v2SetRequestAuthMethods(methods: V2RequestAuthMethods) {
+export async function v2SetRequestAuthMethods(methods: V2RequestAuthMethods, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean } & V2RequestAuthMethods>('/v2/auth/request-auth-methods', {
-        postData: methods,
+        postData: { ...methods, reauth },
     })
     return res.data
 }
 
 /** Adds a trusted OIDC issuer, and returns the updated list */
-export async function v2AddRequestOIDCIssuer(issuer: {
-    displayName: string
-    issuer: string
-    audience: string
-    subject: string
-    jwksUrl: string
-}) {
+export async function v2AddRequestOIDCIssuer(
+    issuer: {
+        displayName: string
+        issuer: string
+        audience: string
+        subject: string
+        jwksUrl: string
+    },
+    reauth: V2ReauthAssertion
+) {
     const res = await Request<{ ok: boolean; requestOidcIssuers: V2RequestOIDCIssuer[] }>(
         '/v2/auth/request-oidc-issuers/add',
         {
-            postData: issuer,
+            postData: { ...issuer, reauth },
         }
     )
     return res.data
 }
 
 /** Deletes a trusted OIDC issuer, and returns the updated list */
-export async function v2DeleteRequestOIDCIssuer(id: string) {
+export async function v2DeleteRequestOIDCIssuer(id: string, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean; requestOidcIssuers: V2RequestOIDCIssuer[] }>(
         '/v2/auth/request-oidc-issuers/delete',
         {
-            postData: { id },
+            postData: { id, reauth },
         }
     )
     return res.data
@@ -152,11 +163,38 @@ export async function v2Session() {
     return res.data
 }
 
+/** Returns the public key bundle the server presents to the CLI for the signed-in user */
+export async function v2PubkeyBundle() {
+    const res = await Request<V2PubkeyBundle>('/v2/auth/pubkey-bundle')
+    return res.data
+}
+
+/** Publishes the signed v3 pubkey bundle once for accounts created before v3 */
+export async function v2SetPubkeyBundle(args: {
+    requestEncAlg: string
+    requestEncPubkey: string
+    pubkeyBundleSignatureEs384: string
+    pubkeyBundleSignatureMldsa87: string
+    pubkeyBundleVersion: number
+}) {
+    const res = await Request<{ ok: boolean }>('/v2/auth/pubkey-bundle', {
+        postData: args,
+    })
+    return res.data
+}
+
 /** Revokes the current session and clears the auth cookie */
 export async function v2Logout() {
     const res = await Request<{ loggedOut: boolean }>('/v2/auth/logout', { method: 'POST' })
     return res.data
 }
+
+// Calls on single pending requests share a queue, so a large backlog or a bulk action stays within the server's per-user rate limit (120 requests per minute)
+const pendingRequestQueue = new RequestQueue({
+    concurrency: 4,
+    retryBudgetMs: 120_000,
+    defaultRetryAfterMs: 1000,
+})
 
 /** Lists the currently pending requests assigned to the signed-in user */
 export async function v2List() {
@@ -166,7 +204,7 @@ export async function v2List() {
 
 /** Fetches full details for a single pending request */
 export async function v2GetRequest(state: string) {
-    const res = await Request<V2RequestDetail>(`/v2/api/request/${state}`)
+    const res = await pendingRequestQueue.run(() => Request<V2RequestDetail>(`/v2/api/request/${state}`))
     return res.data
 }
 
@@ -183,15 +221,20 @@ export async function v2Confirm(
         body.publicKey = publicKey
     }
 
-    const res = await Request<{ confirmed: boolean }>('/v2/api/confirm', {
-        postData: body,
-    })
+    // A 429 from the rate limiter means the server didn't process the request, so retrying it can't confirm twice
+    const res = await pendingRequestQueue.run(() =>
+        Request<{ confirmed: boolean }>('/v2/api/confirm', {
+            postData: body,
+        })
+    )
     return res.data
 }
 
 /** Cancels a pending request without returning any encrypted result payload */
 export async function v2Cancel(state: string) {
-    const res = await Request<{ canceled: boolean }>('/v2/api/confirm', { postData: { state, cancel: true } })
+    const res = await pendingRequestQueue.run(() =>
+        Request<{ canceled: boolean }>('/v2/api/confirm', { postData: { state, cancel: true } })
+    )
     return res.data
 }
 
@@ -203,15 +246,21 @@ export async function v2UpdateDisplayName(displayName: string) {
     return res.data
 }
 
-/** Updates the wrapped primary key and anchor key for a specific credential */
-export async function v2UpdateWrappedKey(
-    credentialId: string,
-    wrappedPrimaryKey: string,
-    wrappedAnchorKey: string,
-    advanceEpoch = false
-) {
+/**
+ * Updates the wrapped primary key and anchor key of the passkey the user signed in with
+ * The anchor signs the new wrappers together with the challenge of the passkey confirmation
+ */
+export async function v2UpdateWrappedKey(args: {
+    credentialId: string
+    wrappedPrimaryKey: string
+    wrappedAnchorKey: string
+    advanceEpoch: boolean
+    signatureEs384: string
+    signatureMldsa87: string
+    reauth: V2ReauthAssertion
+}) {
     const res = await Request<{ ok: boolean }>('/v2/auth/update-wrapped-key', {
-        postData: { credentialId, wrappedPrimaryKey, wrappedAnchorKey, advanceEpoch },
+        postData: args,
     })
     return res.data
 }
@@ -261,9 +310,9 @@ export async function v2RenameCredential(id: string, displayName: string) {
 }
 
 /** Deletes a passkey credential (must keep at least one) */
-export async function v2DeleteCredential(id: string) {
+export async function v2DeleteCredential(id: string, reauth: V2ReauthAssertion) {
     const res = await Request<{ ok: boolean }>('/v2/auth/credentials/delete', {
-        postData: { id },
+        postData: { id, reauth },
     })
     return res.data
 }

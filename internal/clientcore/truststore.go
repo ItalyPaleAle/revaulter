@@ -2,20 +2,29 @@ package clientcore
 
 import (
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/italypaleale/go-kit/fsutil"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
+// ErrDifferentAnchorPinned is returned when pinning a fingerprint for a user that already has a different anchor pinned
+var ErrDifferentAnchorPinned = errors.New("a different anchor is already pinned")
+
 // TrustStore persists pinned anchor public keys per (server, userId) tuple
-// Pinning is TOFU: on first contact the client records both halves of the user's hybrid anchor, and on every subsequent contact the client refuses to proceed if either half does not match the pinned value
+// An anchor is pinned either from a fingerprint the user copied from the web UI, or with TOFU: on first contact the client records both halves of the user's hybrid anchor
+// On every subsequent contact the client refuses to proceed if either half does not match the pinned value
 // A mismatch is always surfaced as an explicit rotation prompt — the client never silently re-pins
 type TrustStore struct {
 	Entries map[string]TrustStoreEntry `json:"entries"`
@@ -23,18 +32,39 @@ type TrustStore struct {
 }
 
 // TrustStoreEntry is the per-target record
-// The fingerprint is redundant but stable — it's what humans compare when verifying a pin
+// The fingerprint is what humans compare when verifying a pin
+// An entry pinned from a fingerprint alone has no public keys yet: they're recorded the first time the server presents an anchor that matches the fingerprint
 type TrustStoreEntry struct {
-	AnchorEs384PublicKey   string    `json:"anchorEs384PublicKey"`
-	AnchorMldsa87PublicKey string    `json:"anchorMldsa87PublicKey"`
-	Fingerprint            string    `json:"fingerprint"`
-	FirstSeen              time.Time `json:"firstSeen"`
+	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey,omitempty"`
+	AnchorMldsa87PublicKey string `json:"anchorMldsa87PublicKey,omitempty"`
+	Fingerprint            string `json:"fingerprint"`
+	// SHA-256 hash of the user's immutable request public key (replaces pre-v3 requestKeysHash)
+	RequestKeyHash string    `json:"requestKeyHash,omitempty"`
+	FirstSeen      time.Time `json:"firstSeen"`
 }
 
 // TrustStoreKey returns the canonical map key for a (server, userId) pair
 // Anchor identity belongs to the user, not to any particular request key that routes traffic to them, so pins survive request-key rotations
 func TrustStoreKey(server, userID string) string {
 	return server + "|" + userID
+}
+
+// PinnedUserIDs returns the IDs of the users with an anchor pinned for the server, sorted
+func (ts *TrustStore) PinnedUserIDs(server string) []string {
+	prefix := TrustStoreKey(server, "")
+
+	ids := make([]string, 0, len(ts.Entries))
+	for key := range ts.Entries {
+		// A user ID never contains the separator, so a key that does belongs to another server whose address starts with this one
+		userID, ok := strings.CutPrefix(key, prefix)
+		if ok && userID != "" && !strings.Contains(userID, "|") {
+			ids = append(ids, userID)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return ids
 }
 
 // DefaultTrustStorePath returns the default path for the trust store
@@ -115,39 +145,66 @@ func SaveTrustStore(path string, ts *TrustStore) error {
 	}
 
 	// Write atomically via rename to avoid partial writes on crash
-	tmp, err := os.CreateTemp(dir, "trust-*.json")
+	err = fsutil.WriteFile(path, b, 0o600)
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
-	}
-
-	tmpPath := tmp.Name()
-	defer func() {
-		_ = os.RemoveAll(tmpPath)
-	}()
-
-	err = tmp.Chmod(0o600)
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("failed to chmod trust store: %w", err)
-	}
-
-	_, err = tmp.Write(b)
-	if err != nil {
-		_ = tmp.Close()
 		return fmt.Errorf("failed to write trust store: %w", err)
 	}
 
-	err = tmp.Close()
-	if err != nil {
-		return fmt.Errorf("failed to close temp file: %w", err)
-	}
-
-	err = os.Rename(tmpPath, path)
-	if err != nil {
-		return fmt.Errorf("failed to rename trust store: %w", err)
-	}
-
 	return nil
+}
+
+// NormalizeAnchorFingerprint parses an anchor fingerprint entered by a user, and returns it as lowercase hex
+// It accepts the grouped format that the CLI and the web UI display, ignoring whitespace and colons
+func NormalizeAnchorFingerprint(fingerprint string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(fingerprint))
+	for _, r := range fingerprint {
+		switch {
+		case r == ':' || unicode.IsSpace(r):
+			continue
+		case (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f'):
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'F':
+			b.WriteRune(r - 'A' + 'a')
+		default:
+			return "", fmt.Errorf("invalid character %q in anchor fingerprint", r)
+		}
+	}
+
+	fp := b.String()
+	if len(fp) != 2*sha256.Size {
+		return "", fmt.Errorf("anchor fingerprint must have %d hexadecimal characters, but it has %d", 2*sha256.Size, len(fp))
+	}
+
+	return fp, nil
+}
+
+// PinFingerprint pins an anchor fingerprint for a (server, userId) pair, without contacting the server
+// The anchor public keys are recorded the first time the server presents an anchor that matches the fingerprint
+// If a different fingerprint is already pinned, it fails with ErrDifferentAnchorPinned unless replace is true
+// Returns changed=true when the trust store was modified, in which case the caller must save it
+func (ts *TrustStore) PinFingerprint(server, userID, fingerprint string, replace bool) (changed bool, err error) {
+	fp, err := NormalizeAnchorFingerprint(fingerprint)
+	if err != nil {
+		return false, err
+	}
+
+	key := TrustStoreKey(server, userID)
+	entry, ok := ts.Entries[key]
+	if ok {
+		if entry.Fingerprint == fp {
+			return false, nil
+		}
+		if !replace {
+			return false, fmt.Errorf("%w for %s (user %s): pinned=%s, requested=%s%s", ErrDifferentAnchorPinned, server, userID, entry.Fingerprint, fp, ts.trustStorePathHint())
+		}
+	}
+
+	ts.Entries[key] = TrustStoreEntry{
+		Fingerprint: fp,
+		FirstSeen:   time.Now().UTC(),
+	}
+	return true, nil
 }
 
 // CheckOrPinAnchor matches the fetched anchor pubkey pair against the trust store
@@ -155,9 +212,11 @@ func SaveTrustStore(path string, ts *TrustStore) error {
 // - On first contact it invokes confirm to accept the pin
 // - On mismatch it refuses
 // - On match it returns nil
+// - On a match with an entry pinned from a fingerprint alone, it records the anchor public keys
 //
 // If confirm is nil, the function never prompts and fails closed on first contact
 // Callers pass a confirmer in interactive mode only
+// Returns changed=true when the trust store was modified, in which case the caller must save it
 func (ts *TrustStore) CheckOrPinAnchor(
 	server, userID string,
 	es384Pub *ecdsa.PublicKey,
@@ -165,7 +224,7 @@ func (ts *TrustStore) CheckOrPinAnchor(
 	mldsa87PubB64 string,
 	mldsa87PubBytes []byte,
 	confirm ConfirmAnchorFunc,
-) (pinned bool, err error) {
+) (changed bool, err error) {
 	fp, err := protocolv2.AnchorFingerprint(es384Pub, mldsa87PubBytes)
 	if err != nil {
 		return false, fmt.Errorf("compute anchor fingerprint: %w", err)
@@ -180,6 +239,14 @@ func (ts *TrustStore) CheckOrPinAnchor(
 				"anchor fingerprint mismatch for %s (user %s); pinned=%s, server=%s; refusing to re-pin without explicit operator approval%s",
 				server, userID, entry.Fingerprint, fp, ts.trustStorePathHint(),
 			)
+		}
+
+		// An entry pinned from a fingerprint alone doesn't have the public keys yet, so record the ones that just matched the fingerprint
+		if entry.AnchorEs384PublicKey == "" && entry.AnchorMldsa87PublicKey == "" {
+			entry.AnchorEs384PublicKey = es384Canonical
+			entry.AnchorMldsa87PublicKey = mldsa87PubB64
+			ts.Entries[key] = entry
+			return true, nil
 		}
 
 		// Also check the pubkey components directly
@@ -197,7 +264,7 @@ func (ts *TrustStore) CheckOrPinAnchor(
 	// First contact
 	if confirm == nil {
 		return false, fmt.Errorf(
-			"anchor for %s (user %s) is not pinned yet (fingerprint %s); rerun with a TTY or --no-trust-store",
+			"anchor for %s (user %s) is not pinned yet (fingerprint %s), rerun with a TTY or --no-trust-store",
 			server, userID, fp,
 		)
 	}
@@ -215,6 +282,41 @@ func (ts *TrustStore) CheckOrPinAnchor(
 		FirstSeen:              time.Now().UTC(),
 	}
 	return true, nil
+}
+
+// checkOrRecordRequestKey pins keyHash on first use or verifies it matches the existing pin
+// Callers must verify the anchor pin and bundle signature first
+// Returns changed=true when the trust store was modified, in which case the caller must save it
+func (ts *TrustStore) checkOrRecordRequestKey(server, userID, keyHash string) (changed bool, err error) {
+	key := TrustStoreKey(server, userID)
+	entry, ok := ts.Entries[key]
+	if !ok {
+		return false, fmt.Errorf("anchor for %s (user %s) is not pinned", server, userID)
+	}
+
+	if entry.RequestKeyHash == "" {
+		entry.RequestKeyHash = keyHash
+		ts.Entries[key] = entry
+		return true, nil
+	}
+
+	if entry.RequestKeyHash != keyHash {
+		return false, fmt.Errorf(
+			"the request public key for %s (user %s) changed, even though it's signed by the pinned anchor - this should never happen, and may mean the anchor's private key was compromised%s",
+			server, userID, ts.trustStorePathHint(),
+		)
+	}
+
+	return false, nil
+}
+
+// requestKeyHash hashes the exact base64url request key string signed in the pubkey bundle
+func requestKeyHash(requestEncPubkey string) string {
+	h := sha256.New()
+	h.Write([]byte("revaulter/truststore/request-key\nv=1\n"))
+	h.Write([]byte(requestEncPubkey))
+
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // trustStorePathHint returns an operator hint for anchor rotation errors

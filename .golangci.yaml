@@ -2,6 +2,7 @@ version: "2"
 run:
   build-tags:
     - unit
+    - e2e
 output:
   formats:
     text:
@@ -105,7 +106,7 @@ linters:
       - legacy
       - std-error-handling
     paths:
-      - client
+      - ^client/web
       - third_party$
       - builtin$
       - examples$
@@ -118,7 +119,7 @@ formatters:
   exclusions:
     generated: lax
     paths:
-      - client
+      - ^client/web
       - third_party$
       - builtin$
       - examples$

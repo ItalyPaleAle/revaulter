@@ -30,6 +30,12 @@ func (s V2RequestStatus) IsTerminal() bool {
 	}
 }
 
+// Requestor authentication methods recorded on a request
+const (
+	RequestorAuthRequestKey = "requestKey"
+	RequestorAuthOIDC       = "oidc"
+)
+
 type V2RequestListItem struct {
 	State     string `json:"state"`
 	Status    string `json:"status"`
@@ -41,6 +47,13 @@ type V2RequestListItem struct {
 	Date      int64  `json:"date"`
 	Expiry    int64  `json:"expiry"`
 	Note      string `json:"note,omitempty"`
+
+	// How the requester authenticated: requestKey or oidc
+	RequestorAuth string `json:"requestorAuth,omitempty"`
+
+	// Set when RequestorAuth is RequestorAuthOIDC
+	OIDCIssuer  string `json:"oidcIssuer,omitempty"`
+	OIDCSubject string `json:"oidcSubject,omitempty"`
 }
 
 var (

@@ -22,6 +22,9 @@ const (
 
 	// Set by the session middleware for users that haven't finalized their signup yet, to the ID of the signup
 	contextKeySignupID = "SignupID"
+	// Set by the session middleware to the ID and type of the passkey or device the user signed in with
+	contextKeyCredentialID   = "CredentialID"   // #nosec G101 -- not a credential
+	contextKeyCredentialType = "CredentialType" // #nosec G101 -- not a credential
 
 	// Set by the request middlewares to the method the credential was authenticated with, as a db.AuditAuthMethod
 	contextKeyRequestAuthMethod = "RequestAuthMethod"
@@ -42,9 +45,16 @@ func (s *Server) sessionCookieFor(c *gin.Context) (name, path string) {
 
 func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Try bearer token first, then fall back to cookie
+		// Try bearer token when Authorization is sent
+		var usedTransport string
 		token := getBearerToken(c)
-		if token == "" {
+		switch {
+		case token != "":
+			usedTransport = sessionTransportBearer
+		case c.GetHeader("Authorization") != "":
+			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User is not authenticated"))
+			return
+		default:
 			cookieName, _ := s.sessionCookieFor(c)
 			var err error
 			token, err = c.Cookie(cookieName)
@@ -52,6 +62,8 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 				AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User is not authenticated"))
 				return
 			}
+
+			usedTransport = sessionTransportCookie
 		}
 
 		// Parse the session token and validate it
@@ -60,6 +72,11 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 			if err != nil {
 				_ = c.Error(fmt.Errorf("session token parse error: %w", err))
 			}
+			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User session is invalid or expired"))
+			return
+		}
+
+		if sess.Transport != usedTransport {
 			AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "User session is invalid or expired"))
 			return
 		}
@@ -77,6 +94,8 @@ func (s *Server) MiddlewareSession(requireReady bool) gin.HandlerFunc {
 		if sess.SignupID != "" {
 			c.Set(contextKeySignupID, sess.SignupID)
 		}
+		c.Set(contextKeyCredentialID, sess.CredentialID)
+		c.Set(contextKeyCredentialType, sess.CredentialType)
 	}
 }
 
@@ -127,23 +146,23 @@ func (s *Server) MiddlewareRequestResult(c *gin.Context) {
 		return
 	}
 
-	// Check the token against the one issued for the request, before looking up the user
-	rec, err := s.actors.User(userID).Get(c.Request.Context(), c.Param("state"))
-	if err != nil {
-		AbortWithErrorJSON(c, err)
-		return
-	}
-	if rec == nil || !resultTokenMatches(token, rec.ResultTokenHash) {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
-		return
-	}
-
+	// Verify the user is active before waking their actor
 	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
 	}
 	if user == nil || user.Status != "active" {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
+		return
+	}
+
+	rec, err := s.actors.User(user.ID).Get(c.Request.Context(), c.Param("state"))
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+	if rec == nil || !resultTokenMatches(token, rec.ResultTokenHash) {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "State not found or expired"))
 		return
 	}
@@ -163,7 +182,8 @@ func (s *Server) authenticateRequestKey(c *gin.Context, requestKey string) *db.U
 		return nil
 	}
 	if user == nil || user.Status != "active" {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "Request key not found"))
+		// This is 401 like an invalid JWT: endpoints such as signing-pubkey use 404 to say that a resource doesn't exist, and clients act on that
+		AbortWithErrorJSON(c, NewResponseError(http.StatusUnauthorized, "Request key is not valid"))
 		return nil
 	}
 

@@ -14,9 +14,11 @@ You can add `revaulter-cli sign` to a GitHub Actions release workflow to sign re
     - **Audience**: the public URL of your Revaulter server, such as `https://revaulter.example.com`
     - **Subject**: `repo:<owner>/<repo>:environment:release`, replacing `<owner>/<repo>` with your repository. This only accepts jobs that use the `release` environment, which you can protect with [deployment protection rules](https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment)
 3. On the same page, copy your **User ID**. If you don't use the request key anywhere else, you can also disable **Request key**.
-4. In the GitHub repository, create an environment called `release`, and add the following as repository or environment variables:
+4. Open **Settings → User**, and copy your **Anchor fingerprint**. The workflow pins it, so the runner refuses to send anything if the server presents keys that aren't yours.
+5. In the GitHub repository, create an environment called `release`, and add the following as repository or environment variables:
     - `REVAULTER_SERVER`: the public URL of your Revaulter server
     - `REVAULTER_USER_ID`: your Revaulter user ID
+    - `REVAULTER_ANCHOR_FINGERPRINT`: your anchor fingerprint
 
 ## Workflow
 
@@ -65,7 +67,14 @@ jobs:
         env:
           REVAULTER_SERVER: ${{ vars.REVAULTER_SERVER }}
           REVAULTER_USER_ID: ${{ vars.REVAULTER_USER_ID }}
+          REVAULTER_ANCHOR_FINGERPRINT: ${{ vars.REVAULTER_ANCHOR_FINGERPRINT }}
         run: |
+          # Pin the anchor fingerprint, so the CLI checks the server's keys against it
+          revaulter-cli trust \
+            --server "$REVAULTER_SERVER" \
+            --user-id "$REVAULTER_USER_ID" \
+            --fingerprint "$REVAULTER_ANCHOR_FINGERPRINT"
+
           # Request an OIDC token for the Revaulter server
           token="$(curl -sSf \
             -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
@@ -100,6 +109,8 @@ The CLI hashes the binary with SHA-256, sends only the 32-byte digest end-to-end
 ## Verifying
 
 Anyone who has pinned the public key (see [Fetching a public key to verify a signature](/examples/fetching-a-public-key-to-verify-a-signature/)) can verify the binary without contacting Revaulter. The signature is 64 bytes of raw `r || s`, with no DER encoding or JWS wrapper.
+
+> To make post-quantum signatures, publish an `ML-DSA-65` or `ML-DSA-87` key and pass that algorithm to `revaulter-cli sign`. The CLI sends only a 64-byte hash of the binary, and verifiers need a library with ML-DSA support, as shown in [Fetching a public key to verify a signature](/examples/fetching-a-public-key-to-verify-a-signature/#verifying-an-ml-dsa-signature).
 
 ## Why this pattern works
 

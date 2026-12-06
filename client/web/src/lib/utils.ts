@@ -46,6 +46,11 @@ export function base64UrlToBytes(s?: string): Uint8Array {
         return new Uint8Array()
     }
 
+    // A single character left over after the groups of 4 carries less than a byte, and the decoder would drop it without an error
+    if (normalized.replace(/\s/g, '').replace(/=+$/, '').length % 4 === 1) {
+        throw new Error('Invalid base64: the length is not valid')
+    }
+
     // Prefer base64url because that is what the app emits on the wire
     try {
         return new Uint8Array(Base64UrlDecode(normalized))
@@ -53,6 +58,22 @@ export function base64UrlToBytes(s?: string): Uint8Array {
         // Accept standard base64 too so callers can pass CLI or older payloads
         return new Uint8Array(Base64StdDecode(normalized))
     }
+}
+
+/** Decodes unpadded canonical base64url, rejecting padding, whitespace, standard base64 chars, and non-zero trailing bits */
+export function canonicalBase64UrlToBytes(s: string): Uint8Array {
+    if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
+        throw new Error('Invalid encoding: expected canonical base64url without padding')
+    }
+
+    const out = new Uint8Array(Base64UrlDecode(s))
+
+    // Re-encoding catches non-zero trailing bits, which the decoder ignores
+    if (bytesToBase64Url(out) !== s) {
+        throw new Error('Invalid encoding: expected canonical base64url without padding')
+    }
+
+    return out
 }
 
 /** Encodes bytes using unpadded base64url, which is the wire format */

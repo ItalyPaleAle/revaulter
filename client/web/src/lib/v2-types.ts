@@ -1,14 +1,6 @@
-export type EcP256PublicJwk = {
-    kty: 'EC'
-    crv: 'P-256'
-    x: string
-    y: string
-}
-
 export type V2ResponseEnvelope = {
-    transportAlg: 'ecdh-p256+mlkem768+a256gcm'
-    browserEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    transportAlg: 'mlkem1024p384+a256gcm'
+    kemCiphertext: string
     nonce: string
     ciphertext: string
     resultType?: string
@@ -20,8 +12,7 @@ export type V2RequestCreateBody = {
     timeout?: string
     note?: string
     requestEncAlg: string
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     encryptedPayloadNonce: string
     encryptedPayload: string
 }
@@ -31,18 +22,19 @@ export type V2RequestPayloadInner = {
     nonce?: string
     tag?: string
     additionalData?: string
-    clientTransportEcdhKey: EcP256PublicJwk
-    clientTransportMlkemKey: string
+    clientTransportKey: string
+    verificationCode?: string
 }
 
 export type V2RequestEncEnvelope = {
-    cliEphemeralPublicKey: EcP256PublicJwk
-    mlkemCiphertext: string
+    kemCiphertext: string
     nonce: string
     ciphertext: string
 }
 
 export type V2Operation = 'encrypt' | 'decrypt' | 'sign'
+
+export type V2RequestorAuth = 'requestKey' | 'oidc'
 
 export type V2PendingRequestItem = {
     state: string
@@ -52,6 +44,9 @@ export type V2PendingRequestItem = {
     keyLabel: string
     algorithm: string
     requestor?: string
+    requestorAuth?: V2RequestorAuth
+    oidcIssuer?: string
+    oidcSubject?: string
     date: number
     expiry: number
     note?: string
@@ -65,18 +60,24 @@ export type V2RequestDetail = {
     keyLabel: string
     algorithm: string
     requestor?: string
+    requestorAuth?: V2RequestorAuth
+    oidcIssuer?: string
+    oidcSubject?: string
     date: number
     expiry: number
     note?: string
     encryptedRequest: V2RequestEncEnvelope
 }
 
-export type V2EcP256SigningJwk = {
+export type V2EcdsaSigningAlgorithm = 'ES256' | 'ES384' | 'ES512'
+
+// JWA pairs each curve with one algorithm: P-256 with ES256, P-384 with ES384, and P-521 with ES512
+export type V2EcSigningJwk = {
     kty: 'EC'
-    crv: 'P-256'
+    crv: 'P-256' | 'P-384' | 'P-521'
     x: string
     y: string
-    alg?: 'ES256'
+    alg?: V2EcdsaSigningAlgorithm
     use?: 'sig'
     kid?: string
 }
@@ -90,7 +91,18 @@ export type V2Ed25519SigningJwk = {
     kid?: string
 }
 
-export type V2SigningJwk = V2EcP256SigningJwk | V2Ed25519SigningJwk
+export type V2MlDsaSigningAlgorithm = 'ML-DSA-44' | 'ML-DSA-65' | 'ML-DSA-87'
+
+// AKP JWKs carry the raw FIPS 204 public key, and require `alg`, because the key alone doesn't say which parameter set it's for
+export type V2AkpSigningJwk = {
+    kty: 'AKP'
+    alg: V2MlDsaSigningAlgorithm
+    pub: string
+    use?: 'sig'
+    kid?: string
+}
+
+export type V2SigningJwk = V2EcSigningJwk | V2Ed25519SigningJwk | V2AkpSigningJwk
 
 export type V2PublishedSigningKey = {
     id: string
@@ -98,16 +110,17 @@ export type V2PublishedSigningKey = {
     keyLabel: string
     published: boolean
     hasProof: boolean
+    possessionVerified: boolean
     createdAt: string
     updatedAt: string
 }
 
-// Optional fields the client sends to authorize publishing a signing key
-// All three fields are required together; partial sets are rejected by the server
+// Anchor and key-possession signatures authorizing signing-key publication
 export type V2SigningKeyPublicationProof = {
     publicationPayload: string
     publicationSignatureEs384: string
     publicationSignatureMldsa87: string
+    possessionSignature: string
 }
 
 export type DerivedSigningKey = {
@@ -162,6 +175,21 @@ export type V2AuthSessionInfo = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
+    credentialWrappedKeyEpoch: number
+    // User's pubkey bundle version (0 before v3 migration)
+    pubkeyBundleVersion: number
+}
+
+/** The public key bundle the server presents to the CLI, signed by the user's anchor */
+export type V2PubkeyBundle = {
+    userId: string
+    requestEncAlg: string
+    requestEncPubkey: string
+    anchorEs384PublicKey: string
+    anchorMldsa87PublicKey: string
+    pubkeyBundleVersion: number
+    pubkeyBundleSignatureEs384: string
+    pubkeyBundleSignatureMldsa87: string
 }
 
 export type V2LoginBeginResponse = {
@@ -194,6 +222,8 @@ export type V2SessionResponse = {
     wrappedKeyEpoch: number
     allowedIps: string[]
     ttl: number
+    credentialWrappedKeyEpoch: number
+    pubkeyBundleVersion: number
 }
 
 export type V2CredentialItem = {
@@ -225,6 +255,29 @@ export type V2AuditEvent = {
 export type V2AuditEventsResponse = {
     events: V2AuditEvent[]
     nextCursor: string
+}
+
+/** Sensitive actions that must be confirmed with a fresh passkey assertion */
+export type V2ReauthAction =
+    | 'update-wrapped-key'
+    | 'delete-credential'
+    | 'allowed-ips'
+    | 'regenerate-request-key'
+    | 'request-auth-methods'
+    | 'add-request-oidc-issuer'
+    | 'delete-request-oidc-issuer'
+
+export type V2ReauthBeginResponse = {
+    challengeId: string
+    challenge: string
+    expiresAt: number
+    options: unknown
+}
+
+/** Passkey assertion that confirms a sensitive action, sent with the request that performs it */
+export type V2ReauthAssertion = {
+    challengeId: string
+    credential: unknown
 }
 
 export type V2AddCredentialBeginResponse = {

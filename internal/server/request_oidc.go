@@ -83,8 +83,8 @@ func rejectRequestJWT(c *gin.Context, userID string, err error) {
 	}
 	logging.LogFromContext(c.Request.Context()).Log(c.Request.Context(), level, "Rejected request JWT",
 		slog.Any("error", err),
-		slog.String("user_id", userID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.String("userId", userID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// The response doesn't say why the token was rejected

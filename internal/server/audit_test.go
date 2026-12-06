@@ -2,8 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/italypaleale/revaulter/internal/db"
-	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/requestjwt"
 )
 
@@ -129,14 +126,9 @@ func TestAuditRequestConfirmAndCancel(t *testing.T) {
 
 	sessionCookie, alice := seedV2SessionCookie(t, srv, "user-audit-alice", "Audit Alice")
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
 	// Create a request — audit row should land
 	//nolint:bodyclose
-	createRes, createOut := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", alice.RequestKey, newV2CreateRequestBody("audit-label", "A256GCM", clientJWK))
+	createRes, createOut := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", alice.RequestKey, newV2CreateRequestBody("audit-label", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, createRes.StatusCode)
 	state, _ := createOut["state"].(string)
 	require.NotEmpty(t, state)
@@ -149,15 +141,11 @@ func TestAuditRequestConfirmAndCancel(t *testing.T) {
 	require.Equal(t, state, *creates[0].RequestState)
 
 	// Confirm the request
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 
 	body, err := json.Marshal(map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 	})
 	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
@@ -181,7 +169,7 @@ func TestAuditRequestConfirmAndCancel(t *testing.T) {
 
 	// Now create a second request, then cancel it
 	//nolint:bodyclose
-	res2, out2 := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", alice.RequestKey, newV2CreateRequestBody("audit-label-2", "A256GCM", clientJWK))
+	res2, out2 := doRequestKeyJSON(t, client, http.MethodPost, "encrypt", alice.RequestKey, newV2CreateRequestBody("audit-label-2", "A256GCM"))
 	require.Equal(t, http.StatusAccepted, res2.StatusCode)
 	state2, _ := out2["state"].(string)
 	require.NotEmpty(t, state2)
@@ -206,7 +194,7 @@ func TestAuditRequestConfirmAndCancel(t *testing.T) {
 }
 
 func TestAuditRequestKeyRegenerate(t *testing.T) {
-	setTestConfig(t, "audit-rk.db")
+	setTestConfig(t, "audit-rk.db", testWebAuthnConfig())
 
 	srv := newTestServer(t, nil, nil, nil)
 	require.NotNil(t, srv)
@@ -214,17 +202,12 @@ func TestAuditRequestKeyRegenerate(t *testing.T) {
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	sessionCookie, alice := seedV2SessionCookie(t, srv, "user-audit-rk", "RK Alice")
+	passkeyUser := seedV2PasskeyUser(t, srv, "user-audit-rk", "RK Alice")
+	alice := passkeyUser.user
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		fmt.Sprintf("https://localhost:%d/v2/auth/regenerate-request-key", testServerPort), nil)
-	require.NoError(t, err)
-	req.AddCookie(sessionCookie)
-	res, err := client.Do(req)
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, res.Body)
-	res.Body.Close()
-	require.Equal(t, http.StatusOK, res.StatusCode)
+	reauth, _ := passkeyUser.confirm(t, client, reauthActionRegenerateRequestKey)
+	res := doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/regenerate-request-key", map[string]any{"reauth": reauth}, passkeyUser.cookie)
+	require.Equal(t, http.StatusOK, res.StatusCode, res.Body)
 
 	rows := auditByType(t, srv, alice.ID, db.AuditAuthRequestKeyRegen)
 	require.Len(t, rows, 1)

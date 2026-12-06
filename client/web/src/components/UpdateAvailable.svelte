@@ -2,7 +2,6 @@
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import LoadingSpinner from '$components/LoadingSpinner.svelte'
-import Logo from '$components/Logo.svelte'
 
 interface Props {
     clientVersion: string
@@ -13,6 +12,13 @@ interface Props {
 let { clientVersion, onReload, serverVersion }: Props = $props()
 
 let reloading = $state(false)
+
+function formatVersion(version: string): string {
+    if (!version || version === 'canary' || version.startsWith('v')) {
+        return version
+    }
+    return `v${version}`
+}
 
 async function reload(): Promise<void> {
     if (reloading) {
@@ -26,34 +32,38 @@ async function reload(): Promise<void> {
 
 <main class="flex min-h-screen items-center justify-center px-6 py-12">
     <section
-        class="w-full max-w-md overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-[0_24px_80px_-32px_rgba(0,0,0,0.28)] dark:border-neutral-800 dark:bg-neutral-950 dark:shadow-black/40"
+        class="w-full max-w-sm rounded-xl border border-neutral-200 bg-white p-6 text-center dark:border-neutral-800 dark:bg-neutral-900"
         aria-labelledby="update-title"
         aria-describedby="update-description"
     >
-        <div class="h-1 bg-(--app-accent)"></div>
+        <div class="mx-auto mb-4 inline-flex h-11 w-11 items-center justify-center rounded-[11px] bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+            <Icon icon="refresh-cw" title="" size="5" />
+        </div>
 
-        <div class="p-7 sm:p-9">
-            <div class="mb-8 flex items-center justify-between">
-                <Logo size={44} />
-                <div class="flex h-10 w-10 items-center justify-center rounded-full bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
-                    <Icon icon="refresh-cw" title="Update available" size="5" />
+        <h1 id="update-title" class="text-[17px] font-semibold tracking-tight text-neutral-950 dark:text-neutral-50">
+            Update available
+        </h1>
+        <p id="update-description" class="mt-1.5 text-sm leading-5 text-neutral-500 dark:text-neutral-400">
+            A newer version of Revaulter is running on the server. Reload to continue.
+        </p>
+
+        {#if clientVersion && serverVersion}
+            <div class="mt-4">
+                <div class="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2.5 py-1 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-800/60 dark:text-neutral-300">
+                    <span class="mono">{formatVersion(clientVersion)}</span>
+                    <span class="text-neutral-400 dark:text-neutral-500">→</span>
+                    <span class="mono font-medium text-neutral-900 dark:text-neutral-50">{formatVersion(serverVersion)}</span>
                 </div>
             </div>
+        {/if}
 
-            <h1 id="update-title" class="text-[28px] font-semibold leading-tight tracking-tight text-neutral-950 dark:text-neutral-50">
-                Update available
-            </h1>
-            <p id="update-description" class="mt-3 mb-7 text-[15px] leading-6 text-neutral-600 dark:text-neutral-400">
-                Revaulter was updated on the server.<br/>
-                Reload this page before continuing to keep the app and server in sync.
-            </p>
-
-            <Button variant="primary" size="lg" width="full" disabled={reloading} onclick={() => void reload()}>
+        <div class="mt-6">
+            <Button variant="primary" size="md" width="full" disabled={reloading} onclick={() => void reload()}>
                 {#if reloading}
-                    <LoadingSpinner size="1rem" />
-                    Loading the update…
+                    <LoadingSpinner size="0.9rem" />
+                    Reloading…
                 {:else}
-                    <Icon icon="refresh-cw" title="Reload" size="4" />
+                    <Icon icon="refresh-cw" title="" size="3.5" />
                     Reload Revaulter
                 {/if}
             </Button>

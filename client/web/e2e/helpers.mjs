@@ -247,12 +247,22 @@ export async function openSettings(page) {
 
 export async function openSettingsTab(page, tabName) {
     await openSettings(page)
-    // Tab buttons have accessible name like "User User" (icon title + text), so use text selector
-    await page.locator('nav button', { hasText: tabName }).click()
+    // On wide screens the menu shows icons only, so find each tab by its accessible name
+    const tabButton = page
+        .getByRole('navigation', { name: 'Settings' })
+        .getByRole('button', { name: tabName, exact: true })
+    await tabButton.click()
+    // Tabs switch through the URL, so wait until the tab is shown before interacting with it
+    await expect(tabButton).toHaveAttribute('aria-current', 'page')
 }
 
 export async function openAllowedIPs(page) {
     await openSettingsTab(page, 'Firewall')
+}
+
+// Clears the user's stored pubkey bundle to simulate a pre-v3 account
+export async function clearRequestKey(request, userId) {
+    return e2eFetch(request, '/__e2e__/clear-request-key', { data: { userId } })
 }
 
 export async function seedCredential(request, data) {
@@ -427,11 +437,19 @@ export function startCLIRequest(args) {
 
     let stdout = ''
     let stderr = ''
+    let resolveVerificationCode
+    const verificationCode = new Promise((resolve) => {
+        resolveVerificationCode = resolve
+    })
     child.stdout.on('data', (chunk) => {
         stdout += chunk.toString()
     })
     child.stderr.on('data', (chunk) => {
         stderr += chunk.toString()
+        const match = stderr.match(/^Verification code: (.+) \((.+)\)$/m)
+        if (match) {
+            resolveVerificationCode({ emoji: match[1], text: match[2] })
+        }
     })
 
     const done = new Promise((resolve, reject) => {
@@ -449,5 +467,5 @@ export function startCLIRequest(args) {
         })
     })
 
-    return { child, done }
+    return { child, done, verificationCode }
 }

@@ -2,12 +2,15 @@ import { bytesToHex, hexToBytes } from '@noble/curves/utils.js'
 import { describe, expect, it } from 'vitest'
 
 import {
+    AEAD_NONCE_LENGTH,
     buildRequestEncAAD,
     buildTransportAAD,
     isSupportedAeadAlgorithm,
     normalizeAeadAlgorithm,
+    performAeadOperation,
     performAesGcmOperation,
     performChaCha20Poly1305Operation,
+    performXChaCha20Poly1305Operation,
     splitAeadCiphertextAndTag,
 } from '$lib/crypto-symmetric'
 import { deriveOperationKeyBytes } from './crypto'
@@ -306,6 +309,149 @@ describe('performChaCha20Poly1305Operation', () => {
     })
 })
 
+describe('performXChaCha20Poly1305Operation', () => {
+    // Test vector from draft-irtf-cfrg-xchacha-03, appendix A.3.1
+    const TV_KEY = hexToBytes('808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f')
+    const TV_NONCE = hexToBytes('404142434445464748494a4b4c4d4e4f5051525354555657')
+    const TV_AAD = hexToBytes('50515253c0c1c2c3c4c5c6c7')
+    const TV_PLAIN = new TextEncoder().encode(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    )
+    const TV_CT = hexToBytes(
+        'bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52e'
+    )
+    const TV_TAG = hexToBytes('c0875924c1c7987947deafd8780acf49')
+
+    it('encrypts to match the draft test vector', async () => {
+        const result = await performXChaCha20Poly1305Operation({
+            mode: 'encrypt',
+            keyBytes: TV_KEY,
+            value: TV_PLAIN,
+            nonce: TV_NONCE,
+            aad: TV_AAD,
+        })
+        const { data, tag } = splitAeadCiphertextAndTag(result)
+        expect(bytesToHex(data)).toBe(bytesToHex(TV_CT))
+        expect(bytesToHex(tag)).toBe(bytesToHex(TV_TAG))
+    })
+
+    it('decrypts the draft test vector with a separate tag', async () => {
+        const result = await performXChaCha20Poly1305Operation({
+            mode: 'decrypt',
+            keyBytes: TV_KEY,
+            value: TV_CT,
+            nonce: TV_NONCE,
+            aad: TV_AAD,
+            tag: TV_TAG,
+        })
+        expect(new TextDecoder().decode(result)).toBe(new TextDecoder().decode(TV_PLAIN))
+    })
+
+    it('rejects tampered ciphertext', async () => {
+        const tampered = new Uint8Array(TV_CT)
+        tampered[0] ^= 0xff
+
+        await expect(
+            performXChaCha20Poly1305Operation({
+                mode: 'decrypt',
+                keyBytes: TV_KEY,
+                value: tampered,
+                nonce: TV_NONCE,
+                aad: TV_AAD,
+                tag: TV_TAG,
+            })
+        ).rejects.toThrow('Decryption failed')
+    })
+
+    it('generates a random 24-byte nonce when none is provided for encrypt', async () => {
+        const key = crypto.getRandomValues(new Uint8Array(32))
+        const plain = new TextEncoder().encode('test')
+
+        const r1 = await performXChaCha20Poly1305Operation({ mode: 'encrypt', keyBytes: key, value: plain })
+        const r2 = await performXChaCha20Poly1305Operation({ mode: 'encrypt', keyBytes: key, value: plain })
+        expect(bytesToHex(r1)).not.toBe(bytesToHex(r2))
+    })
+})
+
+describe('AEAD nonce and tag sizes', () => {
+    const key = new Uint8Array(32).fill(0x42)
+    const value = new TextEncoder().encode('size checks')
+
+    it('requires a 24-byte nonce for XChaCha20-Poly1305 and a 12-byte nonce for the others', async () => {
+        await expect(
+            performXChaCha20Poly1305Operation({ mode: 'encrypt', keyBytes: key, value, nonce: new Uint8Array(12) })
+        ).rejects.toThrow('requires a 24-byte nonce, got 12 bytes')
+        await expect(
+            performChaCha20Poly1305Operation({ mode: 'encrypt', keyBytes: key, value, nonce: new Uint8Array(24) })
+        ).rejects.toThrow('requires a 12-byte nonce, got 24 bytes')
+        // WebCrypto natively accepts non-12-byte AES-GCM IVs
+        await expect(
+            performAesGcmOperation({ mode: 'encrypt', keyBytes: key, value, nonce: new Uint8Array(16) })
+        ).rejects.toThrow('requires a 12-byte nonce, got 16 bytes')
+        await expect(
+            performAesGcmOperation({
+                mode: 'decrypt',
+                keyBytes: key,
+                value,
+                nonce: new Uint8Array(8),
+                tag: new Uint8Array(16),
+            })
+        ).rejects.toThrow('requires a 12-byte nonce, got 8 bytes')
+    })
+
+    it('rejects a tag that is not 16 bytes', async () => {
+        for (const primitive of ['aes-256-gcm', 'chacha20-poly1305', 'xchacha20-poly1305'] as const) {
+            const nonce = new Uint8Array(AEAD_NONCE_LENGTH[primitive])
+            const combined = await performAeadOperation(primitive, { mode: 'encrypt', keyBytes: key, value, nonce })
+            const { data, tag } = splitAeadCiphertextAndTag(combined)
+
+            // WebCrypto's AES-GCM would take the last 16 bytes of value||tag as the tag, so a longer tag must not authenticate a shortened ciphertext
+            const longTag = new Uint8Array(20)
+            longTag.set(data.slice(data.length - 4), 0)
+            longTag.set(tag, 4)
+            await expect(
+                performAeadOperation(primitive, {
+                    mode: 'decrypt',
+                    keyBytes: key,
+                    value: data.slice(0, data.length - 4),
+                    nonce,
+                    tag: longTag,
+                })
+            ).rejects.toThrow('must be 16 bytes, got 20 bytes')
+
+            await expect(
+                performAeadOperation(primitive, {
+                    mode: 'decrypt',
+                    keyBytes: key,
+                    value: data,
+                    nonce,
+                    tag: tag.slice(0, 12),
+                })
+            ).rejects.toThrow('must be 16 bytes, got 12 bytes')
+
+            const decrypted = await performAeadOperation(primitive, {
+                mode: 'decrypt',
+                keyBytes: key,
+                value: data,
+                nonce,
+                tag,
+            })
+            expect(new TextDecoder().decode(decrypted)).toBe('size checks')
+        }
+    })
+
+    it('rejects a combined ciphertext shorter than the tag', async () => {
+        await expect(
+            performAesGcmOperation({
+                mode: 'decrypt',
+                keyBytes: key,
+                value: new Uint8Array(15),
+                nonce: new Uint8Array(12),
+            })
+        ).rejects.toThrow('shorter than the authentication tag')
+    })
+})
+
 describe('end-to-end operation key + AEAD round-trip per algorithm name', () => {
     // Each name form derives a distinct operation key (the algorithm string is part of HKDF info), so encrypt and decrypt must be paired with the SAME name
     const cases = [
@@ -313,6 +459,8 @@ describe('end-to-end operation key + AEAD round-trip per algorithm name', () => 
         { algorithm: 'aes-256-gcm', primitive: 'aes-256-gcm' as const },
         { algorithm: 'C20P', primitive: 'chacha20-poly1305' as const },
         { algorithm: 'chacha20-poly1305', primitive: 'chacha20-poly1305' as const },
+        { algorithm: 'XC20P', primitive: 'xchacha20-poly1305' as const },
+        { algorithm: 'xchacha20-poly1305', primitive: 'xchacha20-poly1305' as const },
     ]
 
     for (const { algorithm, primitive } of cases) {
@@ -324,18 +472,54 @@ describe('end-to-end operation key + AEAD round-trip per algorithm name', () => 
                 primaryKey: TEST_PRIMARY_KEY,
             })
 
-            const nonce = crypto.getRandomValues(new Uint8Array(12))
+            const nonce = crypto.getRandomValues(new Uint8Array(AEAD_NONCE_LENGTH[primitive]))
             const plaintext = new TextEncoder().encode(`hello ${algorithm}`)
             const aad = new TextEncoder().encode('aad')
 
-            const encOp = primitive === 'aes-256-gcm' ? performAesGcmOperation : performChaCha20Poly1305Operation
-            const combined = await encOp({ mode: 'encrypt', keyBytes: operationKey, value: plaintext, nonce, aad })
+            const combined = await performAeadOperation(primitive, {
+                mode: 'encrypt',
+                keyBytes: operationKey,
+                value: plaintext,
+                nonce,
+                aad,
+            })
 
-            const decOp = primitive === 'aes-256-gcm' ? performAesGcmOperation : performChaCha20Poly1305Operation
-            const decrypted = await decOp({ mode: 'decrypt', keyBytes: operationKey, value: combined, nonce, aad })
+            const decrypted = await performAeadOperation(primitive, {
+                mode: 'decrypt',
+                keyBytes: operationKey,
+                value: combined,
+                nonce,
+                aad,
+            })
             expect(new TextDecoder().decode(decrypted)).toBe(`hello ${algorithm}`)
         })
     }
+
+    it('XC20P derives its own operation key, separate from the A256GCM and C20P keys of the same label', async () => {
+        const derive = (algorithm: string) =>
+            deriveOperationKeyBytes({ userId: 'u', keyLabel: 'k', algorithm, primaryKey: TEST_PRIMARY_KEY })
+        const [xc20p, xchacha, c20p, a256gcm] = await Promise.all([
+            derive('XC20P'),
+            derive('xchacha20-poly1305'),
+            derive('C20P'),
+            derive('A256GCM'),
+        ])
+
+        expect(bytesToHex(xchacha)).toBe(bytesToHex(xc20p))
+        expect(bytesToHex(xc20p)).not.toBe(bytesToHex(c20p))
+        expect(bytesToHex(xc20p)).not.toBe(bytesToHex(a256gcm))
+    })
+
+    it('XC20P operation key matches the pinned value', async () => {
+        // HKDF info binds the canonical name `xchacha20-poly1305`
+        const key = await deriveOperationKeyBytes({
+            userId: 'user-1',
+            keyLabel: 'disk-key',
+            algorithm: 'XC20P',
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        expect(bytesToHex(key)).toBe('fc17857f4d3d62c587433dea761ad63aff525230f776ffdfd581b3158ed7dc53')
+    })
 
     it('different accepted name forms produce the same operation key (HKDF canonicalizes the algorithm)', async () => {
         const forms = ['A256GCM', 'aes-256-gcm', 'AES-256-GCM', 'aes256gcm']
@@ -423,6 +607,12 @@ describe('algorithm name handling', () => {
         expect(normalizeAeadAlgorithm('chacha20-poly1305')).toBe('chacha20-poly1305')
         expect(normalizeAeadAlgorithm('ChaCha20-Poly1305')).toBe('chacha20-poly1305')
         expect(normalizeAeadAlgorithm('chacha20poly1305')).toBe('chacha20-poly1305')
+
+        expect(normalizeAeadAlgorithm('XC20P')).toBe('xchacha20-poly1305')
+        expect(normalizeAeadAlgorithm('xc20p')).toBe('xchacha20-poly1305')
+        expect(normalizeAeadAlgorithm('xchacha20-poly1305')).toBe('xchacha20-poly1305')
+        expect(normalizeAeadAlgorithm('XChaCha20-Poly1305')).toBe('xchacha20-poly1305')
+        expect(normalizeAeadAlgorithm('xchacha20poly1305')).toBe('xchacha20-poly1305')
     })
 
     it('normalizeAeadAlgorithm returns null for unknown algorithms', () => {
@@ -436,7 +626,10 @@ describe('algorithm name handling', () => {
         expect(isSupportedAeadAlgorithm('aes-256-gcm')).toBe(true)
         expect(isSupportedAeadAlgorithm('C20P')).toBe(true)
         expect(isSupportedAeadAlgorithm('chacha20-poly1305')).toBe(true)
+        expect(isSupportedAeadAlgorithm('XC20P')).toBe(true)
+        expect(isSupportedAeadAlgorithm('xchacha20-poly1305')).toBe(true)
         expect(isSupportedAeadAlgorithm('rsa-oaep')).toBe(false)
+        expect(isSupportedAeadAlgorithm('xchacha20')).toBe(false)
     })
 })
 

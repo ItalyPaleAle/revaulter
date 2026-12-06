@@ -48,7 +48,7 @@ func TestSigningKeyStoreInsertIdempotentNoOp(t *testing.T) {
 			require.Equal(t, "ES256", inserted.Algorithm)
 			require.Equal(t, "payments", inserted.KeyLabel)
 
-			rec1, err := sks.GetByID(ctx, "id-1")
+			rec1, err := sks.GetForUser(ctx, "alice", "id-1")
 			require.NoError(t, err)
 			require.NotNil(t, rec1)
 			require.Equal(t, "ES256", rec1.Algorithm)
@@ -64,7 +64,7 @@ func TestSigningKeyStoreInsertIdempotentNoOp(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists, "duplicate insert must return ErrSigningKeyAlreadyExists")
 			require.Nil(t, inserted)
 
-			rec2, err := sks.GetByID(ctx, "id-1")
+			rec2, err := sks.GetForUser(ctx, "alice", "id-1")
 			require.NoError(t, err)
 			require.NotNil(t, rec2)
 			require.Equal(t, createdAt1.Unix(), rec2.CreatedAt.Unix(), "created_at must not change on duplicate insert")
@@ -100,12 +100,12 @@ func TestSigningKeyStoreInsertRejectsConflictingMaterial(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists, "second insert with different material must be rejected")
 			require.Nil(t, inserted)
 
-			recOld, err := sks.GetByID(ctx, "id-old")
+			recOld, err := sks.GetForUser(ctx, "bob", "id-old")
 			require.NoError(t, err)
 			require.NotNil(t, recOld, "original row must remain")
 			require.Equal(t, `{"old":true}`, recOld.JWK)
 
-			recNew, err := sks.GetByID(ctx, "id-new")
+			recNew, err := sks.GetForUser(ctx, "bob", "id-new")
 			require.NoError(t, err)
 			require.Nil(t, recNew, "new material must not have been stored")
 
@@ -188,7 +188,7 @@ func TestSigningKeyStoreSetPublished(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyNotFound)
 			require.Nil(t, updated)
 
-			rec, err := sks.GetByID(ctx, "id-e")
+			rec, err := sks.GetForUser(ctx, "erin", "id-e")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.True(t, rec.Published, "cross-user update must not flip the flag")
@@ -203,7 +203,7 @@ func TestSigningKeyStoreSetPublished(t *testing.T) {
 			require.False(t, updated.Published)
 			require.Greater(t, updated.UpdatedAt.Unix(), updated.CreatedAt.Unix(), "updated_at must advance on SetPublished")
 
-			rec, err = sks.GetByID(ctx, "id-e")
+			rec, err = sks.GetForUser(ctx, "erin", "id-e")
 			require.NoError(t, err)
 			require.NotNil(t, rec, "SetPublished must not delete the row")
 			require.False(t, rec.Published)
@@ -250,7 +250,7 @@ func TestSigningKeyStoreDelete(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyNotFound)
 			require.Nil(t, deleted)
 
-			rec, err := sks.GetByID(ctx, "id-o")
+			rec, err := sks.GetForUser(ctx, "owen", "id-o")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 
@@ -262,7 +262,7 @@ func TestSigningKeyStoreDelete(t *testing.T) {
 			require.Equal(t, "owen", deleted.UserID)
 			require.Equal(t, "ES256", deleted.Algorithm)
 
-			rec, err = sks.GetByID(ctx, "id-o")
+			rec, err = sks.GetForUser(ctx, "owen", "id-o")
 			require.NoError(t, err)
 			require.Nil(t, rec, "Delete must hard-delete the row")
 
@@ -284,7 +284,7 @@ func TestSigningKeyStoreDelete(t *testing.T) {
 	})
 }
 
-func TestSigningKeyStoreGetByIDNotFoundReturnsNil(t *testing.T) {
+func TestSigningKeyStoreGetForUserNotFoundReturnsNil(t *testing.T) {
 	runDBTest(t, func(t *testing.T, conn *DB) {
 		ctx := t.Context()
 		require.NoError(t, RunMigrations(ctx, conn, nil))
@@ -292,7 +292,7 @@ func TestSigningKeyStoreGetByIDNotFoundReturnsNil(t *testing.T) {
 		store, err := NewSigningKeyStore(conn)
 		require.NoError(t, err)
 
-		rec, err := store.GetByID(ctx, "unknown-id")
+		rec, err := store.GetForUser(ctx, "nobody", "unknown-id")
 		require.NoError(t, err)
 		require.Nil(t, rec)
 	})
@@ -321,7 +321,7 @@ func TestSigningKeyStoreCreateUnpublishedInsertsHidden(t *testing.T) {
 			require.NotNil(t, inserted, "first Create call for a new (user, algorithm, label) must insert")
 			require.False(t, inserted.Published, "returned row must report Published=false")
 
-			rec, err := sks.GetByID(ctx, "id-auto")
+			rec, err := sks.GetForUser(ctx, "frank", "id-auto")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.Equal(t, "frank", rec.UserID)
@@ -363,7 +363,7 @@ func TestSigningKeyStoreCreateUnpublishedNoOpOnExisting(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, inserted)
 
-			rec1, err := sks.GetByID(ctx, "id-first")
+			rec1, err := sks.GetForUser(ctx, "gina", "id-first")
 			require.NoError(t, err)
 			require.NotNil(t, rec1)
 			updatedAt1 := rec1.UpdatedAt.Unix()
@@ -385,11 +385,11 @@ func TestSigningKeyStoreCreateUnpublishedNoOpOnExisting(t *testing.T) {
 			require.Nil(t, inserted)
 
 			// The would-be new id does not exist, the original row is unchanged
-			recSecond, err := sks.GetByID(ctx, "id-second")
+			recSecond, err := sks.GetForUser(ctx, "gina", "id-second")
 			require.NoError(t, err)
 			require.Nil(t, recSecond)
 
-			rec1Again, err := sks.GetByID(ctx, "id-first")
+			rec1Again, err := sks.GetForUser(ctx, "gina", "id-first")
 			require.NoError(t, err)
 			require.NotNil(t, rec1Again)
 			require.Equal(t, `{"first":true}`, rec1Again.JWK)
@@ -436,7 +436,7 @@ func TestSigningKeyStoreCreateUnpublishedNoOpWhenPublished(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists, "Create with Published=false must not touch a row that is already published")
 			require.Nil(t, inserted)
 
-			rec, err := sks.GetByID(ctx, "id-pub")
+			rec, err := sks.GetForUser(ctx, "henry", "id-pub")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.True(t, rec.Published, "published row must stay published")
@@ -509,7 +509,7 @@ func TestSigningKeyStoreSetPublishedPromotesAutoStored(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, inserted)
 
-			rec, err := sks.GetByID(ctx, "id-k")
+			rec, err := sks.GetForUser(ctx, "kate", "id-k")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.False(t, rec.Published)
@@ -538,7 +538,7 @@ func TestSigningKeyStoreSetPublishedPromotesAutoStored(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, updated)
 
-			recAfter, err := sks.GetByID(ctx, "id-k")
+			recAfter, err := sks.GetForUser(ctx, "kate", "id-k")
 			require.NoError(t, err)
 			require.NotNil(t, recAfter)
 			require.True(t, recAfter.Published, "SetPublished must flip the flag even on unproven rows")
@@ -609,12 +609,12 @@ func TestSigningKeyStoreAutoStoreUnpublishedReplacesExistingUnpublished(t *testi
 			require.Greater(t, replaced.UpdatedAt.Unix(), createdAt, "updated_at must move forward on replace")
 
 			// The old attacker row must be gone — its id is no longer addressable
-			old, err := sks.GetByID(ctx, "id-attacker")
+			old, err := sks.GetForUser(ctx, "lara", "id-attacker")
 			require.NoError(t, err)
 			require.Nil(t, old, "the previous unpublished row must have been replaced, not duplicated")
 
 			// The replacement is the row that is now indexable by its new id
-			current, err := sks.GetByID(ctx, "id-legit")
+			current, err := sks.GetForUser(ctx, "lara", "id-legit")
 			require.NoError(t, err)
 			require.NotNil(t, current)
 			require.Equal(t, `{"legit":true}`, current.JWK)
@@ -659,7 +659,7 @@ func TestSigningKeyStoreAutoStoreUnpublishedLeavesPublishedAlone(t *testing.T) {
 			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists)
 			require.Nil(t, replaced)
 
-			rec, err := sks.GetByID(ctx, "id-pub")
+			rec, err := sks.GetForUser(ctx, "mary", "id-pub")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.True(t, rec.Published, "published row must remain published")
@@ -765,7 +765,7 @@ func TestSigningKeyStoreAutoStoreUnpublishedLeavesProvenUnpublishedAlone(t *test
 			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists)
 			require.Nil(t, replaced)
 
-			rec, err := sks.GetByID(ctx, "id-proven")
+			rec, err := sks.GetForUser(ctx, "petra", "id-proven")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.Equal(t, `{"proven":true}`, rec.JWK, "proven material must not be overwritten by an auto-store")
@@ -856,7 +856,7 @@ func TestSigningKeyStoreSetPublishedPreservesProof(t *testing.T) {
 			_, err = sks.SetPublished(ctx, "ruth", "id-r", false)
 			require.NoError(t, err)
 
-			rec, err := sks.GetByID(ctx, "id-r")
+			rec, err := sks.GetForUser(ctx, "ruth", "id-r")
 			require.NoError(t, err)
 			require.NotNil(t, rec)
 			require.Equal(t, "payload-bytes", rec.PublicationPayload, "SetPublished must preserve the stored proof")
@@ -865,7 +865,7 @@ func TestSigningKeyStoreSetPublishedPreservesProof(t *testing.T) {
 			_, err = sks.SetPublished(ctx, "ruth", "id-r", true)
 			require.NoError(t, err)
 
-			recAfter, err := sks.GetByID(ctx, "id-r")
+			recAfter, err := sks.GetForUser(ctx, "ruth", "id-r")
 			require.NoError(t, err)
 			require.NotNil(t, recAfter)
 			require.Equal(t, "payload-bytes", recAfter.PublicationPayload)
@@ -921,5 +921,161 @@ func TestSigningKeyStoreListForUserExposesProofFlag(t *testing.T) {
 
 			return nil, nil
 		})
+	})
+}
+
+func TestSigningKeyStoreSameKeyForDifferentUsers(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		require.NoError(t, RunMigrations(t.Context(), conn, nil))
+
+		_, _ = ExecuteInTransaction(t.Context(), conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			as := tx.AuthStore()
+			sks := tx.SigningKeyStore()
+
+			newSigningKeyTestUser(t, as, "victim")
+			newSigningKeyTestUser(t, as, "squatter")
+
+			// Another user stores the same public key unpublished first
+			_, err := sks.Create(ctx, InsertSigningKeyInput{
+				ID: "id-shared", UserID: "squatter", Algorithm: "ES256", KeyLabel: "stolen",
+				JWK: `{"who":"squatter"}`, PEM: "pem", Published: false,
+			})
+			require.NoError(t, err)
+
+			// The victim can still store and publish the same key
+			_, err = sks.Create(ctx, InsertSigningKeyInput{
+				ID: "id-shared", UserID: "victim", Algorithm: "ES256", KeyLabel: "main",
+				JWK: `{"who":"victim"}`, PEM: "pem", Published: true,
+				PublicationPayload: "payload", PublicationSignatureEs384: "es", PublicationSignatureMldsa87: "ml",
+			})
+			require.NoError(t, err)
+
+			// Each user only sees their own row
+			rec, err := sks.GetForUser(ctx, "victim", "id-shared")
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			require.JSONEq(t, `{"who":"victim"}`, rec.JWK)
+
+			rec, err = sks.GetForUser(ctx, "squatter", "id-shared")
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			require.JSONEq(t, `{"who":"squatter"}`, rec.JWK)
+
+			// The public lookup returns the published row
+			rec, err = sks.GetPublishedByID(ctx, "id-shared")
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			require.Equal(t, "victim", rec.UserID)
+
+			taken, err := sks.IsPublishedByAnotherUser(ctx, "squatter", "id-shared")
+			require.NoError(t, err)
+			require.True(t, taken)
+			taken, err = sks.IsPublishedByAnotherUser(ctx, "victim", "id-shared")
+			require.NoError(t, err)
+			require.False(t, taken)
+
+			// Deleting one user's row leaves the other's alone
+			_, err = sks.Delete(ctx, "squatter", "id-shared")
+			require.NoError(t, err)
+			rec, err = sks.GetForUser(ctx, "victim", "id-shared")
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+
+			return nil, nil
+		})
+	})
+}
+
+func TestSigningKeyStoreCreateConflictsReturnAlreadyExists(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		require.NoError(t, RunMigrations(t.Context(), conn, nil))
+
+		_, _ = ExecuteInTransaction(t.Context(), conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			as := tx.AuthStore()
+			sks := tx.SigningKeyStore()
+
+			newSigningKeyTestUser(t, as, "uma")
+			newSigningKeyTestUser(t, as, "vic")
+
+			_, err := sks.Create(ctx, InsertSigningKeyInput{
+				ID: "id-u", UserID: "uma", Algorithm: "ES256", KeyLabel: "one",
+				JWK: `{}`, PEM: "pem", Published: true,
+				PublicationPayload: "payload", PublicationSignatureEs384: "es", PublicationSignatureMldsa87: "ml",
+			})
+			require.NoError(t, err)
+
+			// The same user can't store the same key under a second label
+			_, err = sks.Create(ctx, InsertSigningKeyInput{
+				ID: "id-u", UserID: "uma", Algorithm: "ES256", KeyLabel: "two",
+				JWK: `{}`, PEM: "pem", Published: false,
+			})
+			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists)
+
+			// Another user can't publish a key that's already published
+			_, err = sks.Create(ctx, InsertSigningKeyInput{
+				ID: "id-u", UserID: "vic", Algorithm: "ES256", KeyLabel: "one",
+				JWK: `{}`, PEM: "pem", Published: true,
+				PublicationPayload: "payload", PublicationSignatureEs384: "es", PublicationSignatureMldsa87: "ml",
+			})
+			require.ErrorIs(t, err, ErrSigningKeyAlreadyExists)
+
+			rec, err := sks.GetForUser(ctx, "vic", "id-u")
+			require.NoError(t, err)
+			require.Nil(t, rec)
+
+			return nil, nil
+		})
+	})
+}
+
+func TestSigningKeyStoreMigrationKeepsRows(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		ctx := t.Context()
+
+		// Migrate only up to the level before signing keys became unique per user
+		require.NoError(t, RunMigrationsUpTo(ctx, conn, nil, 5))
+		_, err := ExecuteInTransaction(ctx, conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			newSigningKeyTestUser(t, tx.AuthStore(), "wendy")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		_, err = conn.Exec(ctx,
+			`INSERT INTO v2_published_signing_keys
+				(id, user_id, algorithm, key_label, jwk, pem, published, publication_payload, publication_signature_es384, publication_signature_mldsa87, created_at, updated_at)
+				VALUES
+				('id-w', 'wendy', 'ES256', 'main', '{}', 'pem', true, 'payload', 'es', 'ml', 100, 200),
+				('id-u', 'wendy', 'Ed25519', 'draft', '{}', 'pem', false, 'payload-u', 'es-u', 'ml-u', 150, 250)`,
+		)
+		require.NoError(t, err)
+
+		err = RunMigrations(ctx, conn, nil)
+		require.NoError(t, err)
+
+		sks := conn.SigningKeyStore()
+		rec, err := sks.GetPublishedByID(ctx, "id-w")
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		require.Equal(t, "wendy", rec.UserID)
+		require.Equal(t, "main", rec.KeyLabel)
+		require.True(t, rec.HasPublicationProof())
+		require.False(t, rec.PossessionVerified)
+		require.False(t, rec.HasVerifiedPossessionProof())
+		require.Equal(t, time.Unix(100, 0), rec.CreatedAt)
+		require.Equal(t, time.Unix(200, 0), rec.UpdatedAt)
+
+		items, err := sks.ListForUser(ctx, "wendy")
+		require.NoError(t, err)
+		require.Len(t, items, 2)
+		for _, item := range items {
+			require.True(t, item.HasProof)
+			require.False(t, item.PossessionVerified)
+		}
+
+		// The unique index on (user_id, algorithm, key_label) survives the migration
+		_, err = sks.Create(ctx, InsertSigningKeyInput{
+			ID: "id-w2", UserID: "wendy", Algorithm: "ES256", KeyLabel: "main",
+			JWK: `{}`, PEM: "pem",
+		})
+		require.ErrorIs(t, err, ErrSigningKeyAlreadyExists)
 	})
 }

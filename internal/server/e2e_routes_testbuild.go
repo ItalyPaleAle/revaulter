@@ -6,8 +6,6 @@ package server
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,12 +18,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/italypaleale/revaulter/internal/actors"
+	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/mlkem1024p384"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
-const e2eHeaderToken = "x-revaulter-e2e-token"
+const e2eHeaderToken = "x-revaulter-e2e-token" // #nosec G101 -- Header name
 
 type e2eOKResponse struct {
 	OK bool `json:"ok"`
@@ -94,15 +94,27 @@ type e2eSeedSessionRequest struct {
 }
 
 type e2eSeedRequestRequest struct {
-	UserID     string `json:"userId"`
-	Operation  string `json:"operation"`
-	KeyLabel   string `json:"keyLabel"`
-	Algorithm  string `json:"algorithm"`
-	Requestor  string `json:"requestor"`
-	Note       string `json:"note,omitempty"`
-	TimeoutSec int    `json:"timeoutSec,omitempty"`
-	State      string `json:"state,omitempty"`
-	Status     string `json:"status,omitempty"`
+	UserID        string `json:"userId"`
+	Operation     string `json:"operation"`
+	KeyLabel      string `json:"keyLabel"`
+	Algorithm     string `json:"algorithm"`
+	Requestor     string `json:"requestor"`
+	RequestorAuth string `json:"requestorAuth,omitempty"`
+	OIDCIssuer    string `json:"oidcIssuer,omitempty"`
+	OIDCSubject   string `json:"oidcSubject,omitempty"`
+	Note          string `json:"note,omitempty"`
+	TimeoutSec    int    `json:"timeoutSec,omitempty"`
+	State         string `json:"state,omitempty"`
+	Status        string `json:"status,omitempty"`
+	// When set, encrypts a real payload to the user's request key instead of using a dummy envelope
+	Payload *e2eSeedRequestPayload `json:"payload,omitempty"`
+}
+
+type e2eSeedRequestPayload struct {
+	// Value of the operation, base64url-encoded
+	Value string `json:"value"`
+	// Sent unvalidated so tests can exercise invalid verification codes
+	VerificationCode string `json:"verificationCode,omitempty"`
 }
 
 func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
@@ -121,6 +133,7 @@ func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
 		group.POST("/seed-session", s.RouteE2ESeedSession)
 		group.POST("/seed-request", s.RouteE2ESeedRequest)
 		group.POST("/seed-credential", s.RouteE2ESeedCredential)
+		group.POST("/clear-request-key", s.RouteE2EClearRequestKey)
 		group.GET("/request/:state", s.RouteE2EGetRequest)
 		group.GET("/request/:state/result", s.RouteE2EGetRequestResult)
 	}
@@ -128,6 +141,8 @@ func AddE2ETestRoutes(token string) func(s *Server, r gin.IRouter) {
 
 func init() {
 	authRateLimitRPM = 10_000
+	userRateLimitRPM = 10_000
+	pairingPollRateLimitRPM = 10_000
 
 	token := strings.TrimSpace(os.Getenv("REVAULTER_E2E_TOKEN"))
 	if token == "" {
@@ -135,6 +150,32 @@ func init() {
 	}
 
 	testRoutes = append(testRoutes, AddE2ETestRoutes(token))
+}
+
+// RouteE2EClearRequestKey is the handler for POST /__e2e__/clear-request-key
+// Clears the user's request key and bundle to simulate a pre-v3 account
+func (s *Server) RouteE2EClearRequestKey(c *gin.Context) {
+	var req struct {
+		UserID string `json:"userId"`
+	}
+	err := c.ShouldBindJSON(&req)
+	if err != nil || req.UserID == "" {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "userId is required"))
+		return
+	}
+
+	_, err = s.db.Exec(c.Request.Context(),
+		`UPDATE v2_users SET request_enc_pubkey = '', pubkey_bundle_signature_es384 = '', pubkey_bundle_signature_mldsa87 = '', pubkey_bundle_version = 0 WHERE id = $1`,
+		req.UserID,
+	)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, e2eOKResponse{
+		OK: true,
+	})
 }
 
 // RouteE2EReset is the handler for POST /__e2e__/reset
@@ -209,15 +250,7 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 			}
 
 			if !user.Ready {
-				requestEncPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-				if err != nil {
-					return nil, err
-				}
-				requestEncJWK, err := protocolv2.ECP256PublicJWKFromECDH(requestEncPriv.PublicKey())
-				if err != nil {
-					return nil, err
-				}
-				requestEncJWKJSON, err := json.Marshal(requestEncJWK)
+				requestEncPriv, err := mlkem1024p384.GenerateKey()
 				if err != nil {
 					return nil, err
 				}
@@ -234,11 +267,10 @@ func (s *Server) RouteE2ESeedUser(c *gin.Context) {
 				_, err = as.FinalizeSignup(
 					c.Request.Context(),
 					db.FinalizeSignupInput{
-						UserID:                req.UserID,
-						WrappedPrimaryKey:     wrappedKey,
-						RequestEncEcdhPubkey:  string(requestEncJWKJSON),
-						RequestEncMlkemPubkey: base64.RawURLEncoding.EncodeToString([]byte("test-mlkem-pubkey-" + req.UserID)),
-						PubkeyBundleVersion:   2,
+						UserID:              req.UserID,
+						WrappedPrimaryKey:   wrappedKey,
+						RequestEncPubkey:    base64.RawURLEncoding.EncodeToString(requestEncPriv.PublicKey().Bytes()),
+						PubkeyBundleVersion: protocolv2.PubkeyBundleVersion,
 					},
 				)
 				if err != nil && !errors.Is(err, db.ErrAlreadyFinalized) {
@@ -333,7 +365,12 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 		return
 	}
 	if signup != nil && signup.Phase == actors.SignupPhaseRegistered {
-		s.e2eSendSession(c, newSignupSessionToken(signup, config.Get().SessionTimeout))
+		var credentialID string
+		if signup.Credential != nil {
+			credentialID = signup.Credential.ID
+		}
+
+		s.e2eSendSession(c, newSignupSessionToken(signup, credentialID, config.Get().SessionTimeout))
 		return
 	}
 
@@ -363,7 +400,7 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 	}
 
 	// Create a new session token
-	sess, err := newAuthSessionToken(user, config.Get().SessionTimeout)
+	sess, err := newAuthSessionToken(user, "e2e-cred-"+req.UserID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
 		return
@@ -374,7 +411,8 @@ func (s *Server) RouteE2ESeedSession(c *gin.Context) {
 
 // e2eSendSession signs a session token and sends it in the response of /__e2e__/seed-session
 func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
-	// Sign the session token
+	// Sign the session token, which the tests send as a cookie
+	sess.Transport = sessionTransportCookie
 	token, err := signAuthSessionToken(sess)
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -396,6 +434,48 @@ func (s *Server) e2eSendSession(c *gin.Context, sess *authSessionToken) {
 		CookiePath:  cookiePath,
 		CookieValue: token,
 	})
+}
+
+// e2eEncryptRequestPayload encrypts req.Payload to the user's request key and returns the JSON envelope
+func (s *Server) e2eEncryptRequestPayload(ctx context.Context, req e2eSeedRequestRequest) (string, error) {
+	user, err := s.db.AuthStore().GetUserByID(ctx, req.UserID)
+	if err != nil {
+		return "", err
+	}
+	if user == nil || user.RequestEncPubkey == "" {
+		return "", NewResponseError(http.StatusBadRequest, "The user has no request key")
+	}
+
+	requestEncPub, err := clientcore.ParseRequestEncPubkey(user.RequestEncPubkey)
+	if err != nil {
+		return "", err
+	}
+
+	kp, err := clientcore.NewTransportKeyPair()
+	if err != nil {
+		return "", err
+	}
+	inner := protocolv2.RequestPayloadInner{
+		Value:              req.Payload.Value,
+		ClientTransportKey: kp.Public,
+		VerificationCode:   protocolv2.VerificationCode(req.Payload.VerificationCode),
+	}
+	aad := clientcore.BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
+	kemCiphertext, nonce, ciphertext, err := clientcore.EncryptRequestPayload(requestEncPub, inner, aad)
+	if err != nil {
+		return "", err
+	}
+
+	env, err := json.Marshal(protocolv2.RequestEncEnvelope{
+		KemCiphertext: kemCiphertext,
+		Nonce:         nonce,
+		Ciphertext:    ciphertext,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	return string(env), nil
 }
 
 // RouteE2ESeedRequest is the handler for /__e2e__/seed-request
@@ -427,18 +507,28 @@ func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 	// Create the request in the user's actor, without an audit event
 	ctx := c.Request.Context()
 	now := time.Now().UTC()
-	encryptedRequest := `{"cliEphemeralPublicKey":{"kty":"EC","crv":"P-256","x":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","y":"AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},"mlkemCiphertext":"dGVzdC1tbGtlbS1jaXBoZXJ0ZXh0","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQifQ}`
+	encryptedRequest := `{"kemCiphertext":"dGVzdC1rZW0tY2lwaGVydGV4dA","nonce":"MTIzNDU2Nzg5MDEy","ciphertext":"dGVzdC1yZXF1ZXN0LWNpcGhlcnRleHQ"}`
+	if req.Payload != nil {
+		encryptedRequest, err = s.e2eEncryptRequestPayload(ctx, req)
+		if err != nil {
+			AbortWithErrorJSON(c, err)
+			return
+		}
+	}
 	userActor := s.actors.User(req.UserID)
 	err = userActor.Create(ctx, actors.CreateRequestInput{
 		State: req.State,
 		Request: actors.Request{
-			Operation:   req.Operation,
-			KeyLabel:    req.KeyLabel,
-			Algorithm:   req.Algorithm,
-			RequestorIP: req.Requestor,
-			Note:        req.Note,
-			CreatedAt:   now,
-			ExpiresAt:   now.Add(time.Duration(req.TimeoutSec) * time.Second),
+			Operation:     req.Operation,
+			KeyLabel:      req.KeyLabel,
+			Algorithm:     req.Algorithm,
+			RequestorIP:   req.Requestor,
+			RequestorAuth: req.RequestorAuth,
+			OIDCIssuer:    req.OIDCIssuer,
+			OIDCSubject:   req.OIDCSubject,
+			Note:          req.Note,
+			CreatedAt:     now,
+			ExpiresAt:     now.Add(time.Duration(req.TimeoutSec) * time.Second),
 		},
 		EncryptedRequest: encryptedRequest,
 	})
@@ -455,17 +545,11 @@ func (s *Server) RouteE2ESeedRequest(c *gin.Context) {
 		_, err = userActor.Cancel(ctx, req.State, nil)
 	case string(db.V2RequestStatusCompleted):
 		envJSON, _ := json.Marshal(protocolv2.ResponseEnvelope{
-			TransportAlg: protocolv2.TransportAlg,
-			BrowserEphemeralPublicKey: protocolv2.ECP256PublicJWK{
-				Kty: "EC",
-				Crv: "P-256",
-				X:   "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-				Y:   "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-			},
-			MlkemCiphertext: "dGVzdC1yZXNwb25zZS1tbGtlbS1jaXBoZXJ0ZXh0",
-			Nonce:           "MTIzNDU2Nzg5MDEy",
-			Ciphertext:      "dGVzdC1yZXNwb25zZS1jaXBoZXJ0ZXh0",
-			ResultType:      "bytes",
+			TransportAlg:  protocolv2.TransportAlg,
+			KemCiphertext: "dGVzdC1yZXNwb25zZS1rZW0tY2lwaGVydGV4dA",
+			Nonce:         "MTIzNDU2Nzg5MDEy",
+			Ciphertext:    "dGVzdC1yZXNwb25zZS1jaXBoZXJ0ZXh0",
+			ResultType:    "bytes",
 		})
 		_, err = userActor.Confirm(ctx, req.State, string(envJSON), nil)
 	case string(db.V2RequestStatusExpired):

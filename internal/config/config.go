@@ -137,7 +137,7 @@ type Config struct {
 	FrancisDatabaseDSN string `env:"FRANCISDATABASEDSN" yaml:"francisDatabaseDSN"`
 
 	// Instance-wide secret to derive encryption keys.
-	// It's recommended to generate with `openssl rand -base64 32`.
+	// It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`.
 	//
 	// IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you must rotate it, plan on every user re-registering from scratch.
 	//
@@ -146,7 +146,7 @@ type Config struct {
 	SecretKey string `env:"SECRETKEY" yaml:"secretKey"`
 
 	// Secret used to sign session tokens
-	// It's recommended to generate with `openssl rand -base64 32`
+	// It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`
 	// If unset, Revaulter generates a random session signing key at startup, which invalidates existing sessions on restart
 	SessionSigningKey string `env:"SESSIONSIGNINGKEY" yaml:"sessionSigningKey"`
 
@@ -162,9 +162,10 @@ type Config struct {
 	// If empty, falls back to `baseUrl`
 	WebAuthnOrigins []string `env:"WEBAUTHNORIGINS" yaml:"webauthnOrigins"`
 
-	// Disable creation of new user accounts.
-	// +default false
-	DisableSignup bool `env:"DISABLESIGNUP" yaml:"disableSignup"`
+	// Controls whether new user accounts can be created.
+	// If unset, anyone can create the first account, and once an account exists, account creation is disabled.
+	// Set to `true` to always disable account creation, or to `false` to always allow it.
+	DisableSignup *bool `env:"DISABLESIGNUP" yaml:"disableSignup"`
 
 	// If true, Revaulter can connect to private, loopback, link-local, and other non-public addresses when it fetches the OpenID Connect discovery documents and JWKS of the OIDC issuers that users trust
 	// By default, these connections are refused, because the URLs are configured by users
@@ -172,7 +173,7 @@ type Config struct {
 	OIDCAllowPrivateAddresses bool `env:"OIDCALLOWPRIVATEADDRESSES" yaml:"oidcAllowPrivateAddresses"`
 
 	// Timeout for sessions before having to authenticate again, as a Go duration.
-	// This cannot be more than 1 hour.
+	// This must be between 1 minute and 1 hour.
 	// +default 5m
 	SessionTimeout time.Duration `env:"SESSIONTIMEOUT" yaml:"sessionTimeout"`
 
@@ -316,6 +317,9 @@ func (c *Config) GetWebhookOpts(log *slog.Logger) webhook.NewWebhookOpts {
 	}
 }
 
+// recommendedSecretLength is the character length recommended for secretKey and required for sessionSigningKey
+const recommendedSecretLength = 32
+
 // Validate the configuration and performs some sanitization
 func (c *Config) Validate(logger *slog.Logger) error {
 	// Check required variables
@@ -353,12 +357,17 @@ func (c *Config) Validate(logger *slog.Logger) error {
 		return err
 	}
 
-	// Ensure that the secret key is at least 20-character long (although ideally it's 32 or more, but enforcing some minimum standard)
+	// Changing secretKey breaks existing accounts, so shorter keys from older installs only warn
 	if len(c.SecretKey) < 20 {
 		return errors.New("secret key is too short: must be at least 20 characters")
 	}
-	if c.SessionSigningKey != "" && len(c.SessionSigningKey) < 20 {
-		return errors.New("session signing key is too short: must be at least 20 characters")
+	if len(c.SecretKey) < recommendedSecretLength && logger != nil {
+		logger.Warn("config entry key 'secretKey' is shorter than 32 characters: values generated with 'openssl rand -base64 32' are recommended. NOTE: changing it makes every existing account unusable")
+	}
+
+	// Enforce 32 characters minimum for the session signing key
+	if c.SessionSigningKey != "" && len(c.SessionSigningKey) < recommendedSecretLength {
+		return fmt.Errorf("session signing key is too short: must be at least %d characters", recommendedSecretLength)
 	}
 
 	// Validate the Francis options
@@ -368,8 +377,8 @@ func (c *Config) Validate(logger *slog.Logger) error {
 	}
 
 	// Check for invalid values
-	if c.SessionTimeout < time.Second || c.SessionTimeout > time.Hour {
-		return errors.New("config entry key 'sessionTimeout' is invalid: must be between 1s and 1h")
+	if c.SessionTimeout < time.Minute || c.SessionTimeout > time.Hour {
+		return errors.New("config entry key 'sessionTimeout' is invalid: must be between 1m and 1h")
 	}
 	if c.RequestTimeout < time.Second {
 		return errors.New("config entry key 'requestTimeout' is invalid: must be greater than 1s")

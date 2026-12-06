@@ -102,6 +102,18 @@ const { icon, title, size = '12' }: Props = $props()
             <path d="M3 12a9 9 0 0 0 15.5 6.36L21 16" />
             <path d="M16 16h5v5" />
         </IconContainer>
+    {:else if icon == 'triangle-alert'}
+        <IconContainer {title} {size}>
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+            <path d="M12 9v4" />
+            <path d="M12 17h.01" />
+        </IconContainer>
+    {:else if icon == 'info'}
+        <IconContainer {title} {size}>
+            <circle cx="12" cy="12" r="10" />
+            <path d="M12 16v-4" />
+            <path d="M12 8h.01" />
+        </IconContainer>
     {:else if icon == 'shield'}
         <IconContainer {title} {size}>
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
@@ -189,9 +201,17 @@ const { icon, title, size = '12' }: Props = $props()
             <path d="M21.378 16.626a1 1 0 0 0-3.004-3.004l-4.01 4.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z" />
             <circle cx="10" cy="8" r="5" />
         </IconContainer>
+    {:else if icon == 'arrow-left'}
+        <IconContainer {title} {size}>
+            <path d="M19 12H5M12 19l-7-7 7-7" />
+        </IconContainer>
     {:else if icon == 'arrow-right'}
         <IconContainer {title} {size}>
             <path d="M5 12h14M13 5l7 7-7 7" />
+        </IconContainer>
+    {:else if icon == 'menu'}
+        <IconContainer {title} {size}>
+            <path d="M4 5h16M4 12h16M4 19h16" />
         </IconContainer>
     {:else if icon == 'chevron-down'}
         <IconContainer {title} {size}>

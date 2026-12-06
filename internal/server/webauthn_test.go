@@ -80,11 +80,11 @@ func TestLogWebAuthnErrorIncludesConciseStructuredDiagnostic(t *testing.T) {
 	logOutput := output.String()
 	assert.Contains(t, logOutput, "WebAuthn ceremony failed")
 	assert.Contains(t, logOutput, "ceremony=login")
-	assert.Contains(t, logOutput, "webauthn_error_type=invalid_request")
-	assert.Contains(t, logOutput, `webauthn_error_details="Parse error for Assertion"`)
-	assert.NotContains(t, logOutput, "webauthn_debug=")
-	assert.NotContains(t, logOutput, "webauthn_cause=")
-	assert.NotContains(t, logOutput, "webauthn_field_types=")
+	assert.Contains(t, logOutput, "webauthnErrorType=invalid_request")
+	assert.Contains(t, logOutput, `webauthnErrorDetails="Parse error for Assertion"`)
+	assert.NotContains(t, logOutput, "webauthnDebug=")
+	assert.NotContains(t, logOutput, "webauthnCause=")
+	assert.NotContains(t, logOutput, "webauthnFieldTypes=")
 	assert.NotContains(t, logOutput, "sensitive debug details")
 }
 

@@ -51,6 +51,16 @@ If you modify `internal/config.Config` or any struct referenced from it, always 
 
 The Go build tag `unit` is meant for files that contain helpers for unit tests. It should never be included in a Go test file (ending in `_test.go`).
 
+Log attribute keys are camelCase, e.g. `slog.String("userId", ...)`.
+
+### Database transactions
+
+- When a method or handler runs queries that depend on each other, such as loading a user and then one of their credentials, or checking a row and then updating it, run them in a single `db.ExecuteInTransaction` call. Inside it, use the stores from the transaction (`tx.AuthStore()`), not from `s.db`.
+- Write the audit row in the same transaction with `s.auditEventTx`, so it's committed or rolled back together with the change it records.
+- Never call an actor inside a transaction (including anything on `s.actors` and the actor-backed rate limiters). The same goes for any other network I/O. Call actors before the transaction begins or after it ends. The only exception is `s.actors.NudgeAuditStream()`, which never blocks.
+- CPU-only work, such as verifying signatures, can run inside a transaction, but keep transactions short.
+- A single query doesn't need a transaction. Neither do read-only handlers, unless their reads must be consistent with each other.
+
 ## JavaScript, TypeScript, JSX, and TSX
 
 ### Package management
@@ -75,6 +85,9 @@ if (foo) {
 
 - One sentence per line; do not wrap to a max line length
 - No trailing period on single-line comments
+- Prefer comments that explain intent, invariants, or why a branch exists
+- Avoid comments that simply restate the next line of code
+- For multi-step logic, use short section comments to separate the steps and explain why each step exists
 
 ```go
 // Wrong — wrapped mid-sentence
@@ -133,3 +146,31 @@ make lint
 ## Git
 
 Do not stage or unstage changes unless the user explicitly asks you to.
+
+Never use git commands to move, rename, or delete files, such as `git mv` or `git rm`, because they stage the change. Use `mv` and `rm` instead.
+
+### Commit messages
+
+Write the subject line in the imperative mood, without a trailing period, following the conventional commit prefixes. For example:
+
+- `feat:` for new features
+- `fix:` for bug fixes
+- `fix(sec):` for security-related fixes
+- `refactor:` for refactorings
+- `docs:` for docs-only changes
+
+The prefix is followed by a lowercase summary.
+
+When a commit does more than one thing, list the changes in the body as a numbered list, one line each, without trailing periods.
+Describe what changes for users, and leave out refactors and test-only changes.
+
+If the commit breaks something for users, end the body with a paragraph that starts with `**Breaking**:`, says what breaks, and what users need to do.
+
+```text
+fix(sec): harden ssh-agent and published PEM keys
+
+1. ssh-agent signs only SSH logins and git signatures for its key
+2. Backups are written with mode 0600
+
+**Breaking**: ssh-agent refuses to sign anything other than SSH logins and git signatures, and its --note is limited to 66 characters
+```

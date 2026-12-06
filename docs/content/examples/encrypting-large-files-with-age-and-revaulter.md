@@ -7,13 +7,16 @@ weight: 34
 
 ## Setup
 
-1. Generate an age keypair:
+1. Generate an age key pair, and save its public key to a separate file:
 
     ```bash
     age-keygen -o age-key.txt
+    age-keygen -y age-key.txt > age-recipient.txt
     ```
 
-    This creates a file containing the private key (`AGE-SECRET-KEY-...`) and a comment with the public key (`age1...`). Note the public key: you'll use it for encryption.
+    `age-key.txt` contains the private key (`AGE-SECRET-KEY-PQ-...`), and `age-recipient.txt` the public key (`age1pq1...`), which you'll use for encryption.
+
+    > age 1.4 and newer create post-quantum keys by default. With age 1.3, add `-pq` to the first command.
 
 2. Wrap the age private key with Revaulter, and save the result:
 
@@ -21,8 +24,8 @@ weight: 34
     revaulter-cli encrypt \
       --server https://revaulter.example.com \
       --request-key AbCdEf0123456789GhIj \
+      --user-id 00000000-0000-0000-0000-000000000000 \
       --key-label age-key \
-      --algorithm A256GCM \
       --input age-key.txt \
       > age-key-wrapped.json
     ```
@@ -37,7 +40,7 @@ weight: 34
 
 You now have:
 
-- The age **public key** (`age1...`), which is safe to store anywhere and is used for encryption
+- The age **public key** (`age-recipient.txt`), which is safe to store anywhere and is used for encryption
 - The age **private key**, wrapped by Revaulter (`age-key-wrapped.json`), which can't be used without passkey approval
 
 ## Encrypting a file
@@ -45,7 +48,7 @@ You now have:
 Anyone with the public key can encrypt, without involving Revaulter:
 
 ```bash
-age -r age1xxxxxxxxxxxxxxxxx \
+age -R age-recipient.txt \
   -o backup.tar.age \
   backup.tar
 ```
@@ -60,12 +63,14 @@ set -euo pipefail
 
 REVAULTER_SERVER="https://revaulter.example.com"
 REQUEST_KEY="AbCdEf0123456789GhIj"
+USER_ID="00000000-0000-0000-0000-000000000000"
 WRAPPED_KEY="age-key-wrapped.json"
 
 # Unwrap the age private key, which requires passkey approval, and pass it to age
 revaulter-cli decrypt \
     --server "$REVAULTER_SERVER" \
     --request-key "$REQUEST_KEY" \
+    --user-id "$USER_ID" \
     --json "$WRAPPED_KEY" \
     --format raw \
     --note "age decrypt" \

@@ -155,7 +155,7 @@ databaseDSN:
 ## secretKey (string)
 ## Description:
 ##   Instance-wide secret to derive encryption keys.
-##   It's recommended to generate with `openssl rand -base64 32`.
+##   It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`.
 ##
 ##   IMPORTANT: rotating `secretKey` changes the PRF salt for every user effectively bricks every existing account. Treat this value as immutable for the lifetime of the instance - if you must rotate it, plan on every user re-registering from scratch.
 ##
@@ -166,7 +166,7 @@ secretKey:
 ## sessionSigningKey (string)
 ## Description:
 ##   Secret used to sign session tokens
-##   It's recommended to generate with `openssl rand -base64 32`
+##   It should be at least 32 characters long. It's recommended to generate with `openssl rand -base64 32`
 ##   If unset, Revaulter generates a random session signing key at startup, which invalidates existing sessions on restart
 #sessionSigningKey:
 
@@ -190,8 +190,9 @@ secretKey:
 
 ## disableSignup (boolean)
 ## Description:
-##   Disable creation of new user accounts.
-## Default: false
+##   Controls whether new user accounts can be created.
+##   If unset, anyone can create the first account, and once an account exists, account creation is disabled.
+##   Set to `true` to always disable account creation, or to `false` to always allow it.
 #disableSignup:
 
 ## oidcAllowPrivateAddresses (boolean)
@@ -204,7 +205,7 @@ secretKey:
 ## sessionTimeout (duration)
 ## Description:
 ##   Timeout for sessions before having to authenticate again, as a Go duration.
-##   This cannot be more than 1 hour.
+##   This must be between 1 minute and 1 hour.
 ## Default: 5m
 #sessionTimeout:
 

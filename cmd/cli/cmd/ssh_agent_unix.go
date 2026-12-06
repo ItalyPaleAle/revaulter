@@ -7,10 +7,13 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"net"
@@ -26,8 +29,8 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/cliutil"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -47,6 +50,8 @@ func newSshAgentCmd() *cobra.Command {
 
 SSH clients point SSH_AUTH_SOCK at the socket. When they request a signature, the agent sends a sign request to the Revaulter server. The user approves via their browser and passkey, and the resulting signature is returned to SSH.
 
+The agent signs only SSH logins and git signatures (as git does when gpg.format is ssh), refusing anything else.
+
 Note: The signing key must be published from the Revaulter web interface before the agent will advertise it. Publishing attaches an anchor-signed proof that binds the key to your pinned anchor, which is what stops a compromised server from substituting a key of its own. Run "revaulter-cli trust" (or any other revaulter-cli command) at least once with a TTY to pin the server anchor before running the agent in a non-interactive environment.`,
 		RunE: f.Run,
 	}
@@ -60,7 +65,7 @@ Note: The signing key must be published from the Revaulter web interface before 
 	if algFlag != nil {
 		algFlag.DefValue = protocolv2.SigningAlgES256
 		_ = algFlag.Value.Set(protocolv2.SigningAlgES256)
-		algFlag.Usage = "Signing algorithm: 'ES256' (default) or 'Ed25519'"
+		algFlag.Usage = "Signing algorithm: 'ES256' (default), 'ES384', 'ES512', or 'Ed25519'"
 	}
 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
@@ -85,16 +90,19 @@ func (f *sshAgentFlags) Validate() error {
 	case !ok:
 		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
 	case canonical == protocolv2.SigningAlgEd25519ph:
-		return errors.New("ssh-agent does not support Ed25519ph; use ES256 or Ed25519")
+		return errors.New("ssh-agent does not support Ed25519ph - use ES256, ES384, ES512, or Ed25519")
+	case protocolv2.IsMLDSASigningAlgorithm(canonical):
+		return fmt.Errorf("ssh-agent does not support %s yet - use ES256, ES384, ES512, or Ed25519", canonical)
 	default:
 		f.Algorithm = canonical
 	}
 
-	// Every sign request submitted by the agent carries the prefixed note, so the prefix eats into the server's limit
-	if len(sshAgentSignNote(f.Note)) > protocolv2.MaxNoteLength {
+	// Every sign request submitted by the agent carries a prefixed note, so the prefix eats into the server's limit
+	// The SSH user name is added only if it fits, so it isn't counted here
+	if len(f.Note) > sshAgentMaxUserNoteLength {
 		return fmt.Errorf(
-			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent prefixes it with %q",
-			sshAgentMaxUserNoteLength, len(f.Note), sshAgentNotePrefix,
+			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent starts the note with %q or %q",
+			sshAgentMaxUserNoteLength, len(f.Note), sshAgentLoginNotePrefix, sshAgentGitNotePrefix,
 		)
 	}
 
@@ -158,7 +166,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 
 	log.Info("SSH agent listening",
 		slog.String("socket", f.SocketPath),
-		slog.String("key_label", f.KeyLabel),
+		slog.String("keyLabel", f.KeyLabel),
 		slog.String("comment", f.Comment),
 	)
 	fmt.Fprintf(os.Stderr, "export SSH_AUTH_SOCK=%s\n", shellQuote(f.SocketPath))
@@ -173,12 +181,12 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 				}
 
 				if isRetriableAcceptError(lErr) {
-					log.Warn("Retriable SSH agent accept error", slog.Any("err", lErr))
+					log.Warn("Retriable SSH agent accept error", slog.Any("error", lErr))
 					time.Sleep(100 * time.Millisecond)
 					continue
 				}
 
-				log.Error("SSH agent accept error", slog.Any("err", lErr))
+				log.Error("SSH agent accept error", slog.Any("error", lErr))
 				return
 			}
 
@@ -187,7 +195,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 				// ServeAgent always returns a non-nil error, including io.EOF when the client disconnects normally
 				rErr := agent.ServeAgent(a, conn)
 				if !errors.Is(rErr, net.ErrClosed) {
-					log.Debug("SSH agent connection closed", slog.Any("err", rErr))
+					log.Debug("SSH agent connection closed", slog.Any("error", rErr))
 				}
 			}()
 		}
@@ -245,16 +253,16 @@ func isRetriableAcceptError(err error) bool {
 }
 
 // defaultSSHAgentSocketPath returns a socket path under a private per-user directory
+// It creates the directories that are missing, and fails if another user could replace the socket
 func defaultSSHAgentSocketPath(keyLabel string) (string, error) {
-	dir := defaultSSHAgentSocketDir()
-	err := os.MkdirAll(dir, 0o700)
-	if err != nil {
-		return "", fmt.Errorf("failed to create SSH agent socket directory: %w", err)
-	}
-
-	err = os.Chmod(dir, 0o700)
-	if err != nil {
-		return "", fmt.Errorf("failed to restrict SSH agent socket directory: %w", err)
+	// Check every directory from the outermost one that must be private
+	// When XDG_RUNTIME_DIR is unset that's the per-user directory under the temporary directory, which other users could otherwise create first, as a symlink or with a mode that lets them swap its contents
+	base, dir := defaultSSHAgentSocketDirs()
+	for _, d := range []string{base, dir} {
+		err := ensurePrivateDir(d)
+		if err != nil {
+			return "", fmt.Errorf("SSH agent socket directory: %w - fix it or choose another path with --socket", err)
+		}
 	}
 
 	return filepath.Join(dir, "ssh-agent-"+keyLabel+".sock"), nil
@@ -262,12 +270,55 @@ func defaultSSHAgentSocketPath(keyLabel string) (string, error) {
 
 // defaultSSHAgentSocketDir returns the resolved private directory for the default socket path
 func defaultSSHAgentSocketDir() string {
-	base := os.Getenv("XDG_RUNTIME_DIR")
+	_, dir := defaultSSHAgentSocketDirs()
+	return dir
+}
+
+// defaultSSHAgentSocketDirs returns the directory for the default socket path, and the directory that contains it
+// Both must be private to the current user
+func defaultSSHAgentSocketDirs() (base string, dir string) {
+	base = os.Getenv("XDG_RUNTIME_DIR")
 	if base == "" {
 		base = filepath.Join(os.TempDir(), fmt.Sprintf("revaulter-ssh-agent-%d", os.Getuid()))
 	}
 
-	return filepath.Join(base, "revaulter")
+	return base, filepath.Join(base, "revaulter")
+}
+
+// ensurePrivateDir creates dir with mode 0700 if it doesn't exist, and checks that it's a directory owned by the current user that no one else can access
+// For existing directories, report wrong modes
+func ensurePrivateDir(dir string) error {
+	err := os.Mkdir(dir, 0o700)
+	switch {
+	case err == nil:
+		// Mkdir applies the umask, so set the mode explicitly on the new directory
+		err = os.Chmod(dir, 0o700)
+		if err != nil {
+			return fmt.Errorf("failed to set the permissions of %s: %w", dir, err)
+		}
+	case !errors.Is(err, fs.ErrExist):
+		return fmt.Errorf("failed to create %s: %w", dir, err)
+	}
+
+	// Use Lstat so a symlink is detected instead of followed
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("failed to check %s: %w", dir, err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symlink", dir)
+	case !info.IsDir():
+		return fmt.Errorf("%s is not a directory", dir)
+	case !ok || int64(st.Uid) != int64(os.Getuid()):
+		return fmt.Errorf("%s is not owned by the current user", dir)
+	case info.Mode().Perm()&0o077 != 0:
+		return fmt.Errorf("%s can be accessed by other users (mode %04o, it must be 0700)", dir, info.Mode().Perm())
+	}
+
+	return nil
 }
 
 // revaulterSSHAgent implements agent.Agent, routing all sign requests through Revaulter
@@ -286,7 +337,7 @@ func (a *revaulterSSHAgent) List() ([]*agent.Key, error) {
 	advertised, err := a.fetchSigningPubkey(ctx)
 	if err != nil {
 		// ServeAgent only reports a generic failure to the SSH client, so without this the reason is invisible to the operator
-		a.log.Error("Failed to list the signing key", slog.Any("err", err))
+		a.log.Error("Failed to list the signing key", slog.Any("error", err))
 		return nil, err
 	}
 
@@ -299,21 +350,31 @@ func (a *revaulterSSHAgent) List() ([]*agent.Key, error) {
 
 // Sign submits a sign request to the Revaulter server and translates the response into SSH wire format
 func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	// Sign only SSH logins and git signatures, so a forwarded agent can't get a signature over anything else, such as a release digest or a JWT
+	note, err := sshAgentSignNote(data, key, a.flags.Note)
+	if err != nil {
+		a.log.Error("Refusing to sign", slog.Any("error", err))
+		return nil, err
+	}
+
 	ctx, cancel := a.operationContext(a.signTimeout())
 	defer cancel()
 
 	advertised, err := a.validateSigningKey(ctx, key)
 	if err != nil {
 		// As in List, the SSH client only ever sees a generic failure
-		a.log.Error("Refusing to sign", slog.Any("err", err))
+		a.log.Error("Refusing to sign", slog.Any("error", err))
 		return nil, err
 	}
 
 	// Compute the value to sign
 	var value string
-	if a.flags.Algorithm == protocolv2.SigningAlgES256 {
-		// For ES256, compute the SHA-256 digest
-		value = utils.SHA256Base64URL(data)
+	ecParams, isECDSA := protocolv2.ECDSAParameters(a.flags.Algorithm)
+	if isECDSA {
+		// RFC 5656 pairs nistp256/384/521 with SHA-256/384/512, matching JWA's ES256/384/512
+		h := ecParams.Hash.New()
+		_, _ = h.Write(data)
+		value = base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 	} else {
 		// For Ed25519, hashing is done during the signing process
 		err = ensureWithinInputLimit("ssh-agent signing input", len(data))
@@ -330,10 +391,13 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		KeyLabel:  a.flags.KeyLabel,
 		Algorithm: a.flags.Algorithm,
 		Timeout:   a.flags.GetTimeoutDuration(),
-		Note:      sshAgentSignNote(a.flags.Note),
+		Note:      note,
 		Value:     value,
-		OnSubmitted: func(state string) {
-			a.log.Info("Waiting for browser confirmation", slog.String("state", state))
+		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
+			a.log.Info("Waiting for browser confirmation",
+				slog.String("state", state),
+				slog.String("verificationCode", cliutil.FormatVerificationCode(code)),
+			)
 		},
 	})
 	if err != nil {
@@ -350,20 +414,20 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	// Comparing it against the advertised key catches a server that served one key to List() and relayed a signature from another
 	if signResp.SigningKeyID == "" {
 		err = errors.New("sign response does not report a signing key id - the server is running a version that is too old for this version of revaulter-cli")
-		a.log.Error("Refusing to return the signature", slog.Any("err", err))
+		a.log.Error("Refusing to return the signature", slog.Any("error", err))
 		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(signResp.SigningKeyID), []byte(advertised.KeyID)) != 1 {
 		err = fmt.Errorf("the browser signed with key %q but the server advertised key %q", signResp.SigningKeyID, advertised.KeyID)
-		a.log.Error("Refusing to return the signature", slog.Any("err", err))
+		a.log.Error("Refusing to return the signature", slog.Any("error", err))
 		return nil, err
 	}
 
 	sig := &ssh.Signature{Format: key.Type()}
-	if a.flags.Algorithm == protocolv2.SigningAlgES256 {
-		// Convert IEEE P1363 r||s (64 bytes) to the SSH ECDSA wire format: mpint r, mpint s
-		r := new(big.Int).SetBytes(sigBytes[:32])
-		s := new(big.Int).SetBytes(sigBytes[32:])
+	if isECDSA {
+		// Convert IEEE P1363 r||s to the SSH ECDSA wire format: mpint r, mpint s
+		r := new(big.Int).SetBytes(sigBytes[:ecParams.CoordinateSize])
+		s := new(big.Int).SetBytes(sigBytes[ecParams.CoordinateSize:])
 		sig.Blob = ssh.Marshal(struct{ R, S *big.Int }{R: r, S: s})
 	} else {
 		sig.Blob = sigBytes
@@ -376,21 +440,202 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	return sig, nil
 }
 
-// sshAgentNotePrefix is prepended to the user's --note on every sign request submitted by the agent
-// It counts against the server's protocolv2.MaxNoteLength budget, so sshAgentFlags.Validate checks the combined length
-const sshAgentNotePrefix = "SSH auth"
+// sshAgentLoginNotePrefix is prepended to the user's --note on sign requests for SSH logins
+const sshAgentLoginNotePrefix = "SSH auth"
+
+// sshAgentGitNotePrefix is prepended to the user's --note on sign requests for git signatures
+const sshAgentGitNotePrefix = "Git signature"
 
 // sshAgentMaxUserNoteLength is how much of the server's note budget is left for the user's own --note
-// Both the prefix and the space that joins it to the user's text count against protocolv2.MaxNoteLength
-const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - len(sshAgentNotePrefix) - 1
+// The longer prefix and the space that joins it to the user's text count against protocolv2.MaxNoteLength
+const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLoginNotePrefix), len(sshAgentGitNotePrefix)) - 1
 
-// sshAgentSignNote returns the note shown to the user for SSH auth approvals
-func sshAgentSignNote(extra string) string {
-	if extra == "" {
-		return sshAgentNotePrefix
+// errUnsupportedSignData is returned when the agent is asked to sign data that isn't an SSH login or a git signature with its key
+var errUnsupportedSignData = errors.New("the agent signs only SSH logins and git signatures with its key")
+
+// sshAgentSignNote checks that data is something the agent signs with key, and returns the note to show for it
+func sshAgentSignNote(data []byte, key ssh.PublicKey, extra string) (string, error) {
+	// A login request can't start with the magic preamble: read as the length of its session ID, it would be over 1 GB
+	if bytes.HasPrefix(data, []byte(sshSigMagic)) {
+		err := parseGitSignatureRequest(data)
+		if err != nil {
+			return "", err
+		}
+
+		return sshAgentGitNote(extra), nil
 	}
 
-	return sshAgentNotePrefix + " " + extra
+	user, err := parseSSHUserAuthRequest(data, key)
+	if err != nil {
+		return "", err
+	}
+
+	return sshAgentLoginNote(extra, user), nil
+}
+
+// sshAgentGitNote returns the note shown to the user for git signature approvals
+func sshAgentGitNote(extra string) string {
+	if extra == "" {
+		return sshAgentGitNotePrefix
+	}
+
+	return sshAgentGitNotePrefix + " " + extra
+}
+
+// sshAgentLoginNote returns the note shown to the user for SSH login approvals
+// It ends with the user name the SSH client logs in as, shortened if it doesn't fit in the note
+func sshAgentLoginNote(extra string, sshUser string) string {
+	note := sshAgentLoginNotePrefix
+	if extra != "" {
+		note += " " + extra
+	}
+
+	user := sanitizeSSHUserForNote(sshUser)
+	room := protocolv2.MaxNoteLength - len(note) - len(" as ")
+	switch {
+	case user == "" || room < len("x..."):
+		return note
+	case len(user) > room:
+		user = user[:room-len("...")] + "..."
+	}
+
+	return note + " as " + user
+}
+
+// sanitizeSSHUserForNote replaces the characters that notes can't contain
+// Spaces are replaced too, so the remote end, which chooses the user name, can't make it read like the rest of the note
+func sanitizeSSHUserForNote(user string) string {
+	b := []byte(user)
+	for i, ch := range b {
+		if (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '.' && ch != '_' && ch != '-' {
+			b[i] = '_'
+		}
+	}
+
+	return string(b)
+}
+
+const (
+	// sshMsgUserAuthRequest is the SSH_MSG_USERAUTH_REQUEST message number (RFC 4252)
+	sshMsgUserAuthRequest = 50
+	// sshAuthMethodPublicKey is the public key authentication method (RFC 4252 section 7)
+	sshAuthMethodPublicKey = "publickey"
+	// sshAuthMethodPublicKeyHostBound is the OpenSSH variant of the public key method that also binds the server's host key
+	sshAuthMethodPublicKeyHostBound = "publickey-hostbound-v00@openssh.com"
+)
+
+// sshUserAuthSignedData is the data an SSH client signs to log in with a public key (RFC 4252 section 7)
+// What follows the key depends on the method
+type sshUserAuthSignedData struct {
+	SessionID []byte
+	Type      byte
+	User      string
+	Service   string
+	Method    string
+	// HasSignature is a boolean, read as a byte so that only the value 1 is accepted
+	HasSignature byte
+	Algorithm    string
+	PublicKey    []byte
+	Rest         []byte `ssh:"rest"`
+}
+
+// parseSSHUserAuthRequest checks that data is what an SSH client signs to log in with key, and returns the user name it logs in as
+// The checks match what OpenSSH's agent does for keys restricted to logins
+func parseSSHUserAuthRequest(data []byte, key ssh.PublicKey) (string, error) {
+	if key == nil {
+		return "", errors.New("missing SSH public key")
+	}
+
+	var req sshUserAuthSignedData
+	err := ssh.Unmarshal(data, &req)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errUnsupportedSignData, err)
+	}
+
+	switch {
+	case len(req.SessionID) == 0:
+		return "", fmt.Errorf("%w: the session ID is empty", errUnsupportedSignData)
+	case req.Type != sshMsgUserAuthRequest:
+		return "", fmt.Errorf("%w: unexpected message type %d", errUnsupportedSignData, req.Type)
+	case req.Service != "ssh-connection":
+		return "", fmt.Errorf("%w: unexpected service %q", errUnsupportedSignData, req.Service)
+	case req.HasSignature != 1:
+		return "", fmt.Errorf("%w: the request doesn't carry a signature", errUnsupportedSignData)
+	case req.Algorithm != key.Type():
+		return "", fmt.Errorf("%w: unexpected key algorithm %q", errUnsupportedSignData, req.Algorithm)
+	case !bytes.Equal(req.PublicKey, key.Marshal()):
+		return "", fmt.Errorf("%w: the request is for another key", errUnsupportedSignData)
+	}
+
+	switch req.Method {
+	case sshAuthMethodPublicKey:
+		if len(req.Rest) != 0 {
+			return "", fmt.Errorf("%w: unexpected data after the key", errUnsupportedSignData)
+		}
+	case sshAuthMethodPublicKeyHostBound:
+		// The server's host key follows, and nothing else
+		var hostBound struct {
+			HostKey []byte
+		}
+		err = ssh.Unmarshal(req.Rest, &hostBound)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid host key: %w", errUnsupportedSignData, err)
+		}
+		_, err = ssh.ParsePublicKey(hostBound.HostKey)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid host key: %w", errUnsupportedSignData, err)
+		}
+	default:
+		return "", fmt.Errorf("%w: unexpected method %q", errUnsupportedSignData, req.Method)
+	}
+
+	return req.User, nil
+}
+
+const (
+	// sshSigMagic starts the data that "ssh-keygen -Y sign" asks the agent to sign (PROTOCOL.sshsig in OpenSSH)
+	sshSigMagic = "SSHSIG"
+	// sshSigNamespaceGit is the namespace git uses for commit and tag signatures
+	sshSigNamespaceGit = "git"
+)
+
+// sshSigSignedData is the data that "ssh-keygen -Y sign" asks the agent to sign, after the magic preamble
+// It holds a hash of the message, not the message
+type sshSigSignedData struct {
+	Namespace string
+	// Reserved is empty today, and the format says to ignore it
+	Reserved      []byte
+	HashAlgorithm string
+	Hash          []byte
+}
+
+// parseGitSignatureRequest checks that data is what "ssh-keygen -Y sign" asks the agent to sign for git
+// Signatures for other namespaces are refused
+func parseGitSignatureRequest(data []byte) error {
+	var req sshSigSignedData
+	err := ssh.Unmarshal(data[len(sshSigMagic):], &req)
+	if err != nil {
+		return fmt.Errorf("%w: invalid SSH signature request: %w", errUnsupportedSignData, err)
+	}
+
+	if req.Namespace != sshSigNamespaceGit {
+		return fmt.Errorf("%w: SSH signatures for namespace %q aren't allowed", errUnsupportedSignData, req.Namespace)
+	}
+
+	var hashSize int
+	switch req.HashAlgorithm {
+	case "sha256":
+		hashSize = sha256.Size
+	case "sha512":
+		hashSize = sha512.Size
+	default:
+		return fmt.Errorf("%w: unexpected hash algorithm %q", errUnsupportedSignData, req.HashAlgorithm)
+	}
+	if len(req.Hash) != hashSize {
+		return fmt.Errorf("%w: the hash is %d bytes, not %d", errUnsupportedSignData, len(req.Hash), hashSize)
+	}
+
+	return nil
 }
 
 // validateSigningKey rejects sign requests for keys this agent did not advertise

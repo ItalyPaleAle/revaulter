@@ -3,8 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -125,12 +123,7 @@ func enableOIDCForUser(t *testing.T, srv *Server, userID string, iss *requestjwt
 func newTestCreateBody(t *testing.T) map[string]any {
 	t.Helper()
 
-	clientPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	clientJWK, err := protocolv2.ECP256PublicJWKFromECDH(clientPriv.PublicKey())
-	require.NoError(t, err)
-
-	return newV2CreateRequestBody("disk-key", "A256GCM", clientJWK)
+	return newV2CreateRequestBody("disk-key", "A256GCM")
 }
 
 func TestServerRequestOIDCAuthentication(t *testing.T) {
@@ -166,6 +159,10 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, bob.ID, tokenUserID)
 		require.Nil(t, getTestRequest(t, srv, alice.ID, state))
+
+		assert.Equal(t, db.RequestorAuthOIDC, rec.RequestorAuth)
+		assert.Equal(t, iss.URL, rec.OIDCIssuer)
+		assert.Equal(t, subject, rec.OIDCSubject)
 
 		// The audit log records the method and the verified claims
 		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: bob.ID, EventType: db.AuditRequestCreate}, 10, "")
@@ -234,6 +231,13 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		//nolint:bodyclose
 		res, body := doRequestCredentialJSON(t, client, http.MethodPost, "encrypt", "RequestKey "+alice.RequestKey, "", newTestCreateBody(t))
 		require.Equal(t, http.StatusAccepted, res.StatusCode, body)
+
+		state, _ := body["state"].(string)
+		rec := getTestRequest(t, srv, alice.ID, state)
+		require.NotNil(t, rec)
+		assert.Equal(t, db.RequestorAuthRequestKey, rec.RequestorAuth)
+		assert.Empty(t, rec.OIDCIssuer)
+		assert.Empty(t, rec.OIDCSubject)
 	})
 
 	t.Run("rejects the request key when it's disabled", func(t *testing.T) {
@@ -296,6 +300,13 @@ func TestServerRequestOIDCLongClaims(t *testing.T) {
 	require.Less(t, len(jwtSubject), 300)
 	jwtID, _ := metadata["jwtId"].(string)
 	require.Less(t, len(jwtID), 300)
+
+	// The subject stored with the request is truncated too
+	state, _ := body["state"].(string)
+	rec := getTestRequest(t, srv, alice.ID, state)
+	require.NotNil(t, rec)
+	require.True(t, strings.HasPrefix(subject, strings.TrimSuffix(rec.OIDCSubject, "…")))
+	require.Less(t, len(rec.OIDCSubject), 300)
 }
 
 func TestServerRequestOIDCDatabaseError(t *testing.T) {
@@ -356,11 +367,15 @@ func TestServerRequestResultToken(t *testing.T) {
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "ResultToken "+resultTokenPrefix+"wrong", "", nil)
 	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
+	// A token for a user that doesn't exist fails the same way
+	//nolint:bodyclose
+	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "ResultToken "+resultTokenPrefix+"user-nobody_abcdefghijklmnop", "", nil)
+	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
 
 	// Result tokens must use the ResultToken scheme, and only work to retrieve results
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "result/"+state, "Bearer "+resultToken, "", nil)
-	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
+	require.Equal(t, http.StatusUnauthorized, res.StatusCode, body)
 	//nolint:bodyclose
 	res, body = doRequestCredentialJSON(t, client, http.MethodGet, "pubkey", "ResultToken "+resultToken, "", nil)
 	require.Equal(t, http.StatusUnauthorized, res.StatusCode, body)
@@ -371,15 +386,11 @@ func TestServerRequestResultToken(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 
 	// Confirm the request, then retrieve the result with the result token
-	browserPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	browserJWK, err := protocolv2.ECP256PublicJWKFromECDH(browserPriv.PublicKey())
-	require.NoError(t, err)
 	//nolint:bodyclose
 	res, body = doSessionPostJSON(t, client, "/v2/api/confirm", sessionCookie, map[string]any{
 		"state":            state,
 		"confirm":          true,
-		"responseEnvelope": newV2ResponseEnvelope(browserJWK),
+		"responseEnvelope": newV2ResponseEnvelope(),
 	})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 
@@ -433,8 +444,9 @@ func TestServerRequestAuthorizationSchemes(t *testing.T) {
 		{name: "request key without a scheme", authorization: alice.RequestKey, expected: http.StatusOK},
 		{name: "JWT with the Bearer scheme", authorization: "Bearer " + token, userID: bob.ID, expected: http.StatusOK},
 		// JWTs must use the Bearer scheme, otherwise they're treated as request keys, which don't exist
-		{name: "JWT with the RequestKey scheme", authorization: "RequestKey " + token, userID: bob.ID, expected: http.StatusNotFound},
-		{name: "JWT without a scheme", authorization: token, userID: bob.ID, expected: http.StatusNotFound},
+		{name: "JWT with the RequestKey scheme", authorization: "RequestKey " + token, userID: bob.ID, expected: http.StatusUnauthorized},
+		{name: "JWT without a scheme", authorization: token, userID: bob.ID, expected: http.StatusUnauthorized},
+		{name: "unknown request key", authorization: "RequestKey not-a-request-key", expected: http.StatusUnauthorized},
 		{name: "unsupported scheme", authorization: "Basic dXNlcjpwYXNz", expected: http.StatusUnauthorized},
 		{name: "missing", authorization: "", expected: http.StatusUnauthorized},
 	}
@@ -449,20 +461,23 @@ func TestServerRequestAuthorizationSchemes(t *testing.T) {
 }
 
 func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
-	setTestConfig(t, "v2-oidc-settings.db")
+	setTestConfig(t, "v2-oidc-settings.db", testWebAuthnConfig())
 	srv := newTestServer(t, nil, nil, nil)
 	startTestServer(t, srv)
 	client := clientForListener(srv.appListener)
 
-	cookie, alice := seedV2SessionCookie(t, srv, "user-alice", "Alice")
+	passkeyUser := seedV2PasskeyUser(t, srv, "user-alice", "Alice")
+	cookie, alice := passkeyUser.cookie, passkeyUser.user
 
 	// Add an issuer
+	reauth, _ := passkeyUser.confirm(t, client, reauthActionAddRequestOIDCIssuer)
 	//nolint:bodyclose
 	res, body := doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/add", cookie, map[string]any{
 		"displayName": "Release workflow",
 		"issuer":      "https://token.actions.githubusercontent.com",
 		"audience":    testOIDCAudience,
 		"subject":     "repo:example/app:ref:refs/tags/*",
+		"reauth":      reauth,
 	})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	issuers, _ := body["requestOidcIssuers"].([]any)
@@ -487,8 +502,9 @@ func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
 	}
 
 	// Enable OIDC tokens and disable the request key
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionRequestAuthMethods)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": false, "requestOidcEnabled": true})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": false, "requestOidcEnabled": true, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	require.Equal(t, false, body["requestKeyEnabled"])
 	require.Equal(t, true, body["requestOidcEnabled"])
@@ -507,23 +523,26 @@ func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
 	require.Len(t, info.RequestOIDCIssuers, 1)
 
 	// Disabling OIDC tokens keeps the trusted issuers
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionRequestAuthMethods)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": true, "requestOidcEnabled": false})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-auth-methods", cookie, map[string]any{"requestKeyEnabled": true, "requestOidcEnabled": false, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	user, err = srv.db.AuthStore().GetUserByID(t.Context(), alice.ID)
 	require.NoError(t, err)
 	require.Len(t, user.RequestOIDC, 1)
 
 	// Delete the issuer
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionDeleteRequestOIDCIssuer)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID, "reauth": reauth})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
 	issuers, _ = body["requestOidcIssuers"].([]any)
 	require.NotNil(t, issuers)
 	require.Empty(t, issuers)
 
+	reauth, _ = passkeyUser.confirm(t, client, reauthActionDeleteRequestOIDCIssuer)
 	//nolint:bodyclose
-	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID})
+	res, body = doSessionPostJSON(t, client, "/v2/auth/request-oidc-issuers/delete", cookie, map[string]any{"id": addedID, "reauth": reauth})
 	require.Equal(t, http.StatusNotFound, res.StatusCode, body)
 
 	// Every change is audited

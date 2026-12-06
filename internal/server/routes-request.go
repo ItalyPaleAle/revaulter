@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -40,16 +38,14 @@ type v2RequestSigningPubkeyResponse struct {
 }
 
 type v2RequestPubkeyResponse struct {
-	UserID   string          `json:"userId"`
-	EcdhP256 json.RawMessage `json:"ecdhP256"`
-	Mlkem768 string          `json:"mlkem768"`
+	UserID           string `json:"userId"`
+	RequestEncAlg    string `json:"requestEncAlg"`
+	RequestEncPubkey string `json:"requestEncPubkey"`
 
 	// Hybrid anchor pubkeys + bundle self-signatures
 	// The CLI pins the anchor pubkeys (TOFU) and verifies both signatures over the bundle to detect server-side pubkey substitution attacks
-	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey"`
-	AnchorMldsa87PublicKey string `json:"anchorMldsa87PublicKey"`
-	// wrappedKeyEpoch is retained for CLIs that predate versioning and only ever reflects the epoch bound into v1 signatures (always 1), NOT the user's live epoch
-	WrappedKeyEpoch              int64  `json:"wrappedKeyEpoch"`
+	AnchorEs384PublicKey         string `json:"anchorEs384PublicKey"`
+	AnchorMldsa87PublicKey       string `json:"anchorMldsa87PublicKey"`
 	PubkeyBundleVersion          int64  `json:"pubkeyBundleVersion"`
 	PubkeyBundleSignatureEs384   string `json:"pubkeyBundleSignatureEs384"`
 	PubkeyBundleSignatureMldsa87 string `json:"pubkeyBundleSignatureMldsa87"`
@@ -66,6 +62,11 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		if user == nil {
 			// Should never happen
 			AbortWithErrorJSON(c, errors.New("missing request user in context"))
+			return
+		}
+
+		if !user.HasRequestEncKey() {
+			AbortWithErrorJSON(c, errRequestEncKeyNotSetUp)
 			return
 		}
 
@@ -103,10 +104,9 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		state := uuid.NewV4().String()
 
 		encEnvelope := protocolv2.RequestEncEnvelope{
-			CliEphemeralPublicKey: body.CliEphemeralPublicKey,
-			MlkemCiphertext:       body.MlkemCiphertext,
-			Nonce:                 body.EncryptedPayloadNonce,
-			Ciphertext:            body.EncryptedPayload,
+			KemCiphertext: body.KemCiphertext,
+			Nonce:         body.EncryptedPayloadNonce,
+			Ciphertext:    body.EncryptedPayload,
 		}
 		encEnvelopeJSON, err := json.Marshal(encEnvelope)
 		if err != nil {
@@ -115,6 +115,7 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 		}
 
 		// Store the request in the user's actor, which also writes the envelope and the audit log event, and notifies the list streams
+		requestorAuth, oidcIssuer, oidcSubject := requestorAuthFromCtx(c)
 		auditIn := s.auditInputFromContext(c, auditFields{
 			EventType:    db.AuditRequestCreate,
 			Outcome:      db.AuditOutcomeSuccess,
@@ -130,6 +131,9 @@ func (s *Server) RouteV2RequestCreate(operation string) gin.HandlerFunc {
 				KeyLabel:        body.KeyLabel,
 				Algorithm:       body.Algorithm,
 				RequestorIP:     c.ClientIP(),
+				RequestorAuth:   requestorAuth,
+				OIDCIssuer:      oidcIssuer,
+				OIDCSubject:     oidcSubject,
 				Note:            body.Note,
 				CreatedAt:       now,
 				ExpiresAt:       now.Add(timeout),
@@ -200,20 +204,25 @@ func (s *Server) RouteV2RequestPubkey(c *gin.Context) {
 		return
 	}
 
-	if user.RequestEncEcdhPubkey == "" || user.RequestEncMlkemPubkey == "" {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusConflict, "User has not configured request encryption key"))
+	sendPubkeyBundle(c, user)
+}
+
+var errRequestEncKeyNotSetUp = NewResponseError(http.StatusConflict, "The user's request encryption key isn't set up yet: the user must sign in to Revaulter once, then try again")
+
+// sendPubkeyBundle sends the user's request public keys and the anchor-signed bundle that binds them to the anchor
+func sendPubkeyBundle(c *gin.Context, user *db.User) {
+	if !user.HasRequestEncKey() {
+		AbortWithErrorJSON(c, errRequestEncKeyNotSetUp)
 		return
 	}
 
 	// Send the response
-	// WrappedKeyEpoch must be the epoch bound into v1 bundle signatures (always PubkeyBundleWrappedKeyEpoch), not the user's live epoch: the bundle is signed once at signup and never re-signed, while the live epoch advances on every password change, which would make the CLI's signature verification fail
 	c.JSON(http.StatusOK, v2RequestPubkeyResponse{
 		UserID:                       user.ID,
-		EcdhP256:                     json.RawMessage(user.RequestEncEcdhPubkey),
-		Mlkem768:                     user.RequestEncMlkemPubkey,
+		RequestEncAlg:                protocolv2.TransportAlg,
+		RequestEncPubkey:             user.RequestEncPubkey,
 		AnchorEs384PublicKey:         user.AnchorEs384PublicKey,
 		AnchorMldsa87PublicKey:       user.AnchorMldsa87PublicKey,
-		WrappedKeyEpoch:              protocolv2.PubkeyBundleWrappedKeyEpoch,
 		PubkeyBundleVersion:          user.PubkeyBundleVersion,
 		PubkeyBundleSignatureEs384:   user.PubkeyBundleSignatureEs384,
 		PubkeyBundleSignatureMldsa87: user.PubkeyBundleSignatureMldsa87,
@@ -282,8 +291,8 @@ func (s *Server) RouteV2RequestResult(c *gin.Context) {
 			logging.LogFromContext(ctx).WarnContext(ctx,
 				"Long-poll subscription evicted by a newer caller for the same state",
 				slog.String("state", state),
-				slog.String("user_id", user.ID),
-				slog.String("client_ip", c.ClientIP()),
+				slog.String("userId", user.ID),
+				slog.String("clientIp", c.ClientIP()),
 			)
 			c.JSON(http.StatusAccepted, protocolv2.RequestResultResponse{
 				State:   state,
@@ -324,10 +333,19 @@ func sendRequestResult(c *gin.Context, userActor actors.UserClient, state string
 			Done:             true,
 			ResponseEnvelope: &env,
 		})
-	case db.V2RequestStatusCanceled, db.V2RequestStatusExpired:
+	case db.V2RequestStatusCanceled:
 		c.JSON(http.StatusConflict, protocolv2.RequestResultResponse{
 			State:  state,
 			Failed: true,
+			Reason: protocolv2.RequestResultReasonCanceled,
+			Error:  "Request was declined",
+		})
+	case db.V2RequestStatusExpired:
+		c.JSON(http.StatusConflict, protocolv2.RequestResultResponse{
+			State:  state,
+			Failed: true,
+			Reason: protocolv2.RequestResultReasonExpired,
+			Error:  "Request expired before it was approved",
 		})
 	default:
 		// Should never happen, as collect returns pending requests without removing them
@@ -397,44 +415,16 @@ func validateV2CreateBody(op string, body *protocolv2.RequestCreateBody) error {
 		return NewResponseError(http.StatusBadRequest, "unsupported requestEncAlg")
 	}
 
-	err := body.CliEphemeralPublicKey.ValidatePublic()
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "invalid cliEphemeralPublicKey: %v", err)
-	}
-
-	mlkemCiphertext, err := utils.DecodeBase64String(body.MlkemCiphertext)
-	if err != nil || mlkemCiphertext == nil {
-		return NewResponseError(http.StatusBadRequest, "mlkemCiphertext is empty or invalid")
-	}
-	body.MlkemCiphertext = base64.RawURLEncoding.EncodeToString(mlkemCiphertext)
-
-	encryptedPayloadNonce, err := utils.DecodeBase64String(body.EncryptedPayloadNonce)
-	if err != nil || encryptedPayloadNonce == nil {
-		return NewResponseError(http.StatusBadRequest, "encryptedPayloadNonce is empty or invalid")
-	}
-	body.EncryptedPayloadNonce = base64.RawURLEncoding.EncodeToString(encryptedPayloadNonce)
-
-	encryptedPayload, err := utils.DecodeBase64String(body.EncryptedPayload)
-	if err != nil || encryptedPayload == nil {
-		return NewResponseError(http.StatusBadRequest, "encryptedPayload is empty or invalid")
-	}
-	if len(encryptedPayload) > protocolv2.MaxEnvelopeCiphertextSize {
+	kemCiphertext, nonce, ciphertext, err := protocolv2.ValidateEnvelopeFields(body.KemCiphertext, body.EncryptedPayloadNonce, body.EncryptedPayload)
+	if errors.Is(err, protocolv2.ErrEnvelopeCiphertextTooLarge) {
 		return NewResponseErrorf(http.StatusRequestEntityTooLarge, "encryptedPayload cannot be larger than %d KB", protocolv2.MaxEnvelopeCiphertextSize>>10)
+	} else if err != nil {
+		return NewResponseErrorf(http.StatusBadRequest, "invalid request envelope: %v", err)
 	}
-	body.EncryptedPayload = base64.RawURLEncoding.EncodeToString(encryptedPayload)
 
-	return nil
-}
-
-// validateEnvelopeCiphertextSize returns an error if the base64-encoded ciphertext of an envelope is larger than allowed
-func validateEnvelopeCiphertextSize(field string, ciphertext string) error {
-	decoded, err := utils.DecodeBase64String(ciphertext)
-	if err != nil {
-		return NewResponseErrorf(http.StatusBadRequest, "Invalid %s: invalid ciphertext format", field)
-	}
-	if len(decoded) > protocolv2.MaxEnvelopeCiphertextSize {
-		return NewResponseErrorf(http.StatusRequestEntityTooLarge, "Invalid %s: ciphertext cannot be larger than %d KB", field, protocolv2.MaxEnvelopeCiphertextSize>>10)
-	}
+	body.KemCiphertext = kemCiphertext
+	body.EncryptedPayloadNonce = nonce
+	body.EncryptedPayload = ciphertext
 
 	return nil
 }
@@ -442,7 +432,8 @@ func validateEnvelopeCiphertextSize(field string, ciphertext string) error {
 // RouteV2RequestSigningPubkey is the handler for GET /v2/request/signing-pubkey
 // It returns the stored public key for a signing key owned by the request-key user
 // Query params: label (required), algorithm (optional, defaults to ES256)
-// The key is auto-stored by the server after each successful sign operation, so no extra registration step is needed
+// The key is stored when the user creates it in the web UI, and auto-stored after each successful sign operation
+// ML-DSA sign requests need the key before the first sign, so for ML-DSA the user must create it in the web UI
 func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 	// Retrieve the user (which includes the key) from the context
 	user := getRequestUserFromCtx(c)
@@ -485,7 +476,7 @@ func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 		return
 	}
 	if rec == nil {
-		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "signing key not found; perform a sign operation first to register the key"))
+		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "signing key not found; create it in the web UI, under Settings → Signing keys"))
 		return
 	}
 
@@ -500,4 +491,21 @@ func (s *Server) RouteV2RequestSigningPubkey(c *gin.Context) {
 		PublicationSignatureEs384:   rec.PublicationSignatureEs384,
 		PublicationSignatureMldsa87: rec.PublicationSignatureMldsa87,
 	})
+}
+
+func requestorAuthFromCtx(c *gin.Context) (method string, oidcIssuer string, oidcSubject string) {
+	switch getRequestAuthMethodFromCtx(c) {
+	case db.AuditAuthMethodRequestKey:
+		return db.RequestorAuthRequestKey, "", ""
+	case db.AuditAuthMethodRequestOIDC:
+		claims := getRequestJWTClaimsFromCtx(c)
+		if claims == nil {
+			return db.RequestorAuthOIDC, "", ""
+		}
+
+		// Truncate unbounded JWT claims to match audit log limits
+		return db.RequestorAuthOIDC, truncateAuditValue(claims.Issuer), truncateAuditValue(claims.Subject)
+	default:
+		return "", "", ""
+	}
 }

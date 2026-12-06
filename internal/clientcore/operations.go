@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
@@ -33,8 +34,8 @@ type Request struct {
 	Tag            string
 	AdditionalData string
 
-	// OnSubmitted, when set, is invoked with the request's state right after the request has been accepted by the server, and before waiting for the user's approval
-	OnSubmitted func(state string)
+	// OnSubmitted, if set, is called once the server accepts the request and before polling for approval
+	OnSubmitted func(state string, code protocolv2.VerificationCode)
 }
 
 // PendingRequest identifies a request that was submitted to the server and is waiting for the user's approval
@@ -44,6 +45,8 @@ type PendingRequest struct {
 	// ResultToken authenticates the calls that retrieve the request's result, with the ResultToken authentication scheme
 	// It's empty when the server doesn't issue result tokens, in which case the request credential is used instead
 	ResultToken string
+	// VerificationCode is the verification code sent inside the encrypted request payload
+	VerificationCode protocolv2.VerificationCode
 }
 
 // Response is the result of an operation approved by the user
@@ -63,15 +66,47 @@ type operationRequestBody struct {
 	Note    string `json:"note,omitempty"`
 
 	// E2EE envelope
-	RequestEncAlg         string                     `json:"requestEncAlg"`
-	CliEphemeralPublicKey protocolv2.ECP256PublicJWK `json:"cliEphemeralPublicKey"`
-	MlkemCiphertext       string                     `json:"mlkemCiphertext"`
-	EncryptedPayloadNonce string                     `json:"encryptedPayloadNonce"`
-	EncryptedPayload      string                     `json:"encryptedPayload"`
+	RequestEncAlg         string `json:"requestEncAlg"`
+	KemCiphertext         string `json:"kemCiphertext"`
+	EncryptedPayloadNonce string `json:"encryptedPayloadNonce"`
+	EncryptedPayload      string `json:"encryptedPayload"`
+}
+
+// normalizeRequest validates and canonicalizes req so client AAD matches the canonical values stored by the server
+func normalizeRequest(req Request) (Request, error) {
+	switch req.Operation {
+	case protocolv2.OperationEncrypt, protocolv2.OperationDecrypt:
+		// Encryption algorithms are stored verbatim by the server rather than normalized
+		if !protocolv2.IsSupportedEncryptionAlgorithm(req.Algorithm) {
+			return req, fmt.Errorf("unsupported encryption algorithm %q", req.Algorithm)
+		}
+	case protocolv2.OperationSign:
+		canonical, ok := protocolv2.NormalizeSigningAlgorithm(req.Algorithm)
+		if !ok {
+			return req, fmt.Errorf("unsupported signing algorithm %q", req.Algorithm)
+		}
+		req.Algorithm = canonical
+	default:
+		return req, fmt.Errorf("unsupported operation %q", req.Operation)
+	}
+
+	keyLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(req.KeyLabel)
+	if !ok {
+		return req, fmt.Errorf("invalid key label: must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
+	}
+	req.KeyLabel = keyLabel
+
+	return req, nil
 }
 
 // Execute submits an operation to the server, waits for the user to approve it in the browser, and returns the decrypted response payload
 func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
+	// Normalize before CreateRequest so BuildTransportAAD uses the same canonical values
+	req, err := normalizeRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
 	kp, err := NewTransportKeyPair()
 	if err != nil {
 		return nil, err
@@ -83,12 +118,14 @@ func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
 	}
 
 	if req.OnSubmitted != nil {
-		req.OnSubmitted(pending.State)
+		req.OnSubmitted(pending.State, pending.VerificationCode)
 	}
 
 	aad := BuildTransportAAD(pending.State, req.Operation, req.Algorithm)
 	payload, err := c.GetResult(ctx, pending, kp, aad, req.Timeout)
-	if err != nil {
+	if errors.Is(err, ErrRequestDeclined) || errors.Is(err, ErrRequestExpired) {
+		return nil, err
+	} else if err != nil {
 		return nil, fmt.Errorf("failed to get response: %w", err)
 	}
 
@@ -105,27 +142,35 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		return nil, errors.New("missing transport key pair")
 	}
 
-	// Fetch the user's static public keys (ECDH + ML-KEM) alongside the hybrid anchor bundle so the client can pin the anchor on first contact and refuse any subsequent pubkey substitution
+	req, err := normalizeRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
 	pubkeys, err := c.fetchAndVerifyUserPubkeys(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user public keys: %w", err)
 	}
 
+	code, err := protocolv2.NewVerificationCode()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate verification code: %w", err)
+	}
+
 	// Build the inner payload (sensitive fields)
 	innerPayload := protocolv2.RequestPayloadInner{
-		Value:                   req.Value,
-		Nonce:                   req.Nonce,
-		Tag:                     req.Tag,
-		AdditionalData:          req.AdditionalData,
-		ClientTransportEcdhKey:  kp.EcdhPublic,
-		ClientTransportMlkemKey: kp.MlkemPublic,
+		Value:              req.Value,
+		Nonce:              req.Nonce,
+		Tag:                req.Tag,
+		AdditionalData:     req.AdditionalData,
+		ClientTransportKey: kp.Public,
+		VerificationCode:   code,
 	}
 
 	// Build AAD from plaintext metadata
 	aad := BuildRequestEncAAD(req.Algorithm, req.KeyLabel, req.Operation)
 
-	// Encrypt the inner payload with hybrid ECDH + ML-KEM
-	cliEphPub, mlkemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.Ecdh, pubkeys.Mlkem, innerPayload, aad)
+	kemCiphertext, nonce, ciphertext, err := EncryptRequestPayload(pubkeys.RequestEnc, innerPayload, aad)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt request payload: %w", err)
 	}
@@ -137,8 +182,7 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 		Timeout:               FormatTimeout(req.Timeout),
 		Note:                  req.Note,
 		RequestEncAlg:         protocolv2.TransportAlg,
-		CliEphemeralPublicKey: cliEphPub,
-		MlkemCiphertext:       mlkemCiphertext,
+		KemCiphertext:         kemCiphertext,
 		EncryptedPayloadNonce: nonce,
 		EncryptedPayload:      ciphertext,
 	}
@@ -156,24 +200,40 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 
 	var res protocolv2.RequestCreateResponse
 	err = c.doJSON(httpReq, &res)
-	if err != nil {
+	if err != nil && strings.Contains(err.Error(), "unsupported requestEncAlg") {
+		return nil, fmt.Errorf("%w: the server is from a different Revaulter release than this client, so upgrade both to the same release", err)
+	} else if err != nil {
 		return nil, err
 	}
-	if !res.Pending || res.State == "" {
+	if !res.Pending || !protocolv2.IsPathSafeID(res.State) {
 		return nil, errors.New("invalid create response")
 	}
 
 	return &PendingRequest{
-		State:       res.State,
-		ResultToken: res.ResultToken,
+		State:            res.State,
+		ResultToken:      res.ResultToken,
+		VerificationCode: code,
 	}, nil
 }
 
+var (
+	// ErrRequestDeclined is returned when the user declined the request in the web UI
+	ErrRequestDeclined = errors.New("the request was declined")
+	// ErrRequestExpired is returned when the request expired before the user approved it
+	ErrRequestExpired = errors.New("the request expired before it was approved")
+)
+
 // GetResult polls the server until the operation completes and returns the decrypted response payload
+// If the request ends without being approved, the error is ErrRequestDeclined or ErrRequestExpired
 func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *TransportKeyPair, aad []byte, timeout time.Duration) ([]byte, error) {
 	if pending == nil || pending.State == "" {
 		return nil, errors.New("missing pending request")
 	}
+
+	if !protocolv2.IsPathSafeID(pending.State) {
+		return nil, errors.New("invalid request state")
+	}
+
 	if kp == nil {
 		return nil, errors.New("missing transport key pair")
 	}
@@ -181,7 +241,6 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 	state := pending.State
 
 	// Apply a local deadline so the client can't poll indefinitely if the server hangs, drops the state, or keeps returning pending beyond the negotiated timeout
-	// Use the caller-supplied timeout plus a small grace window so the server's expiry fires first and produces a clean "failed" response; fall back to a sensible default when unset
 	localTimeout := defaultResultTimeout
 	if timeout > 0 {
 		localTimeout = timeout + resultTimeoutGrace
@@ -216,7 +275,11 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 		}
 		var res protocolv2.RequestResultResponse
 		err = c.doJSON(req, &res)
-		if err != nil {
+		statusErr, ok := errors.AsType[*HTTPStatusError](err)
+		if ok && statusErr.StatusCode == http.StatusConflict {
+			// The server answers 409 when the request ended without being approved
+			return nil, requestNotApprovedError(statusErr.Body)
+		} else if err != nil {
 			return nil, err
 		}
 		if res.State != state {
@@ -247,6 +310,21 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 			return nil, errors.New("missing encrypted response envelope")
 		}
 		return DecryptResponseEnvelope(state, kp, res.ResponseEnvelope, aad)
+	}
+}
+
+// requestNotApprovedError returns the error for a request that ended without being approved, from the body of the server's 409 response
+func requestNotApprovedError(body []byte) error {
+	var res protocolv2.RequestResultResponse
+	_ = json.Unmarshal(body, &res)
+
+	switch res.Reason {
+	case protocolv2.RequestResultReasonCanceled:
+		return ErrRequestDeclined
+	case protocolv2.RequestResultReasonExpired:
+		return ErrRequestExpired
+	default:
+		return errors.New("the request was declined or it expired before it was approved")
 	}
 }
 

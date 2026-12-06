@@ -46,6 +46,10 @@ type Host struct {
 	waiters *signal.SignalService
 	inbox   *signal.SignalService
 
+	// Active pairing long-polls keyed by user, session, and side so reconnects evict older polls
+	pairingPollsMu sync.Mutex
+	pairingPolls   map[string]pairingPollEntry
+
 	// Set while the host accepts calls
 	running atomic.Bool
 	// Closed once the host accepts calls
@@ -108,14 +112,15 @@ func NewHost(opts NewHostOptions) (*Host, error) {
 	}
 
 	h := &Host{
-		host:        lh,
-		store:       st,
-		db:          opts.DB,
-		log:         opts.Log,
-		auditStream: auditStream,
-		auditNudges: make(chan struct{}, 1),
-		notifier:    opts.Notifier,
-		ready:       make(chan struct{}),
+		host:         lh,
+		store:        st,
+		db:           opts.DB,
+		log:          opts.Log,
+		auditStream:  auditStream,
+		auditNudges:  make(chan struct{}, 1),
+		notifier:     opts.Notifier,
+		pairingPolls: make(map[string]pairingPollEntry),
+		ready:        make(chan struct{}),
 	}
 
 	err = h.register()
@@ -161,6 +166,12 @@ func (h *Host) register() error {
 	err = h.host.RegisterActor(actorTypeChallenge, h.newChallengeActor, local.WithIdleTimeout(challengeActorIdleTimeout))
 	if err != nil {
 		return fmt.Errorf("failed to register actor type '%s': %w", actorTypeChallenge, err)
+	}
+
+	// Register the revaulter.pairing actor
+	err = h.host.RegisterActor(actorTypePairing, h.newPairingActor, local.WithIdleTimeout(pairingActorIdleTimeout))
+	if err != nil {
+		return fmt.Errorf("failed to register actor type '%s': %w", actorTypePairing, err)
 	}
 
 	// Register the revaulter.signup actor
@@ -247,7 +258,7 @@ func (h *Host) Run(ctx context.Context, ready *servicerunner.Ready, drained *ser
 		return fmt.Errorf("the Francis host stopped before becoming ready: %w", err)
 	case <-ctx.Done():
 		hostCancel()
-		<-hostErrCh
+		<-hostErrCh //nolint:errcheck
 		return ctx.Err()
 	}
 

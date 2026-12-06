@@ -13,11 +13,12 @@ import (
 )
 
 func TestNewCoreClientCredentials(t *testing.T) {
+	// #nosec G101 -- test JWT fixture
 	const token = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"
 	log := slog.New(slog.DiscardHandler)
 
 	t.Run("request key", func(t *testing.T) {
-		_, err := newCoreClient(log, &trustCmd{Server: "https://revaulter.example.com", RequestKey: "rvk_abc"}, nil)
+		_, err := newCoreClient(log, &trustCmd{Server: "https://revaulter.example.com", RequestKey: "rvk_abc", UserID: "user-1"}, nil)
 		require.NoError(t, err)
 	})
 

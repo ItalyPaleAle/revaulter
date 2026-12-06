@@ -62,9 +62,9 @@ func (f *commonFlags) Bind(cmd *cobra.Command) {
 	flags.StringVarP(&f.Server, "server", "s", "", "Address of the Revaulter server (defaults to "+envServer+")")
 	flags.StringVarP(&f.RequestKey, "request-key", "k", "", "Per-user request key used to authenticate with the server, or a JWT from a trusted OIDC issuer (defaults to "+envRequestKey+") - mutually exclusive with --request-key-file")
 	flags.StringVar(&f.RequestKeyFile, "request-key-file", "", "Path to a file containing the per-user request key, or a JWT from a trusted OIDC issuer (defaults to "+envRequestKeyFile+") - mutually exclusive with --request-key")
-	flags.StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI - required when the request key is a JWT (defaults to "+envUserID+")")
-	flags.StringVarP(&f.KeyLabel, "key-label", "l", "", "Logical key label used to wrap the file's encryption key (defaults to "+envKeyLabel+"); files that already exist carry their own label")
-	flags.StringVarP(&f.Algorithm, "algorithm", "a", revaulter.AlgorithmA256GCM, "Algorithm used to wrap the file's encryption key: 'A256GCM' or 'C20P'")
+	flags.StringVar(&f.UserID, "user-id", "", "ID of the user the request is for, as shown in the web UI under Settings → User - required the first time you connect to a server, and when the request key is a JWT (defaults to "+envUserID+")")
+	flags.StringVarP(&f.KeyLabel, "key-label", "l", "", "Logical key label used to wrap the file's encryption key (defaults to "+envKeyLabel+"); existing files keep their label, and edit/write fail if a different one is passed")
+	flags.StringVarP(&f.Algorithm, "algorithm", "a", revaulter.DefaultEncryptionAlgorithm, "Algorithm used to wrap the file's encryption key on creation or --rotate-key ('XC20P', 'A256GCM', or 'C20P'); existing files keep their algorithm otherwise")
 
 	flags.DurationVarP(&f.Timeout, "timeout", "t", 0, "Timeout for the approval request, as a Go duration (e.g. '5m')")
 	flags.StringVarP(&f.Note, "note", "n", "", "Message displayed alongside the request; defaults to the name of the file")
@@ -136,6 +136,10 @@ func (f *commonFlags) newClient(log *slog.Logger) (*revaulter.Client, error) {
 		NoTrustStore:   f.NoTrustStore,
 		ConfirmAnchor:  terminalAnchorConfirmer(),
 		Timeout:        f.Timeout,
+		OnRequestSubmitted: func(req revaulter.SubmittedRequest) {
+			// Requests are only made before the editor starts, so printing the code doesn't draw over the file being edited
+			fmt.Fprintln(os.Stderr, "Verification code: "+cliutil.FormatVerificationCode(req.VerificationCode))
+		},
 	}
 
 	// The --request-key flag accepts both kinds of credentials: request keys never contain dots, so the two can be told apart
@@ -160,7 +164,7 @@ func terminalAnchorConfirmer() revaulter.AnchorConfirmFunc {
 	}
 
 	return func(anchor revaulter.AnchorInfo) (bool, error) {
-		return cliutil.AnchorPrompt(anchor.Server, anchor.Fingerprint)
+		return cliutil.AnchorPrompt(anchor.Server, anchor.UserID, anchor.Fingerprint)
 	}
 }
 

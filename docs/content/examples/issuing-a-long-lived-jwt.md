@@ -29,6 +29,7 @@ jq -n \
 revaulter-cli sign \
   --server https://revaulter.example.com \
   --request-key AbCdEf0123456789GhIj \
+  --user-id 00000000-0000-0000-0000-000000000000 \
   --key-label release-signing \
   --algorithm ES256 \
   --input claims.json \

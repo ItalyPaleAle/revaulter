@@ -14,13 +14,14 @@ Pipe the message into Revaulter and submit an encrypt request:
 
 ```bash
 REQUEST_KEY="AbCdEf0123456789GhIj"
+USER_ID="00000000-0000-0000-0000-000000000000"
 
 echo -n 'my secret message' \
   | revaulter-cli encrypt \
     --server https://revaulter.example.com \
     --request-key "$REQUEST_KEY" \
+    --user-id "$USER_ID" \
     --key-label my-secret \
-    --algorithm A256GCM \
     --input - \
   > message.wrapped.json
 ```
@@ -35,6 +36,7 @@ Pass the JSON envelope to `revaulter-cli decrypt`. It includes the key label and
 revaulter-cli decrypt \
   --server https://revaulter.example.com \
   --request-key "$REQUEST_KEY" \
+  --user-id "$USER_ID" \
   --json message.wrapped.json \
   --format raw
 ```

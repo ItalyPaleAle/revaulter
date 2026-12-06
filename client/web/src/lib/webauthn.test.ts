@@ -464,7 +464,7 @@ describe('webauthnLoginWithPrf', () => {
 
         expect(get.mock.calls[0][0].publicKey).toMatchObject({
             timeout: 60_000,
-            userVerification: 'preferred',
+            userVerification: 'required',
         })
     })
 

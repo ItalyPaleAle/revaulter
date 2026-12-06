@@ -9,13 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"golang.org/x/net/http2"
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
@@ -23,6 +20,9 @@ import (
 
 // DefaultUserAgent is the User-Agent header sent by clients that do not configure one
 var DefaultUserAgent = "Revaulter/" + buildinfo.AppVersion
+
+// ErrUserIDRequired is returned when the client isn't configured with a user ID, and it can't take the user ID from the trust store
+var ErrUserIDRequired = errors.New("the user ID is required")
 
 // ConfirmAnchorFunc is invoked on first contact with a server, before its anchor is pinned in the trust store
 // Implementations return true to accept the fingerprint, or an error to abort
@@ -44,7 +44,11 @@ type Config struct {
 	// Exactly one of RequestKey, OIDCToken, and OIDCTokenProvider must be set, and OIDCTokenProvider requires UserID
 	OIDCTokenProvider func(ctx context.Context) string
 	// ID of the user the requests are for
-	// It's required with OIDC tokens, and optional with RequestKey; when set, the server checks that it matches the user the credential belongs to
+	// When set, the server checks that it matches the user the credential belongs to
+	// It's required with OIDC tokens
+	// With RequestKey and the trust store, it's required when the trust store has no anchor pinned for the server, or anchors for several users
+	// Otherwise, the client expects the user whose anchor is pinned
+	// It's optional with AnchorFingerprint and NoTrustStore
 	UserID string
 
 	// Optional pre-configured HTTP client
@@ -62,6 +66,10 @@ type Config struct {
 	// Optional logger
 	Logger *slog.Logger
 
+	// Expected fingerprint of the user's anchor
+	// When set, the server's anchor is checked against it on every connection and the trust store isn't used at all
+	// It's mutually exclusive with TrustStorePath, NoTrustStore, and ConfirmAnchor
+	AnchorFingerprint string
 	// Path to the anchor trust store, defaulting to DefaultTrustStorePath
 	TrustStorePath string
 	// Disable anchor pinning and all signature verification that depends on it
@@ -75,12 +83,15 @@ type Client struct {
 	server        string
 	authorization func(ctx context.Context) (string, error)
 	userID        string
-	httpClient    *http.Client
-	log           *slog.Logger
+	// When userID is empty, the ID of the only user whose anchor is pinned for the server
+	pinnedUserID string
+	httpClient   *http.Client
+	log          *slog.Logger
 
-	trustStorePath string
-	noTrustStore   bool
-	confirmAnchor  ConfirmAnchorFunc
+	anchorFingerprint string
+	trustStorePath    string
+	noTrustStore      bool
+	confirmAnchor     ConfirmAnchorFunc
 }
 
 // NewClient creates a new Client
@@ -91,6 +102,16 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	authorization, err := credentialAuthorization(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	anchorFingerprint, err := expectedAnchorFingerprint(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	pinnedUserID, err := userIDFromTrustStore(cfg, server, anchorFingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -112,15 +133,72 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	return &Client{
-		server:         server,
-		authorization:  authorization,
-		userID:         cfg.UserID,
-		httpClient:     httpClient,
-		log:            log,
-		trustStorePath: cfg.TrustStorePath,
-		noTrustStore:   cfg.NoTrustStore,
-		confirmAnchor:  cfg.ConfirmAnchor,
+		server:            server,
+		authorization:     authorization,
+		userID:            cfg.UserID,
+		pinnedUserID:      pinnedUserID,
+		httpClient:        httpClient,
+		log:               log,
+		anchorFingerprint: anchorFingerprint,
+		trustStorePath:    cfg.TrustStorePath,
+		noTrustStore:      cfg.NoTrustStore,
+		confirmAnchor:     cfg.ConfirmAnchor,
 	}, nil
+}
+
+// expectedAnchorFingerprint validates the AnchorFingerprint property and returns it in its canonical form
+// It returns an empty string when the property isn't set
+func expectedAnchorFingerprint(cfg Config) (string, error) {
+	if cfg.AnchorFingerprint == "" {
+		return "", nil
+	}
+
+	// The fingerprint replaces the trust store, so the options that configure it don't apply
+	switch {
+	case cfg.NoTrustStore:
+		return "", errors.New("properties AnchorFingerprint and NoTrustStore are mutually exclusive")
+	case cfg.TrustStorePath != "":
+		return "", errors.New("properties AnchorFingerprint and TrustStorePath are mutually exclusive")
+	case cfg.ConfirmAnchor != nil:
+		return "", errors.New("properties AnchorFingerprint and ConfirmAnchor are mutually exclusive")
+	}
+
+	fp, err := NormalizeAnchorFingerprint(cfg.AnchorFingerprint)
+	if err != nil {
+		return "", fmt.Errorf("invalid property AnchorFingerprint: %w", err)
+	}
+
+	return fp, nil
+}
+
+// userIDFromTrustStore returns the ID of the user to expect when the client isn't configured with one, which is the only user whose anchor is pinned for the server
+// The user ID must never come from the server: a malicious server could answer for a user with no pin yet, turning an anchor mismatch into a first contact, or for another user whose pin matches its keys
+// It returns an empty string when the client is configured with a user ID, or doesn't use the trust store
+func userIDFromTrustStore(cfg Config, server string, anchorFingerprint string) (string, error) {
+	// With an anchor fingerprint, the anchor is fixed and the server can't answer for another user
+	if cfg.UserID != "" || cfg.NoTrustStore || anchorFingerprint != "" {
+		return "", nil
+	}
+
+	path, err := ResolveTrustStorePath(cfg.TrustStorePath)
+	if err != nil {
+		return "", err
+	}
+
+	ts, err := LoadTrustStore(path)
+	if err != nil {
+		return "", err
+	}
+
+	pinned := ts.PinnedUserIDs(server)
+	switch len(pinned) {
+	case 0:
+		return "", fmt.Errorf("%w because no anchor is pinned for %s yet - use the ID shown in the web UI under Settings → User", ErrUserIDRequired, server)
+	case 1:
+		return pinned[0], nil
+	default:
+		return "", fmt.Errorf("%w because anchors for several users are pinned for %s - use the ID shown in the web UI under Settings → User", ErrUserIDRequired, server)
+	}
 }
 
 // Server returns the address of the server the client is configured to use
@@ -177,18 +255,27 @@ func NewHTTPClient(log *slog.Logger, server string, insecure bool, noH2C bool, u
 		userAgent = DefaultUserAgent
 	}
 
-	transport := &http2.Transport{
-		IdleConnTimeout:  90 * time.Second,
-		WriteByteTimeout: 30 * time.Second,
+	// TLS connections use HTTP/2 only
+	// Plain HTTP connections use h2c with prior knowledge, or HTTP/1.1 when h2c is disabled
+	protocols := &http.Protocols{}
+	switch {
+	case serverURL.Scheme == "http" && !noH2C:
+		protocols.SetUnencryptedHTTP2(true)
+	case serverURL.Scheme == "http":
+		protocols.SetHTTP1(true)
+	default:
+		protocols.SetHTTP2(true)
 	}
-	if serverURL.Scheme == "http" && !noH2C {
-		if log != nil {
-			log.Warn("Server URL uses the 'http://' scheme: traffic is unencrypted and integrity checks can be bypassed by a network attacker")
-		}
-		transport.AllowHTTP = true
-		transport.DialTLSContext = func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-			return net.Dial(network, addr)
-		}
+
+	transport := &http.Transport{
+		IdleConnTimeout: 90 * time.Second,
+		HTTP2: &http.HTTP2Config{
+			WriteByteTimeout: 30 * time.Second,
+		},
+		Protocols: protocols,
+	}
+	if serverURL.Scheme == "http" && log != nil {
+		log.Warn("Server URL uses the 'http://' scheme: traffic is unencrypted and integrity checks can be bypassed by a network attacker")
 	}
 	if insecure {
 		if log != nil {
@@ -293,6 +380,9 @@ func (c *Client) newRequest(ctx context.Context, method, pathSuffix string, body
 	return c.newRequestWithAuthorization(ctx, method, authorization, pathSuffix, body)
 }
 
+// maxResponseBodySize caps server responses (must fit a base64-encoded MaxEnvelopeCiphertextSize envelope)
+const maxResponseBodySize = 1 << 20 // 1 MiB
+
 // doJSONRequest performs an HTTP request and decodes the JSON response into out
 func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	// #nosec G704 -- redirects are disabled on the client and req targets are built from the validated server URL selected by the caller
@@ -302,19 +392,47 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 	}
 	defer res.Body.Close()
 
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBodySize+1))
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(body) > maxResponseBodySize {
+		return fmt.Errorf("response is larger than %d KB", maxResponseBodySize>>10)
+	}
+
 	if res.StatusCode >= 400 {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.NewDecoder(res.Body).Decode(&e)
-		if e.Error != "" {
-			return fmt.Errorf("%s (status %d)", e.Error, res.StatusCode)
-		}
+		_ = json.Unmarshal(body, &e)
 
-		return fmt.Errorf("response status code: %d", res.StatusCode)
+		return &HTTPStatusError{
+			StatusCode: res.StatusCode,
+			Message:    e.Error,
+			Body:       body,
+		}
 	}
 
-	return json.NewDecoder(res.Body).Decode(out)
+	return json.Unmarshal(body, out)
+}
+
+// HTTPStatusError is returned when the server responds with an error status code
+type HTTPStatusError struct {
+	// StatusCode is the HTTP status code of the response
+	StatusCode int
+	// Message is the error message in the response body, if any
+	Message string
+	// Body is the raw response body, for endpoints that send more than an error message
+	Body []byte
+}
+
+// Error implements the error interface
+func (e *HTTPStatusError) Error() string {
+	if e.Message != "" {
+		return fmt.Sprintf("%s (status %d)", e.Message, e.StatusCode)
+	}
+
+	return fmt.Sprintf("response status code: %d", e.StatusCode)
 }
 
 // doJSON performs an HTTP request with the client's HTTP client and decodes the JSON response into out

@@ -105,11 +105,13 @@ func parseOtelResourceAttributesEnvVar(val string) map[string]string {
 		if !ok {
 			continue
 		}
+
 		k = strings.TrimSpace(k)
 		v, err = url.PathUnescape(strings.TrimSpace(v))
 		if err != nil {
 			continue
 		}
+
 		vals[k] = v
 	}
 

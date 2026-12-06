@@ -42,9 +42,10 @@ Encryption keys are derived from the passkey in the browser and never leave the 
 - The server never sees plaintext payloads: it stores only opaque, encrypted envelopes.
 - All sensitive cryptographic operations happen in the user's browser using the [Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API) or JavaScript-browser cryptography ([noble](https://paulmillr.com/noble/)).
 - Request payloads are encrypted end-to-end between the CLI and the browser.
-- Requests and responses are encrypted with hybrid ECDH P-256 + ML-KEM-768 key agreement, for post-quantum protection.
+- Requests and responses are encrypted with a post-quantum hybrid of ML-KEM-1024 and P-384.
 
-For a full description of the cryptographic architecture, see [Cryptography architecture](/docs/crypto-architecture).
+> See [Post-Quantum Cryptography](/docs/post-quantum/) for details on how Revaulter implements post-quantum resistant security.  
+> Also refer to [Cryptography architecture](/docs/crypto-architecture) for protocol details.
 
 ## Self-hosted
 
@@ -78,9 +79,9 @@ Support depends on the complete browser, operating system, passkey provider, and
 
 Revaulter supports three operations:
 
-- **Encrypt:** encrypt a value with AES-256-GCM (`A256GCM`) or ChaCha20-Poly1305 (`C20P`)
+- **Encrypt:** encrypt a value with XChaCha20-Poly1305 (`XC20P`, the default), AES-256-GCM (`A256GCM`), or ChaCha20-Poly1305 (`C20P`)
 - **Decrypt:** decrypt a value encrypted with one of those algorithms
-- **Sign:** sign data with ECDSA P-256 (`ES256`), Ed25519 (`Ed25519`), or Ed25519ph (`Ed25519ph`)
+- **Sign:** sign data with ECDSA (`ES256`, `ES384`, `ES512`), Ed25519 (`Ed25519`), Ed25519ph (`Ed25519ph`), or the post-quantum ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`)
 
 Encryption keys and signing keys are derived from the passkey holder's primary key, the key label, and the algorithm, so the same inputs always produce the same key. You can publish signing public keys, so others can fetch them by a stable key ID in JWK or PEM form. See the [cryptography architecture](/docs/crypto-architecture) for details.
 

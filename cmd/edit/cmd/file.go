@@ -10,8 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/italypaleale/go-kit/fsutil"
 )
 
 // contentKeySize is the size of the key that encrypts the file's contents locally: 32 bytes, for AES-256-GCM
@@ -284,40 +285,7 @@ func writeFileAtomic(path string, data []byte) error {
 		return errors.New("refusing to write through symlink")
 	}
 
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
-	if err != nil {
-		return fmt.Errorf("failed to create a temporary file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		_ = os.Remove(tmpPath)
-	}()
-
-	err = tmp.Chmod(0o600)
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("failed to set the permissions of the temporary file: %w", err)
-	}
-
-	_, err = tmp.Write(data)
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("failed to write the temporary file: %w", err)
-	}
-
-	err = tmp.Sync()
-	if err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("failed to flush the temporary file: %w", err)
-	}
-
-	err = tmp.Close()
-	if err != nil {
-		return fmt.Errorf("failed to close the temporary file: %w", err)
-	}
-
-	err = os.Rename(tmpPath, path)
+	err := fsutil.WriteFile(path, data, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to save the file: %w", err)
 	}

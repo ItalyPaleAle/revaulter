@@ -417,3 +417,53 @@ func TestAuditStoreInsertMany(t *testing.T) {
 		}
 	})
 }
+
+func TestAuditStoreListUserFilterIncludesTargetedEvents(t *testing.T) {
+	runDBTest(t, func(t *testing.T, conn *DB) {
+		err := RunMigrations(t.Context(), conn, nil)
+		require.NoError(t, err)
+
+		_, err = ExecuteInTransaction(t.Context(), conn, 30*time.Second, func(ctx context.Context, tx *DbTx) (any, error) {
+			store := tx.AuditStore()
+
+			alice := "user-alice"
+			bob := "user-bob"
+			insert := func(eventType EventType, outcome AuditOutcome, actor *string, target *string) {
+				_, iErr := store.Insert(ctx, AuditEventInput{
+					EventType:    eventType,
+					Outcome:      outcome,
+					AuthMethod:   AuditAuthMethodNone,
+					ActorUserID:  actor,
+					TargetUserID: target,
+				})
+				require.NoError(t, iErr)
+			}
+
+			insert(AuditAuthLoginFinish, AuditOutcomeSuccess, &alice, &alice)
+			insert(AuditAuthLogout, AuditOutcomeSuccess, &alice, nil)
+			insert(AuditAuthLoginFinish, AuditOutcomeFailure, nil, &alice)
+			insert(AuditAuthLoginFinish, AuditOutcomeFailure, nil, &bob)
+			insert(AuditAuthLoginFinish, AuditOutcomeFailure, nil, nil)
+			insert(AuditAuthLogout, AuditOutcomeSuccess, &bob, &bob)
+
+			events, _, lErr := store.List(ctx, AuditFilter{UserID: alice}, 10, "")
+			require.NoError(t, lErr)
+			require.Len(t, events, 3)
+			for _, e := range events {
+				require.True(t, (e.ActorUserID != nil && *e.ActorUserID == alice) || (e.TargetUserID != nil && *e.TargetUserID == alice))
+			}
+
+			logins, cursor, lErr := store.List(ctx, AuditFilter{UserID: alice, EventType: AuditAuthLoginFinish}, 1, "")
+			require.NoError(t, lErr)
+			require.Len(t, logins, 1)
+			require.NotEmpty(t, cursor)
+			more, _, lErr := store.List(ctx, AuditFilter{UserID: alice, EventType: AuditAuthLoginFinish}, 10, cursor)
+			require.NoError(t, lErr)
+			require.Len(t, more, 1)
+			require.NotEqual(t, logins[0].ID, more[0].ID)
+
+			return nil, nil
+		})
+		require.NoError(t, err)
+	})
+}

@@ -129,15 +129,40 @@ func openWriter(path string) (w io.Writer, closeFn func(), err error) {
 		return os.Stdout, func() {}, nil
 	}
 
-	f, err := os.Create(path)
+	// A backup is as sensitive as the database, so only the owner can read it
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, backupFileMode)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to open file %q: %w", path, err)
+	}
+
+	// The mode only applies to new files, so restrict an existing file too, before writing anything to it
+	// Files that aren't regular, such as /dev/stdout, are left alone
+	err = restrictBackupFile(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("failed to restrict the permissions of file %q: %w", path, err)
 	}
 
 	closeFn = func() {
 		_ = f.Close()
 	}
 	return f, closeFn, nil
+}
+
+// backupFileMode is the mode of backup files
+const backupFileMode = 0o600
+
+// restrictBackupFile sets the mode of an existing backup file to backupFileMode, if it's a regular file
+func restrictBackupFile(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() == backupFileMode {
+		return nil
+	}
+
+	return f.Chmod(backupFileMode)
 }
 
 func openReader(path string) (r io.Reader, closeFn func(), err error) {

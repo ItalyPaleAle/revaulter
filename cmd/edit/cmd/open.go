@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/pkg/revaulter"
 )
 
@@ -76,6 +77,10 @@ type openOptions struct {
 	Note string
 	// Create a new file, with a new content encryption key, when the path does not exist
 	Create bool
+	// Fail instead of warning when Server or KeyLabel differs from an existing file's header
+	Saving bool
+	// Generate a new content key for an existing file without unwrapping the old one
+	RotateKey bool
 }
 
 // openFile loads an encrypted file and returns its decrypted contents
@@ -84,6 +89,8 @@ type openOptions struct {
 func openFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts openOptions) (*encryptedFile, []byte, error) {
 	data, err := os.ReadFile(opts.Path) // #nosec G304 -- the path is supplied by the user, which is the point of the command
 	switch {
+	case err == nil && opts.RotateKey:
+		return rotateFileKey(ctx, log, wrapper, opts, data)
 	case err == nil:
 		// The file exists: unwrap its key, then decrypt it
 		return openExistingFile(ctx, log, wrapper, opts, data)
@@ -106,19 +113,9 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 
 	// The file records which server holds its key, and which label and algorithm it was wrapped with
 	// Those always win over the flags: the key cannot be unwrapped with anything else
-	if header.Revaulter.Server != "" && header.Revaulter.Server != opts.Server {
-		log.Warn(
-			"The file was encrypted with a different server",
-			slog.String("file_server", header.Revaulter.Server),
-			slog.String("server", opts.Server),
-		)
-	}
-	if opts.KeyLabel != "" && opts.KeyLabel != header.Revaulter.KeyLabel {
-		log.Warn(
-			"Ignoring the requested key label because the file carries its own",
-			slog.String("file_key_label", header.Revaulter.KeyLabel),
-			slog.String("key_label", opts.KeyLabel),
-		)
+	err = checkHeaderConflicts(log, opts, header.Revaulter)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	wk, err := header.WrappedKey()
@@ -128,7 +125,7 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 
 	log.Info(
 		"Asking Revaulter to unwrap the file's encryption key",
-		slog.String("key_label", wk.KeyLabel),
+		slog.String("keyLabel", wk.KeyLabel),
 		slog.String("algorithm", wk.Algorithm),
 	)
 
@@ -154,6 +151,74 @@ func openExistingFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper,
 	return file, plaintext, nil
 }
 
+// checkHeaderConflicts errors on Server or KeyLabel mismatches when saving, and logs a warning when reading
+func checkHeaderConflicts(log *slog.Logger, opts openOptions, info revaulterKeyInfo) error {
+	serverConflict := info.Server != "" && info.Server != opts.Server
+
+	requestedLabel := opts.KeyLabel
+	canonicalRequested, ok := protocolv2.NormalizeAndValidateKeyLabel(opts.KeyLabel)
+	if ok {
+		requestedLabel = canonicalRequested
+	}
+
+	fileLabel := info.KeyLabel
+	canonicalFile, ok := protocolv2.NormalizeAndValidateKeyLabel(info.KeyLabel)
+	if ok {
+		fileLabel = canonicalFile
+	}
+
+	labelConflict := requestedLabel != "" && requestedLabel != fileLabel
+
+	if opts.Saving {
+		const rotateHint = `its encryption key doesn't change when its contents do, so to re-encrypt it with a new key, use "revaulter-edit write --rotate-key"`
+		switch {
+		case serverConflict:
+			return fmt.Errorf("%s was encrypted with the Revaulter server %q, not %q: %s", opts.Path, info.Server, opts.Server, rotateHint)
+		case labelConflict:
+			return fmt.Errorf("%s is encrypted with key label %q, not %q: %s, or omit --key-label (and unset %s) to keep the file's label", opts.Path, info.KeyLabel, opts.KeyLabel, rotateHint, envKeyLabel)
+		}
+
+		return nil
+	}
+
+	if serverConflict {
+		log.Warn(
+			"The file was encrypted with a different server",
+			slog.String("fileServer", info.Server),
+			slog.String("server", opts.Server),
+		)
+	}
+	if labelConflict {
+		log.Warn(
+			"Ignoring the requested key label because the file carries its own",
+			slog.String("fileKeyLabel", info.KeyLabel),
+			slog.String("keyLabel", opts.KeyLabel),
+		)
+	}
+
+	return nil
+}
+
+// rotateFileKey generates a new content key for an existing file after verifying its JWE header
+func rotateFileKey(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts openOptions, data []byte) (*encryptedFile, []byte, error) {
+	header, err := parseHeader(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to parse %s: %w", opts.Path, err)
+	}
+
+	if opts.KeyLabel == "" {
+		opts.KeyLabel = header.Revaulter.KeyLabel
+	}
+
+	log.Info(
+		"Replacing the file's encryption key",
+		slog.String("fileKeyLabel", header.Revaulter.KeyLabel),
+		slog.String("keyLabel", opts.KeyLabel),
+	)
+
+	return createFile(ctx, log, wrapper, opts)
+}
+
 // createFile generates a new content encryption key and wraps it with Revaulter, for a file that does not exist yet
 func createFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts openOptions) (*encryptedFile, []byte, error) {
 	if opts.KeyLabel == "" {
@@ -167,7 +232,7 @@ func createFile(ctx context.Context, log *slog.Logger, wrapper keyWrapper, opts 
 
 	log.Info(
 		"Asking Revaulter to wrap a new encryption key for the file",
-		slog.String("key_label", opts.KeyLabel),
+		slog.String("keyLabel", opts.KeyLabel),
 		slog.String("algorithm", opts.Algorithm),
 	)
 

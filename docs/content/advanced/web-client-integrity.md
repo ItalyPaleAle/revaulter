@@ -20,7 +20,7 @@ Signature verified subject=https://github.com/ItalyPaleAle/revaulter/.github/wor
 Integrity verified: version 2.1.0 (commit abc1234), 42 files
 ```
 
-A failing run reports the specific file(s) that differ from the signed manifest and exits non-zero.
+A failing run reports each file or header that differs from what the release serves, and exits non-zero.
 
 ## What it actually checks
 
@@ -40,10 +40,25 @@ A failing run reports the specific file(s) that differ from the signed manifest 
    - its subject matches Revaulter's release workflow, running on a tag or on another ref set when the CLI was built (such as the `main` branch for edge builds)
    - its Rekor transparency log entry is genuine
 4. Checks that the manifest's version and commit match the server's `/info` response
-5. Fetches every file listed in the manifest from the server, hashes it, and compares it to the manifest. On any mismatch, it prints the paths that differ and exits with a non-zero status code.
-6. Compares the server's version with the CLI's own version, and with `--min-version` if you set it (see [Older releases](#older-releases))
+5. Fetches every file listed in the manifest from the server, plus the root page (`/`), which is what browsers load instead of `/index.html`. It hashes each one and compares it to the manifest.
+6. Checks the security headers of each response (see [Headers](#headers))
+7. Compares the server's version with the CLI's own version, and with `--min-version` if you set it (see [Older releases](#older-releases))
+
+On any mismatch, it prints what differs and exits with a non-zero status code.
 
 If any of those steps fails, you have evidence that the server binary was swapped, the assets were replaced after install, or a proxy is rewriting responses in transit.
+
+## Headers
+
+Besides the files themselves, the check compares the headers that protect them with the ones Revaulter sends:
+
+- Pages (`/` and `index.html`): `Content-Security-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy: same-origin`, and `Content-Type: text/html; charset=utf-8`
+- Every file: `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, and a `Content-Type` that isn't an HTML page
+- Files that keep their name across releases, such as `index.html`, `sw.js`, and the web app manifest: a `Cache-Control` header with `no-cache` or `no-store`, so browsers don't keep using an old copy
+
+Headers that vary between servers and proxies (e.g. `Date`, `ETag`, or `Server`) aren't checked. Proxies can add headers, but must not remove or change these.
+
+The expected values are built into the CLI, so use a CLI from the same release as the server. If a release changes one of these headers, CLIs from other releases report a mismatch.
 
 ## Older releases
 
@@ -99,6 +114,7 @@ Sign-Web-Client: yes
 
 ## What the `check` command does *not* protect against
 
+- **What browsers ran before, or what other clients get.** The check shows only what the server sends to the CLI at the moment it runs. A server or proxy could serve different files to browsers, for example based on their user agent or IP address, or could have served tampered files before the check ran.
 - **A compromised CLI binary.** That's covered separately: the CLI is published by GitHub Actions with SLSA provenance, which you can verify with `gh attestation verify`. If you don't trust your CLI, its integrity checks mean nothing.
 - **Protection in users' browsers.** `check` is a tool for operators and auditors, not a browser extension. Users visiting the web UI can't run it. It also can't detect browser extensions that change how the page behaves, or other scripts injected into the page while it runs.
 - **A compromised server binary.** The release workflow attests the server binary separately, and you can verify it with `gh attestation verify`. The web client manifest covers only what the browser loads.
@@ -130,6 +146,7 @@ docker run --rm ghcr.io/italypaleale/revaulter-cli:2 check \
   - `hasIntegrity: false` on `/info`: the server is a development build without an embedded manifest.
   - Signature identity mismatch: the manifest wasn't signed by Revaulter's release workflow.
   - File hash mismatch: the listed files differ from what the signed manifest records. This is the tampering the check looks for.
+  - Header mismatch: a security header is missing or has a different value, for example because a proxy removed the `Content-Security-Policy`. It can also mean the CLI and the server are from different releases (see [Headers](#headers)).
   - Manifest version or commit doesn't match `/info`: possible downgrade or binary swap.
   - With `--min-version` set, the server runs an older release or a build that isn't a release.
 
@@ -138,7 +155,13 @@ docker run --rm ghcr.io/italypaleale/revaulter-cli:2 check \
 - After installing or upgrading a Revaulter server, as an acceptance check.
 - Periodically from a scheduled job, to catch silent replacement of server assets.
 - Before trusting a new Revaulter instance you didn't set up yourself.
-- As part of incident response if you suspect the server was compromised.
+- As part of incident response if you suspect the server was compromised (see [After a compromise](#after-a-compromise)).
+
+## After a compromise
+
+A passing check after you restore the server shows that it serves genuine files again, but users' browsers may still hold tampered copies they downloaded during the compromise. Revaulter disables client-side cache for code, but a compromised server could have told browsers to cache its files for a long time.
+
+After restoring the server and running the check, ask every user to clear the site data for the Revaulter address in each browser they use it from, including installed apps. In Chrome and Edge, open the site, click the icon to the left of the address, and choose the option to delete site data. In Firefox, choose **Clear cookies and site data**. In Safari, remove the site under **Settings → Privacy → Manage Website Data**.
 
 ## Refreshing the CLI's trust roots
 

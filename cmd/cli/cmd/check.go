@@ -30,16 +30,13 @@ func newCheckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Verify that a Revaulter server is serving unmodified web client assets",
-		Long: fmt.Sprintf(`check fetches the signed integrity manifest from the server at GET /info/integrity,
-verifies its cosign keyless signature against Sigstore's public infrastructure roots embedded in this CLI,
-then downloads every listed asset and compares its SHA-256 against the signed manifest.
+		Long: fmt.Sprintf(`check fetches the signed integrity manifest from GET /info/integrity, verifies its cosign keyless signature against the embedded Sigstore roots, then downloads every listed asset and the root page and compares their SHA-256 digests against the manifest. It also verifies that response security headers, including Content-Security-Policy, match the expected values.
 
-A release is considered genuine only if the signature identity matches this CLI's release workflow
-(%s/.github/workflows/release.yaml) on a tag or another ref baked into this CLI build,
-and its entry is present in the Rekor transparency log.
+This check only verifies what the server returns to this CLI right now; it cannot prove what a browser loaded earlier or what other clients receive.
 
-A compromised server can still pass by serving an older release that was genuinely signed.
-check warns when the server runs an older release than this CLI, and --min-version turns that into a failure for any release older than the given version.`, buildinfo.RepoURL),
+A release is considered genuine only if the signature identity matches this CLI's release workflow (%s/.github/workflows/release.yaml) on a tag or ref baked into this CLI build, and its entry is present in the Rekor transparency log.
+
+A compromised server can still pass by serving an older signed release. check warns when the server runs an older release than this CLI, and --min-version fails for any release older than the given version.`, buildinfo.RepoURL),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runCheck(cmd.Context(), f)
 		},
@@ -48,7 +45,7 @@ check warns when the server runs an older release than this CLI, and --min-versi
 	_ = cmd.MarkFlagRequired("server")
 	cmd.Flags().BoolVar(&f.Insecure, "insecure", false, "Skip TLS certificate validation when connecting to the Revaulter server")
 	cmd.Flags().BoolVar(&f.NoH2C, "no-h2c", false, "Do not attempt connecting with HTTP/2 Cleartext when not using TLS")
-	cmd.Flags().BoolVar(&f.NoRekorFallback, "no-rekor-fallback", false, "Disable the live Rekor fallback; require the inline bundle to verify standalone")
+	cmd.Flags().BoolVar(&f.NoRekorFallback, "no-rekor-fallback", false, "Do not query Rekor live - require the server's inline signature bundle to verify offline")
 	cmd.Flags().StringVar(&f.MinVersion, "min-version", "", "Fail if the server runs a release older than this version (e.g. x.y.z)")
 	cmd.Flags().VarP(&f.Timeout, "timeout", "t", "Overall timeout for the check (e.g. 60s, 2m)")
 	return cmd
@@ -87,11 +84,11 @@ func runCheck(parent context.Context, f *checkFlags) error {
 	}
 
 	if len(result.Mismatches) > 0 {
-		fmt.Fprintf(os.Stderr, "Integrity check FAILED: %d file(s) did not match\n", len(result.Mismatches))
+		fmt.Fprintf(os.Stderr, "Integrity check FAILED: %d mismatch(es) found\n", len(result.Mismatches))
 		for _, m := range result.Mismatches {
 			fmt.Fprintf(os.Stderr, "  - %s\n", m.String())
 		}
-		return fmt.Errorf("%d file(s) failed integrity check", len(result.Mismatches))
+		return fmt.Errorf("integrity check found %d mismatch(es)", len(result.Mismatches))
 	}
 
 	// The manifest version is signed and was checked against /info, so it's the version the server runs

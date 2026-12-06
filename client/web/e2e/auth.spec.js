@@ -89,6 +89,40 @@ test('registered passkey still signs in after site storage is cleared', async ({
     }
 })
 
+test('a dialog asks for the passkey while signing in', async ({ page }) => {
+    const passkey = await registerThroughUI(page, 'Sign In Dialog User')
+
+    try {
+        await skipPasswordSetup(page)
+        await page.context().clearCookies()
+        await clearSiteStorage(page)
+        await page.reload()
+        await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
+
+        // Hold the start of the sign-in, so the dialog stays open until the test releases it
+        let releaseSignIn = () => {}
+        const signInReleased = new Promise((resolve) => {
+            releaseSignIn = resolve
+        })
+        await page.route('**/v2/auth/login/begin', async (route) => {
+            await signInReleased
+            await route.continue()
+        })
+
+        await page.getByRole('button', { name: 'Continue with passkey' }).click()
+        const signInDialog = page.getByRole('dialog', { name: 'Use your passkey to sign in.' })
+        await expect(signInDialog).toBeVisible()
+        await expect(signInDialog).toBeFocused()
+
+        releaseSignIn()
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+        await expect(signInDialog).toBeHidden()
+    } finally {
+        await page.unroute('**/v2/auth/login/begin')
+        await passkey.dispose()
+    }
+})
+
 test('registration explains when the authenticator does not support PRF', async ({ page }) => {
     const passkey = await createVirtualPasskey(page, { hasPrf: false })
 

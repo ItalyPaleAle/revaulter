@@ -4,21 +4,24 @@
  * credential attestations and the pubkey bundle; verifiers require both.
  */
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
-import { asBuf, base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
+import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 
-// Domain-separation prefixes — must match pkg/protocolv2/anchor.go and signing-key-publication.go exactly
+// Domain-separation prefixes — must match pkg/protocolv2/anchor.go, signing-key-publication.go, and wrapped-key-update.go exactly
 const CRED_ATTEST_PREFIX = 'revaulter/v2/cred-attest\n'
 const PUBKEY_BUNDLE_PREFIX = 'revaulter/v2/pubkey-bundle\n'
 const SIGNING_KEY_PUBLICATION_PREFIX = 'revaulter/v2/signing-key-publication\n'
+const SIGNING_KEY_POSSESSION_PREFIX = 'revaulter/v2/signing-key-possession\n'
+const WRAPPED_KEY_UPDATE_PREFIX = 'revaulter/v2/wrapped-key-update\n'
 
 // Version mirrored from pkg/protocolv2.SigningKeyPublicationVersion
 // Bump only when the canonical body shape changes in a backwards-incompatible way
 export const SIGNING_KEY_PUBLICATION_VERSION = 1
 
-// Version mirrored from pkg/protocolv2.PubkeyBundleVersion2
-// New signups always sign the v2 payload, which binds an explicit `v` line instead of the legacy wrappedKeyEpoch (that epoch tracked unrelated key re-wraps and was always 1 in the signed bytes)
-// The version is sent alongside the signatures at finalize-signup so the server and CLI reconstruct the exact signed payload
-export const PUBKEY_BUNDLE_VERSION = 2
+// Version mirrored from pkg/protocolv2.WrappedKeyUpdateVersion
+export const WRAPPED_KEY_UPDATE_VERSION = 1
+
+// Mirrors internal/protocolv2.PubkeyBundleVersion
+export const PUBKEY_BUNDLE_VERSION = 3
 
 // Fixed sizes mirrored from pkg/protocolv2.
 const P384_COORD_SIZE = 48
@@ -54,13 +57,11 @@ export type AttestationPayload = {
     createdAt: number
 }
 
-// PubkeyBundlePayload mirrors pkg/protocolv2.PubkeyBundlePayloadV2
-// The web client only ever produces new bundles, so it always signs the v2 shape
-// The legacy v1 shape (wrappedKeyEpoch line instead of v) exists only on rows created by older releases and is verified server- and CLI-side
+// Mirrors internal/protocolv2.PubkeyBundlePayload
 export type PubkeyBundlePayload = {
     userId: string
-    requestEncEcdhPubkey: string
-    requestEncMlkemPubkey: string
+    requestEncAlg: string
+    requestEncPubkey: string
     anchorEs384Crv: string
     anchorEs384Kty: string
     anchorEs384X: string
@@ -78,6 +79,17 @@ export type SigningKeyPublicationPayload = {
     keyId: string
     wrappedKeyEpoch: number
     createdAt: number
+    v: number
+}
+
+// WrappedKeyUpdatePayload mirrors pkg/protocolv2.WrappedKeyUpdatePayload
+// The anchor signs it to replace the wrapped keys of the passkey the user signed in with, binding the new wrappers to the challenge of the passkey confirmation
+export type WrappedKeyUpdatePayload = {
+    userId: string
+    credentialId: string
+    wrappedPrimaryKeyHash: string
+    wrappedAnchorKeyHash: string
+    challenge: string
     v: number
 }
 
@@ -336,11 +348,11 @@ export function canonicalAttestationMessage(body: string): Uint8Array {
  * This is the body that (with the domain-separation prefix) is signed by both anchor legs
  */
 export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): string {
-    // Field order must exactly match pkg/protocolv2.PubkeyBundlePayloadV2 canonical body
+    // Field order must match internal/protocolv2.PubkeyBundlePayload
     return [
         `userId=${payload.userId}`,
-        `requestEncEcdhPubkey=${payload.requestEncEcdhPubkey}`,
-        `requestEncMlkemPubkey=${payload.requestEncMlkemPubkey}`,
+        `requestEncAlg=${payload.requestEncAlg}`,
+        `requestEncPubkey=${payload.requestEncPubkey}`,
         `anchorEs384Crv=${payload.anchorEs384Crv}`,
         `anchorEs384Kty=${payload.anchorEs384Kty}`,
         `anchorEs384X=${payload.anchorEs384X}`,
@@ -352,6 +364,46 @@ export function pubkeyBundlePayloadCanonicalBody(payload: PubkeyBundlePayload): 
 
 export function canonicalPubkeyBundleMessage(body: string): Uint8Array {
     return new TextEncoder().encode(PUBKEY_BUNDLE_PREFIX + body)
+}
+
+/**
+ * Verify a hybrid signature with the anchor's public keys
+ * Returns true only if both the ES384 and the ML-DSA-87 signatures are valid
+ */
+export async function verifyHybridSignature(
+    anchorPublicKeys: { es384PublicKeyJwk: EcP384PublicJwk; mldsa87PublicKey: Uint8Array },
+    msg: Uint8Array,
+    sigEs384: string,
+    sigMldsa87: string
+): Promise<boolean> {
+    // Match the CLI and server by rejecting non-canonical base64url signatures
+    let esSig: Uint8Array
+    let mlSig: Uint8Array
+    try {
+        esSig = canonicalBase64UrlToBytes(sigEs384)
+        mlSig = canonicalBase64UrlToBytes(sigMldsa87)
+    } catch {
+        return false
+    }
+    if (esSig.length !== ES384_SIG_SIZE || mlSig.length !== MLDSA87_SIG_SIZE) {
+        return false
+    }
+
+    // WebCrypto ECDSA signatures are raw r||s, which is the format the anchor uses
+    const { kty, crv, x, y } = anchorPublicKeys.es384PublicKeyJwk
+    const esKey = await crypto.subtle.importKey(
+        'jwk',
+        { kty, crv, x, y },
+        { name: 'ECDSA', namedCurve: 'P-384' },
+        false,
+        ['verify']
+    )
+    const esValid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-384' }, esKey, asBuf(esSig), asBuf(msg))
+    if (!esValid) {
+        return false
+    }
+
+    return ml_dsa87.verify(mlSig, msg, anchorPublicKeys.mldsa87PublicKey)
 }
 
 /**
@@ -399,6 +451,11 @@ export function canonicalSigningKeyPublicationMessage(body: string): Uint8Array 
     return new TextEncoder().encode(SIGNING_KEY_PUBLICATION_PREFIX + body)
 }
 
+/** Proof-of-possession message signed by the published key (mirrors internal/protocolv2.CanonicalSigningKeyPossessionMessage) */
+export function canonicalSigningKeyPossessionMessage(body: string): Uint8Array {
+    return new TextEncoder().encode(SIGNING_KEY_POSSESSION_PREFIX + body)
+}
+
 /**
  * Hybrid-sign a signing-key-publication payload. Both legs MUST succeed; the server's verifier rejects unless both ES384 and ML-DSA-87 check out
  *
@@ -412,6 +469,56 @@ export async function signSigningKeyPublicationHybrid(
     const msg = canonicalSigningKeyPublicationMessage(canonicalBody)
     const sig = await signHybrid(anchor, msg)
     return { canonicalBody, ...sig }
+}
+
+/**
+ * Serialize the wrapped-key-update payload as ordered `key=value` lines separated by `\n`, with no trailing newline
+ * Field order must exactly match pkg/protocolv2.WrappedKeyUpdatePayload canonical body
+ */
+export function wrappedKeyUpdatePayloadCanonicalBody(payload: WrappedKeyUpdatePayload): string {
+    return [
+        `userId=${payload.userId}`,
+        `credentialId=${payload.credentialId}`,
+        `wrappedPrimaryKeyHash=${payload.wrappedPrimaryKeyHash}`,
+        `wrappedAnchorKeyHash=${payload.wrappedAnchorKeyHash}`,
+        `challenge=${payload.challenge}`,
+        `v=${payload.v}`,
+    ].join('\n')
+}
+
+export function canonicalWrappedKeyUpdateMessage(body: string): Uint8Array {
+    return new TextEncoder().encode(WRAPPED_KEY_UPDATE_PREFIX + body)
+}
+
+/** Returns the base64url-encoded SHA-256 hash of a wrapped key, as it's sent to the server, mirroring pkg/protocolv2.WrappedKeyHash */
+export async function wrappedKeyHash(wrapped: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', asBuf(new TextEncoder().encode(wrapped)))
+    return bytesToBase64Url(new Uint8Array(digest))
+}
+
+/**
+ * Hybrid-sign the replacement of a passkey's wrapped keys
+ * The server rebuilds the payload from the wrappers it receives and the challenge of the passkey confirmation, so only the signatures are sent
+ */
+export async function signWrappedKeyUpdateHybrid(
+    anchor: AnchorKeyPair,
+    params: {
+        userId: string
+        credentialId: string
+        wrappedPrimaryKey: string
+        wrappedAnchorKey: string
+        challenge: string
+    }
+): Promise<{ sigEs384: string; sigMldsa87: string }> {
+    const body = wrappedKeyUpdatePayloadCanonicalBody({
+        userId: params.userId,
+        credentialId: params.credentialId,
+        wrappedPrimaryKeyHash: await wrappedKeyHash(params.wrappedPrimaryKey),
+        wrappedAnchorKeyHash: await wrappedKeyHash(params.wrappedAnchorKey),
+        challenge: params.challenge,
+        v: WRAPPED_KEY_UPDATE_VERSION,
+    })
+    return signHybrid(anchor, canonicalWrappedKeyUpdateMessage(body))
 }
 
 async function signHybrid(anchor: AnchorKeyPair, msg: Uint8Array): Promise<{ sigEs384: string; sigMldsa87: string }> {

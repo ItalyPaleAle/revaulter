@@ -44,6 +44,7 @@ writeFileSync(
         `databaseDSN: "${databaseDSN}"`,
         `secretKey: "${secretKey}"`,
         'webauthnRpId: "localhost"',
+        'disableSignup: false',
         `webauthnOrigins: ["http://localhost:${port}"]`,
         'logLevel: "error"',
         'omitHealthCheckLogs: true',

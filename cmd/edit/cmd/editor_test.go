@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,12 +41,13 @@ func TestResolveEditor(t *testing.T) {
 
 func TestEditorFileName(t *testing.T) {
 	tests := map[string]string{
-		"/home/alice/notes.txt":      "notes.txt",
-		"/home/alice/notes.md.jwe":   "notes.md",
-		"/home/alice/secrets.enc":    "secrets",
-		"/home/alice/data.ENCRYPTED": "data",
-		"notes":                      "notes",
-		"/":                          "revaulter-edit.txt",
+		"/home/alice/notes.txt":                "notes.txt",
+		"/home/alice/notes.md.jwe":             "notes.md",
+		"/home/alice/secrets.enc":              "secrets",
+		"/home/alice/data.ENCRYPTED":           "data",
+		"notes":                                "notes",
+		"/":                                    "revaulter-edit.txt",
+		"/home/alice/.revaulter-edit.lock.jwe": "revaulter-edit.txt",
 	}
 
 	for path, expect := range tests {
@@ -83,6 +82,33 @@ func TestNeedsWaitFlag(t *testing.T) {
 	}
 }
 
+func TestVimArgs(t *testing.T) {
+	all := []string{"-i", "NONE", "-n", "-c", "silent! set nobackup noundofile"}
+
+	tests := []struct {
+		name   string
+		args   []string
+		expect []string
+	}{
+		{name: "vim", args: []string{"vim"}, expect: all},
+		{name: "nvim", args: []string{"nvim"}, expect: all},
+		{name: "full path", args: []string{"/usr/bin/nvim"}, expect: all},
+		{name: "windows executable", args: []string{"gvim.exe"}, expect: all},
+		{name: "own viminfo", args: []string{"vim", "-i", "~/.viminfo"}, expect: []string{"-n", "-c", "silent! set nobackup noundofile"}},
+		{name: "already without swap", args: []string{"vim", "-n"}, expect: []string{"-i", "NONE", "-c", "silent! set nobackup noundofile"}},
+		{name: "file names follow", args: []string{"vim", "--"}, expect: nil},
+		{name: "vi", args: []string{"vi"}, expect: nil},
+		{name: "other editor", args: []string{"nano"}, expect: nil},
+		{name: "no arguments", args: nil, expect: nil},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.expect, vimArgs(tc.args))
+		})
+	}
+}
+
 func TestSplitCommand(t *testing.T) {
 	tests := []struct {
 		in     string
@@ -101,32 +127,4 @@ func TestSplitCommand(t *testing.T) {
 			require.Equal(t, tc.expect, splitCommand(tc.in))
 		})
 	}
-}
-
-func TestWipeFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "plaintext.txt")
-	err := os.WriteFile(path, []byte("secret contents"), 0o600)
-	require.NoError(t, err)
-
-	err = wipeFile(path)
-	require.NoError(t, err)
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Equal(t, make([]byte, len("secret contents")), data)
-}
-
-func TestNewPrivateTempDir(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", base)
-
-	dir, err := newPrivateTempDir()
-	require.NoError(t, err)
-	defer os.RemoveAll(dir)
-
-	require.Equal(t, base, filepath.Dir(dir), "the directory must be created inside XDG_RUNTIME_DIR when it exists")
-
-	st, err := os.Stat(dir)
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 }

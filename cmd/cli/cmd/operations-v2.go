@@ -60,10 +60,19 @@ func (o *v2OperationCmd) Run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Some operations need the server to finish resolving their inputs
+	preparer, ok := o.flags.(v2OperationPreparer)
+	if ok {
+		err = preparer.Prepare(cmd.Context(), client)
+		if err != nil {
+			return err
+		}
+	}
+
 	log.Info("Submitting request to server",
 		slog.String("server", o.flags.GetServer()),
 		slog.String("operation", o.Operation),
-		slog.String("key_label", o.flags.GetKeyLabel()),
+		slog.String("keyLabel", o.flags.GetKeyLabel()),
 		slog.String("algorithm", o.flags.GetAlgorithm()),
 	)
 
@@ -78,8 +87,10 @@ func (o *v2OperationCmd) Run(cmd *cobra.Command, args []string) error {
 		Nonce:          payload.Nonce,
 		Tag:            payload.Tag,
 		AdditionalData: payload.AdditionalData,
-		OnSubmitted: func(state string) {
+		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
 			log.Info("Waiting for browser confirmation", slog.String("state", state))
+			// Print directly to stderr so the verification code is shown even when logs are silenced
+			fmt.Fprintln(os.Stderr, "Verification code: "+cliutil.FormatVerificationCode(code))
 		},
 	})
 	if err != nil {
@@ -98,9 +109,7 @@ func terminalAnchorConfirmer() clientcore.ConfirmAnchorFunc {
 		return nil
 	}
 
-	return func(server, _, fingerprint string) (bool, error) {
-		return cliutil.AnchorPrompt(server, fingerprint)
-	}
+	return cliutil.AnchorPrompt
 }
 
 // resolveRequestKey returns the request key to authenticate with, given the values of --request-key and --request-key-file

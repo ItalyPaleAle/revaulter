@@ -86,7 +86,7 @@ func TestMiddlewareRateLimit_SetsRetryAfter(t *testing.T) {
 func TestMiddlewareRateLimit_FailsOpen(t *testing.T) {
 	// The Francis host is never started, so the limit can't be checked
 	host := newRateLimitTestHost(t)
-	rl, err := host.NewRateLimiter("test-limiter", 1, time.Minute)
+	rl, err := host.NewRateLimiter("test-limiter", actors.WithRate(1, time.Minute))
 	require.NoError(t, err)
 
 	handlerCalls := &atomic.Int32{}
@@ -102,6 +102,88 @@ func TestMiddlewareRateLimit_FailsOpen(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.Code)
 	}
 	require.Equal(t, int32(3), handlerCalls.Load())
+}
+
+func TestMiddlewareRateLimit_FailsClosed(t *testing.T) {
+	// The Francis host is never started, so the limit can't be checked
+	host := newRateLimitTestHost(t)
+	rl, err := host.NewRateLimiter("test-limiter", actors.WithRate(10, time.Minute), actors.WithFailClosed())
+	require.NoError(t, err)
+
+	handlerCalls := &atomic.Int32{}
+	router := gin.New()
+	router.Use(MiddlewareRateLimit(rl))
+	router.GET("/limited", func(c *gin.Context) {
+		handlerCalls.Add(1)
+		c.String(http.StatusOK, "ok")
+	})
+
+	res := performRateLimitRequest(t, router, "198.51.100.51:1001", "")
+	require.Equal(t, http.StatusTooManyRequests, res.Code)
+	require.NotEmpty(t, res.Header().Get("Retry-After"))
+	require.Zero(t, handlerCalls.Load())
+}
+
+func TestMiddlewareRateLimit_CountsIPv6ClientsByPrefix(t *testing.T) {
+	router, handlerCalls := newRateLimitTestRouter(t, 1, nil)
+
+	first := performRateLimitRequest(t, router, "[2001:db8:1:2::1]:1001", "")
+	samePrefix := performRateLimitRequest(t, router, "[2001:db8:1:2:ffff::9]:1001", "")
+	otherPrefix := performRateLimitRequest(t, router, "[2001:db8:1:3::1]:1001", "")
+
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Equal(t, http.StatusTooManyRequests, samePrefix.Code)
+	require.Equal(t, http.StatusOK, otherPrefix.Code)
+	require.Equal(t, int32(2), handlerCalls.Load())
+}
+
+func TestRateLimitClientKey(t *testing.T) {
+	tests := map[string]string{
+		"198.51.100.10":           "ip:198.51.100.10",
+		"::ffff:198.51.100.10":    "ip:198.51.100.10",
+		"2001:db8:1:2::1":         "ip6-64:2001:db8:1:2::",
+		"2001:db8:1:2:abcd:ef::9": "ip6-64:2001:db8:1:2::",
+		"fe80::1%eth0":            "ip6-64:fe80::",
+		"not-an-ip":               "ip:not-an-ip",
+	}
+	for in, want := range tests {
+		require.Equal(t, want, rateLimitClientKey(in), in)
+	}
+}
+
+func TestMiddlewareUserRateLimit_CountsBySignedInUser(t *testing.T) {
+	host := newRateLimitTestHost(t)
+	rl, err := host.NewRateLimiter("test-user-limiter", actors.WithRate(1, time.Minute))
+	require.NoError(t, err)
+	actors.RunTestHost(t, host)
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		// Stands in for the session middleware
+		userID := c.GetHeader("X-Test-User")
+		if userID != "" {
+			c.Set(contextKeyUserID, userID)
+		}
+	})
+	router.Use(MiddlewareUserRateLimit(rl))
+	router.GET("/limited", func(c *gin.Context) {
+		c.String(http.StatusOK, "ok")
+	})
+
+	do := func(userID string) int {
+		req := httptest.NewRequest(http.MethodGet, "/limited", nil)
+		req.RemoteAddr = "198.51.100.80:1001"
+		if userID != "" {
+			req.Header.Set("X-Test-User", userID)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	require.Equal(t, http.StatusOK, do("user-alice"))
+	require.Equal(t, http.StatusOK, do("user-bob"))
+	require.Equal(t, http.StatusTooManyRequests, do("user-alice"))
 }
 
 // newRateLimitTestHost returns a Francis host for the rate limit tests, which is not started yet
@@ -127,7 +209,7 @@ func newRateLimitTestRouter(t *testing.T, rpm int, trustedProxies []string) (*gi
 
 	// Rate limiters run on a Francis host, which must be started after they're registered
 	host := newRateLimitTestHost(t)
-	rl, err := host.NewRateLimiter("test-limiter", rpm, time.Minute)
+	rl, err := host.NewRateLimiter("test-limiter", actors.WithRate(rpm, time.Minute))
 	require.NoError(t, err)
 	actors.RunTestHost(t, host)
 

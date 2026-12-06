@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: 'go.mod'
           # Do not cache in release workflows
@@ -253,19 +253,23 @@ jobs:
             echo -e "\n###\nSkipping non-default platforms for this run\n"
           fi
 
-          echo -e "\n###\nLinks for Docker buildx\n"
+          echo -e "\n###\nCopying binaries for Docker buildx\n"
+          # Each pair is "<build target>:<directory named after Docker's TARGETARCH>"
+          docker_targets="linux-amd64:linux-amd64 linux-arm64:linux-arm64"
+          if [[ "${BUILD_ALL_PLATFORMS}" == 'true' ]]; then
+            docker_targets+=" linux-armv7:linux-arm"
+          fi
           (
             cd .bin && \
-            ln -v -s revaulter-${{ env.BUILD_ID }}-linux-amd64 linux-amd64 && \
-            ln -v -s revaulter-${{ env.BUILD_ID }}-linux-arm64 linux-arm64
+            for pair in ${docker_targets}; do
+              src="revaulter-${{ env.BUILD_ID }}-${pair%%:*}"
+              dst="${pair#*:}"
+              mkdir -p "${dst}"
+              for binary in revaulter revaulter-cli revaulter-edit; do
+                cp -v "${src}/${binary}" "${dst}/${binary}"
+              done
+            done
           )
-
-          if [[ "${BUILD_ALL_PLATFORMS}" == 'true' ]]; then
-            (
-              cd .bin && \
-              ln -v -s revaulter-${{ env.BUILD_ID }}-linux-armv7 linux-arm
-            )
-          fi
 
           echo -e "\n###\nCompilation done\n"
           echo ".bin:"

@@ -1,19 +1,29 @@
 package protocolv2
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/sha512"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 )
 
 // SigningKeyPublicationPrefix is the domain-separation tag for anchor-signed signing-key publication proofs
 // A verifier that accepts a signature without the prefix would let an attacker replay a signature from one context into another
-const SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
+const (
+	SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
 
-// SigningKeyPublicationVersion is the only `v` value the verifier accepts today
-// Bump when the canonical body shape changes in a backwards-incompatible way
-const SigningKeyPublicationVersion int64 = 1
+	// SigningKeyPossessionPrefix is the domain-separation prefix for signing-key proofs of possession
+	SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
+
+	// SigningKeyPublicationVersion is the only `v` value the verifier accepts today
+	// Bump when the canonical body shape changes in a backwards-incompatible way
+	SigningKeyPublicationVersion int64 = 1
+)
 
 // SigningKeyPublicationPayload is the canonicalized payload the anchor signs to authorize publishing a derived signing key
 // The order is load-bearing: client and server must produce identical bytes
@@ -76,6 +86,102 @@ func CanonicalSigningKeyPublicationMessage(payload *SigningKeyPublicationPayload
 	return out
 }
 
+// CanonicalSigningKeyPossessionMessage returns the domain-separated message signed by the published key for proof of possession
+func CanonicalSigningKeyPossessionMessage(payload *SigningKeyPublicationPayload) []byte {
+	body := payload.CanonicalBody()
+	out := make([]byte, len(SigningKeyPossessionPrefix)+len(body))
+	copy(out[0:len(SigningKeyPossessionPrefix)], SigningKeyPossessionPrefix)
+	copy(out[len(SigningKeyPossessionPrefix):], body)
+	return out
+}
+
+// VerifySigningKeyPossession verifies the published key's proof-of-possession signature over payload
+// Callers must separately check that payload.Algorithm and payload.KeyID match jwk
+func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKeyPublicationPayload, sig []byte) error {
+	sigSize, err := SigningSignatureSize(algorithm)
+	if err != nil {
+		return err
+	}
+	if len(sig) != sigSize {
+		return fmt.Errorf("signature must be %d bytes, got %d", sigSize, len(sig))
+	}
+
+	err = checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
+	msg := CanonicalSigningKeyPossessionMessage(payload)
+
+	switch algorithm {
+	case SigningAlgES256, SigningAlgES384, SigningAlgES512:
+		parsed, err := ParseECSigningJWK(jwk, algorithm)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := parsed.ToECDSAPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		params, _ := ECDSAParameters(algorithm)
+		h := params.Hash.New()
+		_, _ = h.Write(msg)
+		r := new(big.Int).SetBytes(sig[:params.CoordinateSize])
+		s := new(big.Int).SetBytes(sig[params.CoordinateSize:])
+		if !ecdsa.Verify(pub, h.Sum(nil), r, s) {
+			return errors.New("invalid signature")
+		}
+
+	case SigningAlgEd25519, SigningAlgEd25519ph:
+		parsed, err := ParseEd25519SigningJWK(jwk)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := parsed.ToPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		if algorithm == SigningAlgEd25519 {
+			if !ed25519.Verify(pub, msg, sig) {
+				return errors.New("invalid signature")
+			}
+			return nil
+		}
+
+		digest := sha512.Sum512(msg)
+		err = ed25519.VerifyWithOptions(pub, digest[:], sig, &ed25519.Options{Hash: crypto.SHA512})
+		if err != nil {
+			return errors.New("invalid signature")
+		}
+
+	case SigningAlgMLDSA44, SigningAlgMLDSA65, SigningAlgMLDSA87:
+		parsed, err := ParseAKPSigningJWK(jwk, algorithm)
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		pub, err := parsed.ToPublicKey()
+		if err != nil {
+			return fmt.Errorf("invalid jwk: %w", err)
+		}
+
+		// The proof is signed with pure ML-DSA and an empty context, like every other ML-DSA signature Revaulter makes
+		err = mldsa.Verify(pub, msg, sig, nil)
+		if err != nil {
+			return errors.New("invalid signature")
+		}
+
+	default:
+		return fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	return nil
+}
+
 // VerifyHybridSigningKeyPublication verifies that both legs of the hybrid signature cover the canonical publication message
 // Both must validate; if either fails the call returns an error describing which legs rejected the signature
 //
@@ -83,6 +189,11 @@ func CanonicalSigningKeyPublicationMessage(payload *SigningKeyPublicationPayload
 // It does NOT by itself establish trust in the anchor pubkeys or in the payload's bindings
 // Callers MUST independently bind the anchor pubkeys to the principal they represent (e.g., by comparing them against values pinned at registration time) AND cross-check payload fields (UserID, KeyID, Algorithm, KeyLabel, WrappedKeyEpoch, V) against an independent source of truth before trusting the publication claim
 func VerifyHybridSigningKeyPublication(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, payload *SigningKeyPublicationPayload, sigEs384, sigMldsa87 []byte) error {
+	err := checkTaggedFieldValues(payload)
+	if err != nil {
+		return err
+	}
+
 	msg := CanonicalSigningKeyPublicationMessage(payload)
 	return verifyHybrid(es384Pub, mldsa87PubBytes, msg, sigEs384, sigMldsa87)
 }

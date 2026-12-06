@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"modernc.org/sqlite"
 
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
 )
 
@@ -44,8 +45,7 @@ type User struct {
 	Status                       string
 	WebAuthnUserID               string
 	RequestKey                   string
-	RequestEncEcdhPubkey         string
-	RequestEncMlkemPubkey        string
+	RequestEncPubkey             string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -58,11 +58,20 @@ type User struct {
 	RequestOIDC                  []RequestOIDCIssuer
 }
 
+// HasRequestEncKey reports whether the user has a current-version request key bundle
+func (u *User) HasRequestEncKey() bool {
+	return u.RequestEncPubkey != "" && u.PubkeyBundleVersion == protocolv2.PubkeyBundleVersion
+}
+
 type AuthCredentialRecord struct {
-	ID                          string
-	CredentialID                string
-	DisplayName                 string
-	PublicKey                   string
+	ID             string
+	CredentialID   string
+	DisplayName    string
+	CredentialType string
+
+	// PublicKey is the go-webauthn credential JSON for passkeys, and the protocolv2.DevicePublicKeys JSON for devices
+	PublicKey string
+
 	SignCount                   int64
 	WrappedPrimaryKey           string
 	WrappedAnchorKey            string
@@ -86,9 +95,12 @@ type RegisterUserInput struct {
 }
 
 type AddCredentialInput struct {
-	UserID                      string
-	CredentialID                string
-	DisplayName                 string
+	ID           string
+	UserID       string
+	CredentialID string
+	DisplayName  string
+	// CredentialType defaults to protocolv2.CredentialTypePasskey when empty
+	CredentialType              string
 	PublicKey                   string
 	SignCount                   int64
 	WrappedPrimaryKey           string
@@ -110,8 +122,7 @@ type FinalizeSignupInput struct {
 	UserID                       string
 	WrappedPrimaryKey            string
 	WrappedAnchorKey             string
-	RequestEncEcdhPubkey         string
-	RequestEncMlkemPubkey        string
+	RequestEncPubkey             string
 	AnchorEs384PublicKey         string
 	AnchorMldsa87PublicKey       string
 	PubkeyBundleSignatureEs384   string
@@ -122,19 +133,34 @@ type FinalizeSignupInput struct {
 	AttestationSignatureMldsa87  string
 }
 
+type SetPubkeyBundleInput struct {
+	UserID                       string
+	RequestEncPubkey             string
+	PubkeyBundleSignatureEs384   string
+	PubkeyBundleSignatureMldsa87 string
+	PubkeyBundleVersion          int64
+}
+
+// MaxDisplayNameLength is the maximum length of a user's or passkey's display name, in bytes
+const MaxDisplayNameLength = 100
+
 var (
-	ErrUserAlreadyExists      = errors.New("user already exists")
-	ErrUserNotFound           = errors.New("user not found")
-	ErrInvalidLogin           = errors.New("invalid login")
-	ErrPasswordAlreadySet     = errors.New("password already set")
-	ErrCredentialNotFound     = errors.New("credential not found")
-	ErrLastCredential         = errors.New("cannot delete the last credential")
-	ErrDisplayNameTooLong     = errors.New("display name is too long")
-	ErrAlreadyFinalized       = errors.New("user is already finalized")
-	ErrInvalidIP              = errors.New("invalid IP")
-	ErrInvalidCIDR            = errors.New("invalid CIDR")
-	ErrWrappedKeyEpochChanged = errors.New("wrapped key epoch changed")
-	ErrWrappedKeyTooLarge     = errors.New("wrapped key is too large")
+	ErrUserAlreadyExists       = errors.New("user already exists")
+	ErrUserNotFound            = errors.New("user not found")
+	ErrInvalidLogin            = errors.New("invalid login")
+	ErrPasswordAlreadySet      = errors.New("password already set")
+	ErrCredentialNotFound      = errors.New("credential not found")
+	ErrLastCredential          = errors.New("cannot delete the last credential")
+	ErrLastPasskey             = errors.New("cannot delete the last passkey")
+	ErrCredentialAlreadyExists = errors.New("credential already exists")
+	ErrDisplayNameTooLong      = errors.New("display name is too long")
+	ErrAlreadyFinalized        = errors.New("user is already finalized")
+	ErrInvalidIP               = errors.New("invalid IP")
+	ErrInvalidCIDR             = errors.New("invalid CIDR")
+	ErrWrappedKeyEpochChanged  = errors.New("wrapped key epoch changed")
+	ErrWrappedKeyTooLarge      = errors.New("wrapped key is too large")
+	ErrWrappedKeyEmpty         = errors.New("wrapped key is empty")
+	ErrPubkeyBundleAlreadySet  = errors.New("pubkey bundle is already set")
 )
 
 func NewAuthStore(db adapter.Querier, kind BackendKind) (*AuthStore, error) {
@@ -219,15 +245,15 @@ func (s *AuthStore) getUser(ctx context.Context, column string, value string) (*
 // Keep the two lists and userColumnCount in sync with each other and with scanUser
 const (
 	// userColumns is for queries on v2_users alone
-	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_ecdh_pubkey, request_enc_mlkem_pubkey, ` +
+	userColumns = `id, display_name, status, webauthn_user_id, request_key, request_enc_pubkey, ` +
 		`anchor_es384_public_key, anchor_mldsa87_public_key, pubkey_bundle_signature_es384, pubkey_bundle_signature_mldsa87, ` +
 		`pubkey_bundle_version, wrapped_key_epoch, allowed_ips, ready, request_key_enabled, request_oidc_enabled, request_oidc`
 	// userColumnsAliasU is for queries that join v2_users with the alias "u"
-	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_ecdh_pubkey, u.request_enc_mlkem_pubkey, ` +
+	userColumnsAliasU = `u.id, u.display_name, u.status, u.webauthn_user_id, u.request_key, u.request_enc_pubkey, ` +
 		`u.anchor_es384_public_key, u.anchor_mldsa87_public_key, u.pubkey_bundle_signature_es384, u.pubkey_bundle_signature_mldsa87, ` +
 		`u.pubkey_bundle_version, u.wrapped_key_epoch, u.allowed_ips, u.ready, u.request_key_enabled, u.request_oidc_enabled, u.request_oidc`
 	// userColumnCount is the number of columns in the lists above
-	userColumnCount = 18
+	userColumnCount = 17
 )
 
 // scanUser reads a row whose first columns are userColumns into a User
@@ -241,7 +267,7 @@ func scanUser(scanner interface{ Scan(dest ...any) error }, extra ...any) (*User
 	)
 	dest := make([]any, 0, userColumnCount+len(extra))
 	dest = append(dest,
-		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncEcdhPubkey, &user.RequestEncMlkemPubkey,
+		&user.ID, &user.DisplayName, &user.Status, &user.WebAuthnUserID, &user.RequestKey, &user.RequestEncPubkey,
 		&user.AnchorEs384PublicKey, &user.AnchorMldsa87PublicKey, &user.PubkeyBundleSignatureEs384, &user.PubkeyBundleSignatureMldsa87,
 		&user.PubkeyBundleVersion, &user.WrappedKeyEpoch, &allowedIPsCSV, &user.Ready, &user.RequestAuthMethods.RequestKey, &user.RequestAuthMethods.OIDC, &requestOIDC,
 	)
@@ -260,9 +286,28 @@ func scanUser(scanner interface{ Scan(dest ...any) error }, extra ...any) (*User
 	return &user, nil
 }
 
+const credentialColumns = `id, credential_id, display_name, credential_type, public_key, sign_count, wrapped_primary_key, wrapped_anchor_key, ` +
+	`attestation_payload, attestation_signature_es384, attestation_signature_mldsa87, wrapped_key_epoch, created_at, last_used_at`
+
+// scanCredential reads a credentialColumns row, returning scanner errors as-is so callers can detect "no rows"
+func scanCredential(scanner interface{ Scan(dest ...any) error }) (*AuthCredentialRecord, error) {
+	var rec AuthCredentialRecord
+	err := scanner.Scan(
+		&rec.ID, &rec.CredentialID, &rec.DisplayName, &rec.CredentialType, &rec.PublicKey, &rec.SignCount,
+		&rec.WrappedPrimaryKey, &rec.WrappedAnchorKey,
+		&rec.AttestationPayload, &rec.AttestationSignatureEs384, &rec.AttestationSignatureMldsa87,
+		&rec.WrappedKeyEpoch, &rec.CreatedAt, &rec.LastUsedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return &rec, nil
+}
+
 func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthCredentialRecord, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT id, credential_id, display_name, public_key, sign_count, wrapped_primary_key, wrapped_anchor_key, attestation_payload, attestation_signature_es384, attestation_signature_mldsa87, wrapped_key_epoch, created_at, last_used_at
+		`SELECT `+credentialColumns+`
 			FROM v2_user_credentials
 			WHERE user_id = $1
 			ORDER BY created_at ASC`,
@@ -275,12 +320,11 @@ func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthC
 
 	var out []AuthCredentialRecord
 	for rows.Next() {
-		var rec AuthCredentialRecord
-		err = rows.Scan(&rec.ID, &rec.CredentialID, &rec.DisplayName, &rec.PublicKey, &rec.SignCount, &rec.WrappedPrimaryKey, &rec.WrappedAnchorKey, &rec.AttestationPayload, &rec.AttestationSignatureEs384, &rec.AttestationSignatureMldsa87, &rec.WrappedKeyEpoch, &rec.CreatedAt, &rec.LastUsedAt)
+		rec, err := scanCredential(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		out = append(out, *rec)
 	}
 
 	err = rows.Err()
@@ -289,6 +333,70 @@ func (s *AuthStore) ListCredentials(ctx context.Context, userID string) ([]AuthC
 	}
 
 	return out, nil
+}
+
+// ListDeviceCredentialIDs returns all device credential IDs registered for userID
+func (s *AuthStore) ListDeviceCredentialIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT credential_id
+			FROM v2_user_credentials
+			WHERE user_id = $1 AND credential_type = $2`,
+		userID, protocolv2.CredentialTypeDevice,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var id string
+		err = rows.Scan(&id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+
+	err = rows.Err()
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// firstUserLockKey is the Postgres advisory lock key for LockUserCreation ("rvltfirs")
+const firstUserLockKey int64 = 0x72766c7466697273
+
+// HasUsers reports whether any user exists other than exceptUserID (if non-empty)
+func (s *AuthStore) HasUsers(ctx context.Context, exceptUserID string) (bool, error) {
+	var found int
+	err := s.db.
+		QueryRow(ctx, `SELECT 1 FROM v2_users WHERE id <> $1 LIMIT 1`, exceptUserID).
+		Scan(&found)
+	if s.db.IsNoRowsError(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// LockUserCreation acquires a transaction-scoped Postgres advisory lock to serialize first-user creation
+// SQLite write transactions are already serialized, so this is a no-op there
+func (s *AuthStore) LockUserCreation(ctx context.Context) error {
+	if !s.db.IsTransaction() {
+		panic("LockUserCreation must be invoked in a transaction")
+	}
+
+	if s.kind != BackendPostgres {
+		return nil
+	}
+
+	_, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, firstUserLockKey)
+	return err
 }
 
 func (s *AuthStore) RegisterUser(ctx context.Context, in RegisterUserInput) (*User, error) {
@@ -368,10 +476,10 @@ func (s *AuthStore) Login(ctx context.Context, in LoginInput) error {
 	return nil
 }
 
-// FinalizeSignup marks the account as ready and persists all long-lived cryptographic material generated at signup time: the user's transport pubkeys, anchor pubkeys and bundle self-signatures, plus the first credential's wrapped primary key, wrapped anchor key, and hybrid attestation
+// FinalizeSignup marks the account as ready and persists all long-lived cryptographic material generated at signup time
 // Returns the updated user row
 func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) (*User, error) {
-	if len(in.WrappedPrimaryKey) > 512 {
+	if len(in.WrappedPrimaryKey) > protocolv2.MaxWrappedPrimaryKeyLength {
 		return nil, errors.New("wrappedPrimaryKey is too large")
 	}
 	if len(in.WrappedAnchorKey) > 32<<10 {
@@ -391,18 +499,17 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	updatedUser, err := scanUser(s.db.
 		QueryRow(ctx,
 			`UPDATE v2_users
-			SET request_enc_ecdh_pubkey = $1,
-				request_enc_mlkem_pubkey = $2,
-				anchor_es384_public_key = $3,
-				anchor_mldsa87_public_key = $4,
-				pubkey_bundle_signature_es384 = $5,
-				pubkey_bundle_signature_mldsa87 = $6,
-				pubkey_bundle_version = $7,
+			SET request_enc_pubkey = $1,
+				anchor_es384_public_key = $2,
+				anchor_mldsa87_public_key = $3,
+				pubkey_bundle_signature_es384 = $4,
+				pubkey_bundle_signature_mldsa87 = $5,
+				pubkey_bundle_version = $6,
 				ready = true,
-				updated_at = $8
-			WHERE id = $9 AND ready = false
+				updated_at = $7
+			WHERE id = $8 AND ready = false
 			RETURNING `+userColumns,
-			in.RequestEncEcdhPubkey, in.RequestEncMlkemPubkey,
+			in.RequestEncPubkey,
 			in.AnchorEs384PublicKey, in.AnchorMldsa87PublicKey,
 			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
 			in.PubkeyBundleVersion, now, in.UserID,
@@ -443,37 +550,59 @@ func (s *AuthStore) FinalizeSignup(ctx context.Context, in FinalizeSignupInput) 
 	return updatedUser, nil
 }
 
-func (s *AuthStore) GetCredentialForUser(ctx context.Context, userID string, credentialID string) (*AuthCredentialRecord, error) {
-	var rec AuthCredentialRecord
-	err := s.db.
+// SetPubkeyBundle sets the request key and bundle signatures for an active, ready user without a key
+// Returns ErrUserNotFound if the user is missing or inactive, or ErrPubkeyBundleAlreadySet if a key is already set
+func (s *AuthStore) SetPubkeyBundle(ctx context.Context, in SetPubkeyBundleInput) (*User, error) {
+	now := time.Now().Unix()
+	updatedUser, err := scanUser(s.db.
 		QueryRow(ctx,
-			`SELECT id, credential_id, display_name, public_key, sign_count, wrapped_primary_key, wrapped_anchor_key, attestation_payload, attestation_signature_es384, attestation_signature_mldsa87, wrapped_key_epoch, created_at, last_used_at
+			`UPDATE v2_users
+			SET request_enc_pubkey = $1,
+				pubkey_bundle_signature_es384 = $2,
+				pubkey_bundle_signature_mldsa87 = $3,
+				pubkey_bundle_version = $4,
+				updated_at = $5
+			WHERE id = $6 AND status = 'active' AND ready = true AND request_enc_pubkey = ''
+			RETURNING `+userColumns,
+			in.RequestEncPubkey,
+			in.PubkeyBundleSignatureEs384, in.PubkeyBundleSignatureMldsa87,
+			in.PubkeyBundleVersion, now, in.UserID,
+		),
+	)
+
+	if s.db.IsNoRowsError(err) {
+		var exists bool
+		err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND status = 'active' AND ready = true)`, in.UserID).Scan(&exists)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrUserNotFound
+		}
+		return nil, ErrPubkeyBundleAlreadySet
+	} else if err != nil {
+		return nil, err
+	}
+
+	return updatedUser, nil
+}
+
+func (s *AuthStore) GetCredentialForUser(ctx context.Context, userID string, credentialID string) (*AuthCredentialRecord, error) {
+	rec, err := scanCredential(s.db.
+		QueryRow(ctx,
+			`SELECT `+credentialColumns+`
 			FROM v2_user_credentials
 			WHERE user_id = $1 AND credential_id = $2`,
 			userID, credentialID,
-		).
-		Scan(
-			&rec.ID,
-			&rec.CredentialID,
-			&rec.DisplayName,
-			&rec.PublicKey,
-			&rec.SignCount,
-			&rec.WrappedPrimaryKey,
-			&rec.WrappedAnchorKey,
-			&rec.AttestationPayload,
-			&rec.AttestationSignatureEs384,
-			&rec.AttestationSignatureMldsa87,
-			&rec.WrappedKeyEpoch,
-			&rec.CreatedAt,
-			&rec.LastUsedAt,
-		)
+		),
+	)
 	if s.db.IsNoRowsError(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
 
-	return &rec, nil
+	return rec, nil
 }
 
 func (s *AuthStore) UpdateAllowedIPs(ctx context.Context, userID string, allowedIPs []string) ([]string, error) {
@@ -521,7 +650,7 @@ func (s *AuthStore) RegenerateRequestKey(ctx context.Context, userID string) (st
 }
 
 func (s *AuthStore) UpdateDisplayName(ctx context.Context, userID string, displayName string) error {
-	if len(displayName) > 100 {
+	if len(displayName) > MaxDisplayNameLength {
 		return ErrDisplayNameTooLong
 	}
 
@@ -543,7 +672,14 @@ func (s *AuthStore) UpdateDisplayName(ctx context.Context, userID string, displa
 // UpdateCredentialWrappedKey updates the wrapped primary key and wrapped anchor key associated with a single credential
 // The credential must belong to the given user
 func (s *AuthStore) UpdateCredentialWrappedKey(ctx context.Context, credentialID string, userID string, wrappedPrimaryKey string, wrappedAnchorKey string) error {
-	if len(wrappedPrimaryKey) > 512 {
+	// An empty wrapper would leave the passkey unable to unlock the user's keys
+	if wrappedPrimaryKey == "" {
+		return fmt.Errorf("wrappedPrimaryKey: %w", ErrWrappedKeyEmpty)
+	}
+	if wrappedAnchorKey == "" {
+		return fmt.Errorf("wrappedAnchorKey: %w", ErrWrappedKeyEmpty)
+	}
+	if len(wrappedPrimaryKey) > protocolv2.MaxWrappedPrimaryKeyLength {
 		return fmt.Errorf("wrappedPrimaryKey: %w", ErrWrappedKeyTooLarge)
 	}
 	if len(wrappedAnchorKey) > 32<<10 {
@@ -570,27 +706,15 @@ func (s *AuthStore) UpdateCredentialWrappedKey(ctx context.Context, credentialID
 	return nil
 }
 
-// GetCredentialByCredentialID returns the credential record matching credential_id (base64url encoded WebAuthn credential ID) for the given user
+// GetCredentialByCredentialID returns the credential record matching credential_id for the given user
 func (s *AuthStore) GetCredentialByCredentialID(ctx context.Context, credentialID string, userID string) (*AuthCredentialRecord, error) {
-	var rec AuthCredentialRecord
-	err := s.db.QueryRow(ctx,
-		`SELECT id, credential_id, display_name, public_key, sign_count, wrapped_primary_key, wrapped_anchor_key, attestation_payload, attestation_signature_es384, attestation_signature_mldsa87, wrapped_key_epoch, created_at, last_used_at
-			FROM v2_user_credentials
-			WHERE credential_id = $1 AND user_id = $2`,
-		credentialID, userID,
-	).Scan(&rec.ID, &rec.CredentialID, &rec.DisplayName, &rec.PublicKey, &rec.SignCount, &rec.WrappedPrimaryKey, &rec.WrappedAnchorKey, &rec.AttestationPayload, &rec.AttestationSignatureEs384, &rec.AttestationSignatureMldsa87, &rec.WrappedKeyEpoch, &rec.CreatedAt, &rec.LastUsedAt)
-	if s.db.IsNoRowsError(err) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return s.GetCredentialForUser(ctx, userID, credentialID)
 }
 
-// AddCredential adds a credential to an active user, if the user's wrapped key epoch is still in.WrappedKeyEpoch
-// It returns ErrUserNotFound if the user doesn't exist or isn't active, and ErrWrappedKeyEpochChanged if the epoch is different
+// AddCredential adds a credential to an active user at in.WrappedKeyEpoch (which may predate user.WrappedKeyEpoch if copied from a stale passkey)
+// Returns ErrUserNotFound if the user is missing or inactive, or ErrWrappedKeyEpochChanged if in.WrappedKeyEpoch exceeds the user's epoch
 func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) error {
-	if len(in.WrappedPrimaryKey) > 512 {
+	if len(in.WrappedPrimaryKey) > protocolv2.MaxWrappedPrimaryKeyLength {
 		return errors.New("wrappedPrimaryKey is too large")
 	}
 	if len(in.WrappedAnchorKey) > 32<<10 {
@@ -599,24 +723,40 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 	if len(in.AttestationPayload) > 4<<10 {
 		return errors.New("attestationPayload is too large")
 	}
+	if in.WrappedKeyEpoch < 1 {
+		return errors.New("wrappedKeyEpoch must be positive")
+	}
 
-	// Insert only if the user is active and still at the epoch the credential was created for
-	// The credential stores that epoch, so key material wrapped with an older password is never marked as current
+	credentialType := in.CredentialType
+	if credentialType == "" {
+		credentialType = protocolv2.CredentialTypePasskey
+	}
+	if !protocolv2.IsValidCredentialType(credentialType) {
+		return fmt.Errorf("invalid credential type %q", credentialType)
+	}
+
+	recordID := in.ID
+	if recordID == "" {
+		recordID = uuid.NewV4().String()
+	}
+
 	now := time.Now().Unix()
 	affected, err := s.db.Exec(ctx,
 		`INSERT INTO v2_user_credentials (
-				id, user_id, credential_id, display_name, public_key, sign_count,
+				id, user_id, credential_id, display_name, credential_type, public_key, sign_count,
 				wrapped_primary_key, wrapped_anchor_key,
 				attestation_payload, attestation_signature_es384, attestation_signature_mldsa87,
 				wrapped_key_epoch, created_at, last_used_at
-			) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13
-			WHERE EXISTS (SELECT 1 FROM v2_users WHERE id = $2 AND status = 'active' AND wrapped_key_epoch = $12)`,
-		uuid.NewV4().String(), in.UserID, in.CredentialID, in.DisplayName, in.PublicKey, in.SignCount,
+			) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14
+			WHERE EXISTS (SELECT 1 FROM v2_users WHERE id = $2 AND status = 'active' AND wrapped_key_epoch >= $13)`,
+		recordID, in.UserID, in.CredentialID, in.DisplayName, credentialType, in.PublicKey, in.SignCount,
 		in.WrappedPrimaryKey, in.WrappedAnchorKey,
 		in.AttestationPayload, in.AttestationSignatureEs384, in.AttestationSignatureMldsa87,
 		in.WrappedKeyEpoch, now,
 	)
-	if err != nil {
+	if isIntegrityViolationError(err) {
+		return ErrCredentialAlreadyExists
+	} else if err != nil {
 		return err
 	}
 
@@ -624,7 +764,7 @@ func (s *AuthStore) AddCredential(ctx context.Context, in AddCredentialInput) er
 		return nil
 	}
 
-	// Nothing was inserted, so find out whether the user is gone or the epoch changed
+	// Distinguish a missing or inactive user from an invalid epoch
 	var exists bool
 	err = s.db.
 		QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM v2_users WHERE id = $1 AND status = 'active')`, in.UserID).
@@ -658,7 +798,7 @@ func (s *AuthStore) AdvanceWrappedKeyEpoch(ctx context.Context, userID string) (
 
 func (s *AuthStore) RenameCredential(ctx context.Context, id string, userID string, displayName string) error {
 	displayName = strings.TrimSpace(displayName)
-	if len(displayName) > 100 {
+	if len(displayName) > MaxDisplayNameLength {
 		return ErrDisplayNameTooLong
 	}
 
@@ -691,27 +831,29 @@ func (s *AuthStore) DeleteCredential(ctx context.Context, id, userID string) err
 // deleteCredentialPostgres performs the delete in a single atomic statement.
 func (s *AuthStore) deleteCredentialPostgres(ctx context.Context, id, userID string) error {
 	// The `locked` CTE acquires row-level locks via `FOR UPDATE` on all of the user's credential rows, so a concurrent delete on a sibling credential can't race us between the count and the DELETE
-	// The wrapping SELECT always returns exactly one row with the diagnostic counts, so the three outcomes (deleted / not found / last credential) are distinguishable without a second round trip
-	var total, tgt, deleted int
+	// Delete only if another passkey remains
+	// The wrapping SELECT always returns exactly one row with the diagnostic counts, so the four outcomes (deleted / not found / last credential / last passkey) are distinguishable without a second round trip
+	var total, tgt, otherPasskeys, deleted int
 	err := s.db.
 		QueryRow(ctx, `
 WITH locked AS MATERIALIZED (
-    SELECT id FROM v2_user_credentials WHERE user_id = $2 FOR UPDATE
+    SELECT id, credential_type FROM v2_user_credentials WHERE user_id = $2 FOR UPDATE
 ),
 del AS (
     DELETE FROM v2_user_credentials
     WHERE id = $1 AND user_id = $2
-      AND (SELECT COUNT(*) FROM locked) > 1
+      AND (SELECT COUNT(*) FROM locked WHERE credential_type = 'passkey' AND id <> $1) > 0
       AND EXISTS (SELECT 1 FROM locked WHERE id = $1)
     RETURNING 1
 )
 SELECT
     (SELECT COUNT(*) FROM locked),
     (SELECT COUNT(*) FROM locked WHERE id = $1),
+    (SELECT COUNT(*) FROM locked WHERE credential_type = 'passkey' AND id <> $1),
     (SELECT COUNT(*) FROM del)
 `,
 			id, userID).
-		Scan(&total, &tgt, &deleted)
+		Scan(&total, &tgt, &otherPasskeys, &deleted)
 	if err != nil {
 		return err
 	}
@@ -723,6 +865,8 @@ SELECT
 		return ErrCredentialNotFound
 	case total <= 1:
 		return ErrLastCredential
+	case otherPasskeys == 0:
+		return ErrLastPasskey
 	default:
 		// Shouldn't happen: either the delete fired or one of the guards tripped
 		return errors.New("delete credential: unexpected state")
@@ -732,18 +876,21 @@ SELECT
 // deleteCredentialSQLite performs the delete in one DML statement
 func (s *AuthStore) deleteCredentialSQLite(ctx context.Context, id string, userID string) error {
 	// SQLite opens writer transactions with `txlock=immediate`, so the implicit transaction this DELETE runs in serializes against every other writer: the `MATERIALIZED` CTE captures a consistent snapshot that no concurrent writer can change before the DELETE fires RETURNING yields one row only when the DELETE actually ran
-	// A `tgt` column of 0 vs. 1 in that row — or an empty result set — distinguishes the three outcomes
+	// Delete only if another passkey remains
 	// When nothing was deleted, a small follow-up SELECT disambiguates: races with concurrent writers are benign because the write serialization means the snapshot we observe is still a real past state
-	var total, tgt int
+	var total, tgt, otherPasskeys int
 	err := s.db.
 		QueryRow(ctx, `
 WITH snap AS MATERIALIZED (
-    SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE id = $1) AS tgt
+    SELECT
+        COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE id = $1) AS tgt,
+        COUNT(*) FILTER (WHERE credential_type = 'passkey' AND id <> $1) AS other_passkeys
     FROM v2_user_credentials WHERE user_id = $2
 )
 DELETE FROM v2_user_credentials
 WHERE id = $1 AND user_id = $2
-  AND (SELECT total FROM snap) > 1
+  AND (SELECT other_passkeys FROM snap) > 0
 RETURNING (SELECT total FROM snap), (SELECT tgt FROM snap)
 `,
 			id, userID).
@@ -758,25 +905,38 @@ RETURNING (SELECT total FROM snap), (SELECT tgt FROM snap)
 	// DELETE did not fire - diagnose why
 	err = s.db.
 		QueryRow(ctx, `
-SELECT COUNT(*), COUNT(*) FILTER (WHERE id = $1)
+SELECT
+    COUNT(*),
+    COUNT(*) FILTER (WHERE id = $1),
+    COUNT(*) FILTER (WHERE credential_type = 'passkey' AND id <> $1)
 FROM v2_user_credentials WHERE user_id = $2
 `,
 			id, userID,
 		).
-		Scan(&total, &tgt)
+		Scan(&total, &tgt, &otherPasskeys)
 	if err != nil {
 		return err
 	}
 
-	if tgt == 0 {
+	switch {
+	case tgt == 0:
 		return ErrCredentialNotFound
+	case total <= 1:
+		return ErrLastCredential
+	default:
+		return ErrLastPasskey
 	}
-	return ErrLastCredential
 }
 
+// MaxAllowedIPs caps the per-user IP allowlist checked on each authenticated request
+const MaxAllowedIPs = 32
+
+var ErrTooManyAllowedIPs = fmt.Errorf("at most %d allowed IP addresses or ranges can be set", MaxAllowedIPs)
+
+// NormalizeAllowedIPs validates IP addresses and CIDR ranges and returns deduplicated canonical strings
 func NormalizeAllowedIPs(allowedIPs []string) ([]string, error) {
-	seen := make(map[string]struct{}, len(allowedIPs))
-	normalized := make([]string, 0, len(allowedIPs))
+	seen := make(map[string]struct{}, min(len(allowedIPs), MaxAllowedIPs))
+	normalized := make([]string, 0, min(len(allowedIPs), MaxAllowedIPs))
 
 	for _, entry := range allowedIPs {
 		entry = strings.TrimSpace(entry)
@@ -802,6 +962,9 @@ func NormalizeAllowedIPs(allowedIPs []string) ([]string, error) {
 		_, ok := seen[canonical]
 		if ok {
 			continue
+		}
+		if len(normalized) == MaxAllowedIPs {
+			return nil, ErrTooManyAllowedIPs
 		}
 		seen[canonical] = struct{}{}
 		normalized = append(normalized, canonical)

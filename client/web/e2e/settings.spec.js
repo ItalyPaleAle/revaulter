@@ -1,3 +1,5 @@
+import { createPublicKey } from 'node:crypto'
+
 import { expect, test } from '@playwright/test'
 
 import {
@@ -16,46 +18,112 @@ test.beforeEach(async ({ page, request }) => {
     await resetBrowserState(page)
 })
 
-test('settings modal opens with all tabs', async ({ page }) => {
+test('settings page opens at /#/settings/user with sidebar tabs and footer links', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
         await openSettings(page)
+        const url = new URL(page.url())
+        expect(url.pathname).toBe('/')
+        expect(url.hash).toBe('#/settings/user')
 
-        // Tab buttons are in the nav element
-        const nav = page.locator('nav')
-        await expect(nav.locator('button', { hasText: 'User' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Request auth' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Firewall' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Password' })).toBeVisible()
-        await expect(nav.locator('button', { hasText: 'Passkeys' })).toBeVisible()
+        // On wide screens the menu shows icons only, so tabs are found by their accessible name
+        const nav = page.getByRole('navigation', { name: 'Settings' })
+        for (const name of ['User', 'Passkeys', 'Password', 'Signing keys', 'Request auth', 'Firewall', 'Audit logs']) {
+            await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
+        }
+
+        await expect(page.getByText(/^Revaulter\s+/)).toBeVisible()
+        await expect(page.getByRole('link', { name: 'Documentation' })).toHaveAttribute(
+            'href',
+            'https://revaulter.italypaleale.me'
+        )
+        await expect(page.getByRole('link', { name: 'GitHub' })).toHaveAttribute(
+            'href',
+            'https://github.com/ItalyPaleAle/revaulter'
+        )
     } finally {
         await auth.passkey.dispose()
     }
 })
 
-test('settings modal traps focus and restores it to the opener', async ({ page }) => {
+test('each settings tab has its own URL', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
-        const opener = page.getByRole('button', { name: 'Open settings' })
-        await opener.click()
+        await openSettings(page)
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
 
-        const dialog = page.getByRole('dialog', { name: 'Settings' })
-        await expect(dialog).toBeVisible()
-        await expect(page.getByRole('button', { name: 'Close settings' })).toBeFocused()
+        const nav = page.getByRole('navigation', { name: 'Settings' })
+        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
 
-        await page.keyboard.press('Shift+Tab')
-        expect(
-            await page.evaluate(() => {
-                const dialogElement = document.querySelector('[role="dialog"]')
-                return dialogElement?.contains(document.activeElement)
-            })
-        ).toBe(true)
+        await nav.getByRole('button', { name: 'Firewall', exact: true }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/firewall')
+        await expect(page.getByText('Allowed IPs', { exact: true })).toBeVisible()
 
-        await page.keyboard.press('Escape')
-        await expect(dialog).toBeHidden()
-        await expect(opener).toBeFocused()
+        // Browser Back returns to the previous tab
+        await page.goBack()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
+
+        // Opening a tab's URL directly shows that tab
+        await page.evaluate(() => {
+            window.location.hash = '#/settings/audit-logs'
+        })
+        await expect(page.getByText('Audit log', { exact: true })).toBeVisible()
+
+        // Settings without a tab opens the default one
+        await page.evaluate(() => {
+            window.location.hash = '#/settings'
+        })
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/user')
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('settings page navigates back to / and collapses menu on mobile', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettings(page)
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
+        await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+
+        await page.setViewportSize({ width: 375, height: 667 })
+        const menuToggle = page.getByRole('button', { name: 'Toggle settings menu' })
+        const nav = page.getByRole('navigation', { name: 'Settings' })
+        await expect(menuToggle).toBeVisible()
+        await expect(nav).toBeHidden()
+        await menuToggle.click()
+        await expect(nav).toBeVisible()
+        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
+        await expect(nav).toBeHidden()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+
+        await page.getByRole('button', { name: 'Close settings' }).click()
+        const closedUrl = new URL(page.url())
+        expect(closedUrl.pathname).toBe('/')
+        expect(closedUrl.hash).toBe('#/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        // Browser Back from /#/settings/user also returns to /#/ and closes Settings
+        await openSettings(page)
+        expect(new URL(page.url()).hash).toBe('#/settings/user')
+        await page.goBack()
+        expect(new URL(page.url()).hash).toBe('#/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
+        // Unknown paths, including unknown settings tabs, go back to the list
+        for (const hash of ['#/unknown', '#/settings/unknown']) {
+            await page.evaluate((h) => {
+                window.location.hash = h
+            }, hash)
+            await expect.poll(() => new URL(page.url()).hash).toBe('#/')
+            await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+        }
     } finally {
         await auth.passkey.dispose()
     }
@@ -75,6 +143,42 @@ test('settings panel opens and request key can be regenerated', async ({ page })
         await expect(page.getByText('Request key regenerated.')).toBeVisible()
         await expect(requestKeyValue).not.toHaveText(before || '')
     } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('a dialog asks for the passkey on top of the settings while a change is confirmed', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettingsTab(page, 'Request auth')
+
+        // Hold the start of the confirmation, so the dialog stays open until the test releases it
+        let releaseConfirmation = () => {}
+        const confirmationReleased = new Promise((resolve) => {
+            releaseConfirmation = resolve
+        })
+        await page.route('**/v2/auth/reauth/begin', async (route) => {
+            await confirmationReleased
+            await route.continue()
+        })
+
+        await page.getByRole('button', { name: 'Regenerate Regenerate' }).click()
+        await page.getByRole('button', { name: 'Yes, regenerate' }).click()
+
+        const confirmDialog = page.getByRole('dialog', { name: 'Use your passkey to confirm this change.' })
+        await expect(confirmDialog).toBeVisible()
+        await expect(confirmDialog).toBeFocused()
+
+        // Escape doesn't close the passkey confirmation dialog or leave the settings page
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+
+        releaseConfirmation()
+        await expect(page.getByText('Request key regenerated.')).toBeVisible()
+        await expect(confirmDialog).toBeHidden()
+    } finally {
+        await page.unroute('**/v2/auth/reauth/begin')
         await auth.passkey.dispose()
     }
 })
@@ -341,6 +445,99 @@ test('signing key can be derived, published, and re-published with stored proof'
         expect(pemText).toContain('-----BEGIN PUBLIC KEY-----')
         expect(pemText).not.toContain('publicationPayload')
     } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+for (const { algorithm, crv } of [
+    { algorithm: 'ES384', crv: 'P-384' },
+    { algorithm: 'ES512', crv: 'P-521' },
+]) {
+    test(`${algorithm} signing key can be derived and published`, async ({ page, request }) => {
+        const auth = await registerAndReachReady(page, `Signing Key User ${algorithm}`)
+
+        try {
+            await openSettingsTab(page, 'Signing keys')
+            await page.locator('input#signing-key-label').fill(`e2e-${algorithm.toLowerCase()}`)
+            await page.locator('select#signing-key-algorithm').selectOption(algorithm)
+            await page.getByRole('button', { name: 'Derive key' }).click()
+
+            await expect(page.getByText('Derived key')).toBeVisible()
+            const keyId = (await page.locator('div.mono.mt-1.break-all').first().textContent())?.trim()
+            if (!keyId) {
+                throw new Error('Could not read derived key id from the settings UI')
+            }
+
+            // Publishing sends the proof of possession, which the server checks with the key's own curve and hash
+            const publishButton = page.getByRole('button', { name: 'Publish Publish', exact: true })
+            await publishButton.click()
+            await expect(publishButton).toBeHidden()
+
+            const jwkRes = await request.get(`/v2/signing-keys/${keyId}.jwk`)
+            expect(jwkRes.status()).toBe(200)
+            const body = await jwkRes.json()
+            expect(body.algorithm).toBe(algorithm)
+            expect(body.jwk.kty).toBe('EC')
+            expect(body.jwk.crv).toBe(crv)
+            expect(body.publicationPayload).toContain(`algorithm=${algorithm}`)
+
+            const pemRes = await request.get(`/v2/signing-keys/${keyId}.pem`)
+            expect(pemRes.status()).toBe(200)
+            const pemKey = createPublicKey(await pemRes.text())
+            expect(pemKey.asymmetricKeyDetails?.namedCurve).toBe(crv === 'P-384' ? 'secp384r1' : 'secp521r1')
+            const jwkKey = createPublicKey({ key: body.jwk, format: 'jwk' })
+            expect(pemKey.equals(jwkKey)).toBe(true)
+        } finally {
+            await auth.passkey.dispose()
+        }
+    })
+}
+
+test('legacy unpublished signing key without possession proof sends a fresh proof when published', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Legacy Signing Key User')
+
+    try {
+        await openSettingsTab(page, 'Signing keys')
+        await page.locator('input#signing-key-label').fill('legacy-unpub')
+        await page.getByRole('button', { name: 'Derive key' }).click()
+        await expect(page.getByText('Derived key')).toBeVisible()
+
+        const keyId = (await page.locator('div.mono.mt-1.break-all').first().textContent())?.trim()
+        if (!keyId) {
+            throw new Error('Could not read derived key id from the settings UI')
+        }
+
+        // Simulate a migrated v2 unpublished row reporting hasProof=true but possessionVerified=false on list reload
+        await page.route('**/v2/api/signing-keys', async (route) => {
+            if (route.request().method() !== 'GET') {
+                await route.continue()
+                return
+            }
+            const res = await route.fetch()
+            const items = await res.json()
+            for (const item of items) {
+                if (item.id === keyId && !item.published) {
+                    item.hasProof = true
+                    item.possessionVerified = false
+                }
+            }
+            await route.fulfill({ response: res, json: items })
+        })
+
+        // Trigger a fresh list fetch via the stored-key Publish action, which re-derives and reloads signingKeys first
+        const publishReqPromise = page.waitForRequest(
+            (req) => req.method() === 'POST' && req.url().endsWith(`/v2/api/signing-keys/${keyId}`)
+        )
+        await page.getByRole('button', { name: 'Publish key' }).click()
+        const publishReq = await publishReqPromise
+        const publishBody = JSON.parse(publishReq.postData() || '{}')
+        expect(publishBody.published).toBe(true)
+        expect(publishBody.publicationPayload).toBeTruthy()
+        expect(publishBody.possessionSignature).toBeTruthy()
+
+        await expect(page.getByText('Signing key "legacy-unpub" published.')).toBeVisible()
+    } finally {
+        await page.unrouteAll({ behavior: 'ignoreErrors' })
         await auth.passkey.dispose()
     }
 })

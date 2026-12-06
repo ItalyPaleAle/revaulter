@@ -5,6 +5,7 @@ const serviceWorkerActivationTimeout = 10_000
 type ServerInfo = {
     product?: unknown
     version?: unknown
+    signupAllowed?: unknown
 }
 
 export const appVersion = __APP_VERSION__
@@ -25,6 +26,12 @@ export async function getServerVersion(): Promise<string> {
     }
 
     return info.version
+}
+
+/** Reports whether the server accepts new accounts */
+export async function getSignupAllowed(): Promise<boolean> {
+    const response = await Request<ServerInfo>('/info')
+    return response.data.signupAllowed === true
 }
 
 async function waitForServiceWorkerActivation(worker: ServiceWorker): Promise<void> {
@@ -79,6 +86,7 @@ async function activateLatestServiceWorker(registration: ServiceWorkerRegistrati
     }
 }
 
+// If an older service worker is still registered, activate the self-unregistering sw.js before reloading
 export async function reloadWithLatestClient(): Promise<void> {
     try {
         if ('serviceWorker' in navigator) {

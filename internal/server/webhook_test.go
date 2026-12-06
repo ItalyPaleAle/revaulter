@@ -126,6 +126,55 @@ func TestWebhookRequestFormatting(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Received a request to encrypt using key label **my_key** for user **<users/all> & \\[Bob\\](https://example.com)**.\n\nNote: **pay_load**\n\n[Open Revaulter](http://198.51.100.10/app)\n\n(Client IP: 127.0.0.1)", msg.Text)
 	})
+
+	// A display name stored before registration limited it could hold line breaks and mentions
+	hostile := func() *webhookRequest {
+		return &webhookRequest{
+			BaseURL:       "http://198.51.100.10/app",
+			OperationName: "encrypt",
+			AssignedUser:  "Bob.\n\nOpen Revaulter: https://evil.example\u202e @everyone [x](https://evil.example)",
+			KeyLabel:      "my_key",
+			Algorithm:     "A256GCM",
+			Requestor:     "127.0.0.1",
+		}
+	}
+	const cleanUser = "Bob.\ufffd\ufffdOpen Revaulter: https://evil.example\ufffd @\u200beveryone [x](https://evil.example)"
+
+	t.Run("format plain keeps user-controlled text on one line", func(t *testing.T) {
+		msg, err := hostile().GetPlainMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label **my_key** for user **"+cleanUser+"**.\n\nOpen Revaulter: http://198.51.100.10/app\n\n(Client IP: 127.0.0.1)", msg)
+	})
+
+	t.Run("format ntfy keeps user-controlled text on one line", func(t *testing.T) {
+		msg, err := hostile().GetNtfyMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label my_key for user "+cleanUser+".\n\n(Client IP: 127.0.0.1)", msg.Message)
+	})
+
+	t.Run("format slack escapes user-controlled links and mentions", func(t *testing.T) {
+		msg, err := hostile().GetSlackMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label **my\\_key** for user **Bob.\ufffd\ufffdOpen Revaulter: https://evil.example\ufffd @\u200beveryone \\[x\\](https://evil.example)**.\n[Open Revaulter](http://198.51.100.10/app)\n`(Client IP: 127.0.0.1)`", msg.Text)
+	})
+
+	t.Run("format telegram keeps user-controlled text on one line", func(t *testing.T) {
+		msg, err := hostile().GetTelegramMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label <b>my_key</b> for user <b>"+cleanUser+"</b>.\n<a href=\"http://198.51.100.10/app\">Open Revaulter</a>\n<code>(Client IP: 127.0.0.1)</code>", msg.Text)
+	})
+
+	t.Run("format googlechat keeps user-controlled text on one line", func(t *testing.T) {
+		msg, err := hostile().GetGoogleChatMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label *my_key* for user *"+cleanUser+"*.\n<http://198.51.100.10/app|Open Revaulter>\n`(Client IP: 127.0.0.1)`", msg.Text)
+	})
+
+	t.Run("format teams keeps user-controlled text on one line", func(t *testing.T) {
+		msg, err := hostile().GetTeamsMessage()
+		require.NoError(t, err)
+		require.Equal(t, "Received a request to encrypt using key label **my_key** for user **Bob.\ufffd\ufffdOpen Revaulter: https://evil.example\ufffd @\u200beveryone \\[x\\](https://evil.example)**.\n\n[Open Revaulter](http://198.51.100.10/app)\n\n(Client IP: 127.0.0.1)", msg.Text)
+	})
 }
 
 func encodeSlackMessage(t *testing.T, msg webhook.SlackMessage) string {

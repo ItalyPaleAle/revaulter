@@ -50,6 +50,8 @@ type testPasskey struct {
 	coseKey       []byte
 	sign          func(data []byte) ([]byte, error)
 	signCount     uint32
+	// When set, assertions only report user presence, as a security key used without its PIN does
+	skipUserVerification bool
 }
 
 func newTestPasskey(t *testing.T, alg webauthncose.COSEAlgorithmIdentifier) *testPasskey {
@@ -190,6 +192,9 @@ func (pk *testPasskey) authenticatorData(attested bool) []byte {
 	rpIDHash := sha256.Sum256([]byte(testWebAuthnRPID))
 
 	flags := byte(testFlagUserPresent | testFlagUserVerified | testFlagBackupEligible | testFlagBackupState)
+	if pk.skipUserVerification {
+		flags &^= testFlagUserVerified
+	}
 	out := make([]byte, 37, 37+len(pk.coseKey)+64)
 	copy(out, rpIDHash[:])
 	binary.BigEndian.PutUint32(out[33:37], pk.signCount)
@@ -462,6 +467,63 @@ func TestWebAuthnCeremoniesAcrossCredentialAlgorithms(t *testing.T) {
 			assert.Equal(t, uint32(1), loginCredential.Authenticator.SignCount)
 		})
 	}
+}
+
+// Registration and login must verify the user, so a security key without a PIN or biometric isn't enough
+func TestWebAuthnCeremoniesRequireUserVerification(t *testing.T) {
+	wa := newTestWebAuthn(t)
+	user, err := newV2WebAuthnUserForRegistration("user-uv", "Test User")
+	require.NoError(t, err)
+
+	s := &Server{webAuthn: wa}
+	creation, registrationSession, err := s.beginWebAuthnSession(user)
+	require.NoError(t, err)
+	assert.Equal(t, protocol.VerificationRequired, creation.Response.AuthenticatorSelection.UserVerification)
+
+	pk := newTestPasskey(t, webauthncose.AlgES256)
+
+	t.Run("registration without user verification is rejected", func(t *testing.T) {
+		pk.skipUserVerification = true
+		defer func() {
+			pk.skipUserVerification = false
+		}()
+
+		jr := newTestJSONRequest(t, pk.attestationResponse(t, creation.Response.Challenge.String()))
+		_, err := wa.FinishRegistration(user, *registrationSession, jr)
+		require.Error(t, err)
+	})
+
+	jr := newTestJSONRequest(t, pk.attestationResponse(t, creation.Response.Challenge.String()))
+	credential, err := wa.FinishRegistration(user, *registrationSession, jr)
+	require.NoError(t, err)
+	user.credentials = append(user.credentials, *credential)
+
+	assertion, loginSession, err := wa.BeginDiscoverableLogin(
+		webauthnlib.WithAssertionExtensions(webauthnlib.WithExtensionPRFSupport()),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, protocol.VerificationRequired, assertion.Response.UserVerification)
+
+	handler := func(_ []byte, _ []byte) (webauthnlib.User, error) {
+		return user, nil
+	}
+
+	t.Run("login without user verification is rejected", func(t *testing.T) {
+		pk.skipUserVerification = true
+		defer func() {
+			pk.skipUserVerification = false
+		}()
+
+		jr := newTestJSONRequest(t, pk.assertionResponse(t, loginSession.Challenge, user.WebAuthnID()))
+		_, err := wa.FinishDiscoverableLogin(handler, *loginSession, jr)
+		require.Error(t, err)
+	})
+
+	t.Run("login with user verification succeeds", func(t *testing.T) {
+		jr := newTestJSONRequest(t, pk.assertionResponse(t, loginSession.Challenge, user.WebAuthnID()))
+		_, err := wa.FinishDiscoverableLogin(handler, *loginSession, jr)
+		require.NoError(t, err)
+	})
 }
 
 // go-webauthn must verify an assertion after the PRF output is discarded, so login never depends on the server seeing it

@@ -93,7 +93,7 @@ async function waitForOutput(getOutput, predicate, errorMessage, timeoutMs = 30_
     throw new Error(`${errorMessage}\nSTDOUT:\n${output.stdout}\nSTDERR:\n${output.stderr}`)
 }
 
-export async function runCLITrust({ requestKey, trustStorePath, server = defaultServerURL }) {
+export async function runCLITrust({ requestKey, userId, trustStorePath, server = defaultServerURL }) {
     const trustRun = spawnCaptured(
         'go',
         [
@@ -104,12 +104,27 @@ export async function runCLITrust({ requestKey, trustStorePath, server = default
             server,
             '--request-key',
             requestKey,
+            '--user-id',
+            userId,
             '--trust-store',
             trustStorePath,
             '--yes',
         ],
         { env: goEnv() }
     )
+    return trustRun.done
+}
+
+// Runs the trust command the web UI shows under Settings → User, as a user would paste it
+export async function runCLITrustCommand({ command, trustStorePath }) {
+    const [binary, subcommand, ...args] = command.trim().split(/\s+/)
+    if (binary !== 'revaulter-cli' || subcommand !== 'trust') {
+        throw new Error(`Unexpected trust command: ${command}`)
+    }
+
+    const trustRun = spawnCaptured('go', ['run', './cmd/cli', 'trust', ...args, '--trust-store', trustStorePath], {
+        env: goEnv(),
+    })
     return trustRun.done
 }
 
@@ -234,6 +249,19 @@ export function startSshCommand({ address, socketPath, user = 'playwright' }) {
             },
         }
     )
+}
+
+// Starts a git command in repoDir, isolated from the user's git configuration, with SSH_AUTH_SOCK pointing at the agent
+export function startGitCommand({ repoDir, args, socketPath }) {
+    return spawnCaptured('git', args, {
+        cwd: repoDir,
+        env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_NOSYSTEM: '1',
+            SSH_AUTH_SOCK: socketPath,
+        },
+    })
 }
 
 export async function stopProcess(run) {

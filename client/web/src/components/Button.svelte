@@ -2,6 +2,9 @@
 import type { Snippet } from 'svelte'
 
 interface Props {
+    ariaControls?: string
+    ariaCurrent?: 'page' | 'step' | 'location' | 'date' | 'time' | 'true'
+    ariaExpanded?: boolean
     ariaLabel?: string
     children?: Snippet
     class?: string
@@ -16,6 +19,9 @@ interface Props {
 }
 
 let {
+    ariaControls,
+    ariaCurrent,
+    ariaExpanded,
     ariaLabel,
     children,
     class: className = '',
@@ -74,6 +80,9 @@ function widthClass(value: typeof width) {
     {type}
     {disabled}
     {title}
+    aria-controls={ariaControls}
+    aria-current={ariaCurrent}
+    aria-expanded={ariaExpanded}
     aria-label={ariaLabel}
     class={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg font-medium transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/70 dark:focus-visible:ring-neutral-500/70 disabled:cursor-not-allowed disabled:opacity-50 ${variantClass(variant)} ${sizeClass(size)} ${widthClass(width)} ${className}`}
     onclick={onclick}

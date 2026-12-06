@@ -71,13 +71,13 @@ func TestSignupActor(t *testing.T) {
 		assert.Nil(t, user)
 
 		// The user ID in the input is replaced with the signup's
+		// There are no users yet, so the first-user-only check passes
 		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{
-			UserID:                "ignored",
-			WrappedPrimaryKey:     "wrapped-key",
-			RequestEncEcdhPubkey:  "ecdh",
-			RequestEncMlkemPubkey: "mlkem",
-			PubkeyBundleVersion:   2,
-		}, signupTestAudit(db.AuditAuthFinalizeSignup, userID))
+			UserID:              "ignored",
+			WrappedPrimaryKey:   "wrapped-key",
+			RequestEncPubkey:    "request-enc",
+			PubkeyBundleVersion: 3,
+		}, signupTestAudit(db.AuditAuthFinalizeSignup, userID), true)
 		require.NoError(t, err)
 
 		user, err = h.db.AuthStore().GetUserByID(t.Context(), userID)
@@ -86,7 +86,7 @@ func TestSignupActor(t *testing.T) {
 		assert.True(t, user.Ready)
 		assert.Equal(t, "Alice", user.DisplayName)
 		assert.Equal(t, signupID, user.WebAuthnUserID)
-		assert.Equal(t, "ecdh", user.RequestEncEcdhPubkey)
+		assert.Equal(t, "request-enc", user.RequestEncPubkey)
 		assert.Len(t, auditEvents(t, h, userID, db.AuditAuthFinalizeSignup), 1)
 
 		creds, err := h.db.AuthStore().ListCredentials(t.Context(), userID)
@@ -101,7 +101,7 @@ func TestSignupActor(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, got)
 
-		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil)
+		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil, false)
 		require.ErrorIs(t, err, ErrSignupNotFound)
 	})
 
@@ -114,7 +114,7 @@ func TestSignupActor(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil)
+		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil, false)
 		require.ErrorIs(t, err, ErrSignupNotFound)
 	})
 
@@ -134,8 +134,28 @@ func TestSignupActor(t *testing.T) {
 		require.NoError(t, err)
 
 		signup := registerTestSignup(t, h, "signup-exists", userID)
-		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil)
+		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{}, nil, false)
 		require.ErrorIs(t, err, ErrSignupAlreadyFinalized)
+	})
+
+	t.Run("finalize can be limited to the first user", func(t *testing.T) {
+		const userID = "user-signup-second"
+
+		// Users exist already, so a signup limited to the first user is refused
+		signup := registerTestSignup(t, h, "signup-second", userID)
+		_, err := signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
+		require.ErrorIs(t, err, ErrSignupClosed)
+
+		user, err := h.db.AuthStore().GetUserByID(t.Context(), userID)
+		require.NoError(t, err)
+		assert.Nil(t, user)
+
+		_, err = signup.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, false)
+		require.NoError(t, err)
+
+		user, err = h.db.AuthStore().GetUserByID(t.Context(), userID)
+		require.NoError(t, err)
+		require.NotNil(t, user)
 	})
 
 	t.Run("expired signup", func(t *testing.T) {
@@ -224,6 +244,20 @@ func TestSignupActorLoginCounter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, count, got.Credential.SignCount)
 	}
+}
+
+func TestSignupActorFirstUserOnlyRecognizesFinalizedSignup(t *testing.T) {
+	h := newTestHost(t, newTestDB(t), ":memory:")
+
+	const userID = "user-first-only"
+	first := registerTestSignup(t, h, "signup-first-only", userID)
+	_, err := first.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
+	require.NoError(t, err)
+
+	// Retrying finalize for the same user ID returns ErrSignupAlreadyFinalized, not ErrSignupClosed
+	again := registerTestSignup(t, h, "signup-first-only-again", userID)
+	_, err = again.Finalize(t.Context(), db.FinalizeSignupInput{PubkeyBundleVersion: 3}, nil, true)
+	require.ErrorIs(t, err, ErrSignupAlreadyFinalized)
 }
 
 // registerTestSignup creates a signup with a registered passkey

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,6 +9,8 @@ import {
     listSshAgentKeys,
     missingCommands,
     runCLITrust,
+    runCLITrustCommand,
+    startGitCommand,
     startLocalSshServer,
     startSshAgent,
     startSshCommand,
@@ -45,12 +47,23 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
         // Publish from the stored-keys row: its accessible name is unambiguous
         await page.getByRole('button', { name: 'Publish key' }).click()
         await expect(page.getByText(`Signing key "${keyLabel}" published.`)).toBeVisible()
+
+        // Copy the command that pins the anchor fingerprint from the User tab
+        // It's shown only once the browser has checked the keys the server stores against the passkey
+        const userTab = page
+            .getByRole('navigation', { name: 'Settings' })
+            .getByRole('button', { name: 'User', exact: true })
+        await userTab.click()
+        await expect(userTab).toHaveAttribute('aria-current', 'page')
+        const trustCommand = await page.getByTestId('cli-trust-command').textContent()
+        expect(trustCommand).toContain(`--user-id ${auth.session.userId}`)
         await page.getByRole('button', { name: 'Close settings' }).click()
         await waitForListStream(page)
 
-        // Trust the anchor key locally
-        await runCLITrust({
-            requestKey: auth.session.requestKey,
+        // Trust the anchor key locally with the copied command
+        // It pins the fingerprint without connecting, and the agent checks the server's anchor against it when it starts
+        await runCLITrustCommand({
+            command: trustCommand,
             trustStorePath,
         })
 
@@ -80,7 +93,8 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
         })
 
         // Approve the request via Revaulter
-        await expect(page.getByText('SSH auth', { exact: true })).toBeVisible()
+        // The note names the user the SSH client logs in as
+        await expect(page.getByText('SSH auth as playwright', { exact: true })).toBeVisible()
         await expect(page.getByText(keyLabel)).toBeVisible()
         await page.getByRole('button', { name: 'Confirm' }).click()
 
@@ -93,6 +107,89 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
         if (serverRun) {
             serverRun.cleanup()
         }
+        await stopProcess(agentRun)
+        rmSync(tmpRoot, { recursive: true, force: true })
+        await auth.passkey.dispose()
+    }
+})
+
+test('ssh-agent signs git commits through Revaulter', { tag: '@requeststream' }, async ({ page }) => {
+    const missing = missingCommands(['ssh-add', 'git', 'ssh-keygen'])
+    test.skip(missing.length > 0, `${missing.join(' and ')} not found on PATH`)
+
+    const auth = await registerAndReachReady(page, 'Git Signing User')
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'revaulter-e2e-git-signing-'))
+    const trustStorePath = join(tmpRoot, 'trust.json')
+    const socketPath = join(tmpRoot, 'agent.sock')
+    const repoDir = join(tmpRoot, 'repo')
+    const keyLabel = 'git-e2e'
+    const email = 'git-e2e@example.com'
+    let agentRun
+    let commitRun
+
+    try {
+        await openSettingsTab(page, 'Signing keys')
+        await page.locator('input#signing-key-label').fill(keyLabel)
+        await page.getByRole('button', { name: 'Derive key' }).click()
+        await expect(page.getByText('Derived key')).toBeVisible()
+        await page.getByRole('button', { name: 'Publish key' }).click()
+        await expect(page.getByText(`Signing key "${keyLabel}" published.`)).toBeVisible()
+        await page.getByRole('button', { name: 'Close settings' }).click()
+        await waitForListStream(page)
+
+        await runCLITrust({
+            requestKey: auth.session.requestKey,
+            userId: auth.session.userId,
+            trustStorePath,
+        })
+        agentRun = await startSshAgent({
+            keyLabel,
+            requestKey: auth.session.requestKey,
+            socketPath,
+            trustStorePath,
+        })
+
+        // Configure git to sign with the agent's key, as the docs describe
+        const [publicKey] = await listSshAgentKeys(socketPath)
+        const publicKeyPath = join(tmpRoot, 'signing-key.pub')
+        const allowedSignersPath = join(tmpRoot, 'allowed_signers')
+        writeFileSync(publicKeyPath, `${publicKey}\n`)
+        writeFileSync(allowedSignersPath, `${email} namespaces="git" ${publicKey}\n`)
+        mkdirSync(repoDir)
+        const gitConfig = [
+            '-c',
+            'user.name=Git E2E',
+            '-c',
+            `user.email=${email}`,
+            '-c',
+            'gpg.format=ssh',
+            '-c',
+            `user.signingkey=${publicKeyPath}`,
+            '-c',
+            `gpg.ssh.allowedSignersFile=${allowedSignersPath}`,
+        ]
+        await startGitCommand({ repoDir, socketPath, args: ['init', '--quiet'] }).done
+
+        // Commit with a signature, and approve the request in Revaulter
+        commitRun = startGitCommand({
+            repoDir,
+            socketPath,
+            args: [...gitConfig, 'commit', '--allow-empty', '--gpg-sign', '--message', 'Signed through Revaulter'],
+        })
+        await expect(page.getByText('Git signature', { exact: true })).toBeVisible()
+        await expect(page.getByText(keyLabel)).toBeVisible()
+        await page.getByRole('button', { name: 'Confirm' }).click()
+        await commitRun.done
+
+        // git checks the signature against the allowed signers file
+        const verifyResult = await startGitCommand({
+            repoDir,
+            socketPath,
+            args: [...gitConfig, 'verify-commit', 'HEAD'],
+        }).done
+        expect(verifyResult.stderr).toContain(`Good "git" signature for ${email}`)
+    } finally {
+        await stopProcess(commitRun)
         await stopProcess(agentRun)
         rmSync(tmpRoot, { recursive: true, force: true })
         await auth.passkey.dispose()
@@ -124,6 +221,7 @@ test('ssh-agent refuses to advertise a signing key that has not been published',
 
         await runCLITrust({
             requestKey: auth.session.requestKey,
+            userId: auth.session.userId,
             trustStorePath,
         })
 

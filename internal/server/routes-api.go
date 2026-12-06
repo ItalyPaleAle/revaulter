@@ -25,6 +25,9 @@ type v2APIRequestDetailResponse struct {
 	KeyLabel         string          `json:"keyLabel"`
 	Algorithm        string          `json:"algorithm"`
 	Requestor        string          `json:"requestor"`
+	RequestorAuth    string          `json:"requestorAuth,omitempty"`
+	OIDCIssuer       string          `json:"oidcIssuer,omitempty"`
+	OIDCSubject      string          `json:"oidcSubject,omitempty"`
 	Date             int64           `json:"date"`
 	Expiry           int64           `json:"expiry"`
 	Note             string          `json:"note"`
@@ -127,6 +130,9 @@ func (s *Server) RouteV2APIRequestGet(c *gin.Context) {
 		KeyLabel:         rec.KeyLabel,
 		Algorithm:        rec.Algorithm,
 		Requestor:        rec.RequestorIP,
+		RequestorAuth:    rec.RequestorAuth,
+		OIDCIssuer:       rec.OIDCIssuer,
+		OIDCSubject:      rec.OIDCSubject,
 		Date:             rec.CreatedAt.Unix(),
 		Expiry:           rec.ExpiresAt.Unix(),
 		Note:             rec.Note,
@@ -182,8 +188,8 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 		log.InfoContext(c.Request.Context(), "Request canceled",
 			slog.String("state", req.State),
-			slog.String("user_id", userID),
-			slog.String("client_ip", c.ClientIP()),
+			slog.String("userId", userID),
+			slog.String("clientIp", c.ClientIP()),
 		)
 
 		// Respond
@@ -199,13 +205,11 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 		return
 	}
 	err = req.ResponseEnvelope.Validate()
-	if err != nil {
-		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "Invalid responseEnvelope: %v", err))
+	if errors.Is(err, protocolv2.ErrEnvelopeCiphertextTooLarge) {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusRequestEntityTooLarge, "Invalid responseEnvelope: %v", err))
 		return
-	}
-	err = validateEnvelopeCiphertextSize("responseEnvelope", req.ResponseEnvelope.Ciphertext)
-	if err != nil {
-		AbortWithErrorJSON(c, err)
+	} else if err != nil {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "Invalid responseEnvelope: %v", err))
 		return
 	}
 
@@ -241,8 +245,8 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 	log.InfoContext(c.Request.Context(), "Request confirmed",
 		slog.String("state", req.State),
-		slog.Any("user_id", userID),
-		slog.String("client_ip", c.ClientIP()),
+		slog.Any("userId", userID),
+		slog.String("clientIp", c.ClientIP()),
 	)
 
 	// Respond
@@ -253,11 +257,11 @@ func (s *Server) RouteV2APIConfirm(c *gin.Context) {
 
 func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state string, userID string, rec actors.Request, pub *confirmPublicKey) {
 	// Validate the key
-	id, canonicalJWK, err := validateSigningJWKAndPEM(rec.Algorithm, pub.JWK, pub.PEM)
+	key, err := validateSigningJWKAndPEM(rec.Algorithm, pub.JWK, pub.PEM)
 	if err != nil {
 		log.WarnContext(c.Request.Context(), "Skipping auto-store of signing public key: invalid payload",
 			slog.String("state", state),
-			slog.Any("err", err),
+			slog.Any("error", err),
 		)
 		return
 	}
@@ -267,12 +271,12 @@ func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state str
 	// Once the user publishes a key, the slot is locked and this call is a silent no-op
 	sks := s.db.SigningKeyStore()
 	inserted, err := sks.AutoStoreUnpublished(c.Request.Context(), db.InsertSigningKeyInput{
-		ID:        id,
+		ID:        key.ID,
 		UserID:    userID,
 		Algorithm: rec.Algorithm,
 		KeyLabel:  rec.KeyLabel,
-		JWK:       string(canonicalJWK),
-		PEM:       pub.PEM,
+		JWK:       string(key.JWK),
+		PEM:       key.PEM,
 		Published: false,
 	})
 	if errors.Is(err, db.ErrSigningKeyAlreadyExists) {
@@ -282,15 +286,15 @@ func (s *Server) autoStoreSigningKey(c *gin.Context, log *slog.Logger, state str
 		// Log the error as warning but do not abort the request
 		log.WarnContext(c.Request.Context(), "Failed to auto-store signing public key",
 			slog.String("state", state),
-			slog.Any("err", err),
+			slog.Any("error", err),
 		)
 		return
 	}
 
 	log.InfoContext(c.Request.Context(), "Auto-stored signing public key",
 		slog.String("state", state),
-		slog.String("key_id", inserted.ID),
-		slog.String("key_label", rec.KeyLabel),
+		slog.String("keyId", inserted.ID),
+		slog.String("keyLabel", rec.KeyLabel),
 		slog.String("algorithm", rec.Algorithm),
 	)
 

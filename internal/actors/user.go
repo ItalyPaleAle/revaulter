@@ -172,6 +172,9 @@ type Request struct {
 	KeyLabel        string
 	Algorithm       string
 	RequestorIP     string
+	RequestorAuth   string
+	OIDCIssuer      string
+	OIDCSubject     string
 	Note            string
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
@@ -208,6 +211,10 @@ func (r Request) listItem(state string, userID string) db.V2RequestListItem {
 		Date:      r.CreatedAt.Unix(),
 		Expiry:    r.ExpiresAt.Unix(),
 		Note:      r.Note,
+
+		RequestorAuth: r.RequestorAuth,
+		OIDCIssuer:    r.OIDCIssuer,
+		OIDCSubject:   r.OIDCSubject,
 	}
 }
 

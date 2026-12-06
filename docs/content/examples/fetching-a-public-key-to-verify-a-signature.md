@@ -134,6 +134,16 @@ openssl dgst -sha256 \
 
 For `Ed25519`, the 64-byte signature is already in the standard format, so any Ed25519 library can verify it with the public key.
 
+## Verifying an ML-DSA signature
+
+ML-DSA signatures (`ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87`) are also in the standard format, so any library that implements FIPS 204 can verify them over the message, such as Go's `crypto/mldsa`. With OpenSSL 3.5 or newer:
+
+```bash
+openssl pkeyutl -verify -pubin -inkey release-signing.pem \
+  -rawin -in dist/myapp-linux-amd64 \
+  -sigfile dist/myapp-linux-amd64.sig
+```
+
 ## Optional: full anchor-signed verification
 
 The `.jwk`/`.json` response also carries `publicationPayload`, two anchor signatures, and the user's anchor public keys.

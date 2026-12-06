@@ -12,12 +12,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // pollInterval is how often the temporary file is checked for changes while the editor is running
 // It is short enough that a save feels immediate, and long enough that watching a file costs nothing
 const pollInterval = 400 * time.Millisecond
+
+// editorStopTimeout is the grace period before killing the editor after SIGHUP or SIGTERM
+var editorStopTimeout = 5 * time.Second
 
 // editSession runs an editor on the decrypted contents of a file, re-encrypting them every time the editor saves
 type editSession struct {
@@ -66,7 +70,7 @@ func editorFileName(path string) string {
 	}
 
 	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == string(filepath.Separator) {
+	if name == "" || name == "." || name == string(filepath.Separator) || name == tempDirLockName {
 		name = "revaulter-edit.txt"
 	}
 
@@ -76,17 +80,23 @@ func editorFileName(path string) string {
 // run writes the plaintext to a temporary file, launches the editor on it, and saves the encrypted file every time the editor writes new contents
 // The temporary file is deleted when the session ends
 func (s *editSession) run(ctx context.Context, plaintext []byte) error {
-	dir, err := newPrivateTempDir()
+	// Trap termination signals so the temp directory is wiped before exit
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	dir, err := newPrivateTempDir(s.log, tempDirBases())
 	if err != nil {
 		return err
 	}
 	defer func() {
-		// Overwrite the plaintext before deleting it, so it does not survive in a freed disk block
-		_ = wipeFile(s.tempPath)
-		_ = os.RemoveAll(dir)
+		rErr := dir.remove()
+		if rErr != nil {
+			s.log.Warn("Failed to delete the temporary directory, which may still contain the decrypted contents", slog.String("dir", dir.path), slog.Any("error", rErr))
+		}
 	}()
 
-	s.tempPath = filepath.Join(dir, editorFileName(s.file.Path))
+	s.tempPath = filepath.Join(dir.path, editorFileName(s.file.Path))
 	err = os.WriteFile(s.tempPath, plaintext, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to write the temporary file: %w", err)
@@ -99,11 +109,6 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 	s.tempModTime = st.ModTime()
 	s.savedHash = sha256.Sum256(plaintext)
 
-	// While the editor is in the foreground, Ctrl-C belongs to it: catching the signal here keeps this process alive long enough to clean up the temporary file
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt)
-	defer signal.Stop(sigCh)
-
 	args := s.editorArgs()
 	if !s.noAutoWait && needsWaitFlag(args) {
 		s.log.Info(
@@ -111,6 +116,16 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 			slog.String("editor", s.editor),
 		)
 		args = append(args, waitFlagName)
+	}
+
+	extraArgs := vimArgs(args)
+	if len(extraArgs) > 0 {
+		s.log.Debug(
+			"Adding options so the editor doesn't keep copies of the contents outside the temporary directory",
+			slog.String("editor", s.editor),
+			slog.Any("args", extraArgs),
+		)
+		args = append(args, extraArgs...)
 	}
 
 	cmd := exec.CommandContext(ctx, args[0], append(args[1:], s.tempPath)...) // #nosec G204 -- the editor is chosen by the user, via --editor or the environment
@@ -145,18 +160,38 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
-	var editorErr error
+	var (
+		editorErr   error
+		stopSignal  os.Signal
+		stopTimeout <-chan time.Time
+	)
 	for running := true; running; {
 		select {
 		case editorErr = <-done:
 			running = false
-		case <-sigCh:
-			// Nothing to do: the editor received the same signal and decides what to do with it
+		case sig := <-sigCh:
+			switch {
+			case sig == os.Interrupt:
+				// Ignore SIGINT while the editor is in the foreground so the editor handles Ctrl-C itself
+			case stopSignal == nil:
+				// Wait for the editor to exit before wiping the temp directory
+				// Forward SIGTERM to the editor
+				// A closing terminal already sends SIGHUP to it
+				stopSignal = sig
+				stopTimeout = time.After(editorStopTimeout)
+				if sig == syscall.SIGTERM {
+					_ = cmd.Process.Signal(sig)
+				}
+			}
+		case <-stopTimeout:
+			s.log.Warn("The editor didn't exit after the signal, so it's being killed", slog.String("signal", stopSignal.String()))
+			_ = cmd.Process.Kill()
+			stopTimeout = nil
 		case <-ticker.C:
 			sErr := s.saveIfChanged()
 			if sErr != nil {
 				// A failed save must not take the editor down: the user may still be able to fix the problem and save again
-				s.log.Error("Failed to save the file", slog.Any("err", sErr))
+				s.log.Error("Failed to save the file", slog.Any("error", sErr))
 			}
 		}
 	}
@@ -165,6 +200,10 @@ func (s *editSession) run(ctx context.Context, plaintext []byte) error {
 	err = s.saveIfChanged()
 	if err != nil {
 		return err
+	}
+
+	if stopSignal != nil {
+		return fmt.Errorf("the session was stopped by a signal (%v)", stopSignal)
 	}
 
 	if editorErr != nil {
@@ -204,10 +243,7 @@ func needsWaitFlag(args []string) bool {
 		return false
 	}
 
-	// Match on the name of the executable, so a full path or a ".exe" suffix still resolves
-	name := strings.ToLower(filepath.Base(args[0]))
-	name = strings.TrimSuffix(name, ".exe")
-	if !slices.Contains(editorsNeedingWait, name) {
+	if !slices.Contains(editorsNeedingWait, executableName(args[0])) {
 		return false
 	}
 
@@ -218,6 +254,39 @@ func needsWaitFlag(args []string) bool {
 	}
 
 	return true
+}
+
+// vimEditors lists editors that accept vim flags ("vi" is excluded because nvi and BusyBox vi reject them)
+var vimEditors = []string{"vim", "nvim", "gvim", "mvim"}
+
+// vimArgs returns flags that prevent vim/Neovim from writing state outside the temp directory
+// -i NONE disables viminfo/ShaDa, -n disables swap files, and -c disables backup and undo files after user config loads
+func vimArgs(args []string) []string {
+	if len(args) == 0 || !slices.Contains(vimEditors, executableName(args[0])) {
+		return nil
+	}
+
+	// Do not append flags after "--", or vim would treat them as file names
+	if slices.Contains(args[1:], "--") {
+		return nil
+	}
+
+	extra := make([]string, 0, 5)
+	if !slices.Contains(args[1:], "-i") {
+		extra = append(extra, "-i", "NONE")
+	}
+	if !slices.Contains(args[1:], "-n") {
+		extra = append(extra, "-n")
+	}
+	// "silent!" hides the error from builds of vim that don't support undo files
+	extra = append(extra, "-c", "silent! set nobackup noundofile")
+
+	return extra
+}
+
+func executableName(path string) string {
+	name := strings.ToLower(filepath.Base(path))
+	return strings.TrimSuffix(name, ".exe")
 }
 
 // saveIfChanged re-encrypts the temporary file when its contents changed since the last save
@@ -258,62 +327,6 @@ func (s *editSession) tempFileTouched() bool {
 	}
 
 	return !st.ModTime().Equal(s.tempModTime)
-}
-
-// newPrivateTempDir creates a directory only the current user can access, preferring a location that is not on disk
-// os.MkdirTemp creates the directory with mode 0700
-func newPrivateTempDir() (string, error) {
-	// XDG_RUNTIME_DIR is usually a tmpfs, so the decrypted contents never reach a disk
-	// If not set, falls back to the default temporary directory
-	base := os.Getenv("XDG_RUNTIME_DIR")
-	if base != "" {
-		dir, err := os.MkdirTemp(base, "revaulter-edit-")
-		if err == nil {
-			return dir, nil
-		}
-	}
-
-	dir, err := os.MkdirTemp("", "revaulter-edit-")
-	if err != nil {
-		return "", fmt.Errorf("failed to create a temporary directory: %w", err)
-	}
-
-	return dir, nil
-}
-
-// wipeFile overwrites a file with zeros before it is deleted
-// This is best-effort: on copy-on-write and log-structured file systems the old contents can still exist elsewhere
-func wipeFile(path string) error {
-	if path == "" {
-		return nil
-	}
-
-	st, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-
-	f, err := os.OpenFile(path, os.O_WRONLY, 0o600) // #nosec G304 -- this is the temporary file this session created
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	zeros := make([]byte, 4096)
-	for written := int64(0); written < st.Size(); {
-		n := int64(len(zeros))
-		if remaining := st.Size() - written; remaining < n {
-			n = remaining
-		}
-
-		w, err := f.Write(zeros[:n])
-		if err != nil {
-			return err
-		}
-		written += int64(w)
-	}
-
-	return f.Sync()
 }
 
 // splitCommand splits a command line into its arguments, honoring single and double quotes

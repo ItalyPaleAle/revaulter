@@ -1,41 +1,27 @@
 <script lang="ts">
 import { onMount } from 'svelte'
+import { replace, router } from 'svelte-spa-router'
 
 import AuthAccessView from '$components/AuthAccessView.svelte'
 import AuthSetupView from '$components/AuthSetupView.svelte'
+import PasskeyConfirmModal from '$components/PasskeyConfirmModal.svelte'
 import ReadyView from '$components/ReadyView.svelte'
 import UpdateAvailable from '$components/UpdateAvailable.svelte'
-import { appVersion, getServerVersion, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
-import { argon2idCost } from '$lib/argon2id-cost'
+import { appVersion, getServerVersion, getSignupAllowed, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
+import { parseWrappedPrimaryKeyEnvelope } from '$lib/crypto'
+import { type AnchorKeyPair, anchorFingerprint, PUBKEY_BUNDLE_VERSION } from '$lib/crypto-anchor'
 import {
-    computeSigningKeyThumbprint,
-    deriveRequestEncKeyPair,
-    deriveRequestEncMlkemKeyPair,
-    deriveSigningKeyPair,
-    deriveWrappingKey,
-    generatePrimaryKey,
-    parseWrappedPrimaryKeyEnvelope,
-    signingJwkToPem,
-    signingJwkToSshPublicKey,
-    unwrapPrimaryKey,
-    wrapPrimaryKey,
-} from '$lib/crypto'
-import {
-    type AnchorKeyPair,
-    anchorEs384JwkToString,
-    anchorMldsa87PubToString,
-    generateAnchorKeyPair,
-    PUBKEY_BUNDLE_VERSION,
-    SIGNING_KEY_PUBLICATION_VERSION,
-    serializeAnchorSecret,
-    signCredentialAttestationHybrid,
-    signPubkeyBundleHybrid,
-    signSigningKeyPublicationHybrid,
-    unwrapAnchorKey,
-    wrapAnchorKey,
-} from '$lib/crypto-anchor'
-import { KEY_LABEL_RULES, normalizeKeyLabel } from '$lib/key-label'
+    createAddPasskeyBundle,
+    createSigningKeyPublicationProof,
+    createSignupKeyBundle,
+    deriveSigningKeyMaterial,
+    signWrappedKeysUpdate,
+    unwrapKeysWithPassword,
+    unwrapKeysWithPrf,
+    wrapKeysForPasswordChange,
+} from '$lib/key-ceremonies'
 import { ResponseNotOkError } from '$lib/request'
+import { findStoredKeyMismatches, type StoredKeysCheck, signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import {
     v2AddCredentialBegin,
@@ -52,28 +38,33 @@ import {
     v2LoginBegin,
     v2LoginFinish,
     v2Logout,
+    v2PubkeyBundle,
+    v2ReauthBegin,
     v2RegenerateRequestKey,
     v2RegisterBegin,
     v2RegisterFinish,
     v2RenameCredential,
     v2Session,
     v2SetAllowedIPs,
+    v2SetPubkeyBundle,
     v2SetRequestAuthMethods,
     v2SetSigningKeyPublished,
     v2UpdateDisplayName,
     v2UpdateWrappedKey,
 } from '$lib/v2-api'
 import type {
-    Argon2idCost,
     DerivedSigningKey,
     V2AuthSessionInfo,
     V2CredentialItem,
     V2PendingRequestItem,
     V2PublishedSigningKey,
+    V2ReauthAction,
+    V2ReauthAssertion,
     V2RequestAuthMethods,
     V2SessionResponse,
+    V2SigningKeyPublicationProof,
 } from '$lib/v2-types'
-import { PrfUnavailableError, webauthnLoginWithPrf, webauthnRegister } from '$lib/webauthn'
+import { PrfUnavailableError, webauthnLoginWithPrf, webauthnReauthenticate, webauthnRegister } from '$lib/webauthn'
 
 type UIState = 'boot' | 'signin' | 'signup' | 'password-login' | 'password-setup' | 'ready'
 
@@ -89,7 +80,9 @@ let serverVersion = $state<string | null>(null)
 let authBusy = $state(false)
 let authError = $state<string | null>(null)
 let pageError = $state<string | null>(null)
-let signupDisabled = $state(false)
+let signupAllowed = $state<boolean | null>(null)
+// Incremented when a check starts, so a check that finishes late doesn't overwrite a newer one
+let signupCheckRun = 0
 
 let displayName = $state('')
 let passwordInput = $state('')
@@ -103,6 +96,8 @@ let allowedIpsText = $state('')
 let settingsBusy = $state(false)
 let settingsError = $state<string | null>(null)
 let settingsSuccess = $state<string | null>(null)
+// Message shown in the passkey modal while a WebAuthn prompt is active
+let passkeyPrompt = $state<string | null>(null)
 const authErrorHelpHref = $derived(authError === signupMissingPrfError ? prfHelpHref : null)
 const settingsErrorHelpHref = $derived(settingsError === addPasskeyMissingPrfError ? prfHelpHref : null)
 let credentials = $state<V2CredentialItem[]>([])
@@ -120,6 +115,13 @@ let loginWrappedAnchorKey = $state<string | null>(null)
 // Public key (SPKI, base64url) of a freshly-registered credential
 // Held briefly until the matching finalize step consumes it
 let pendingCredentialPublicKeyHash = $state<string | null>(null)
+// Anchor fingerprint computed from the anchor unwrapped with the passkey, never taken from the server
+let localAnchorFingerprint = $state('')
+// Result of checking the keys the server stores against the ones derived from the passkey
+// Approvals stay disabled until it's ok
+let storedKeysCheck = $state<StoredKeysCheck>({ status: 'idle' })
+// Incremented when a check starts or the session ends, so a check that finishes late doesn't overwrite newer state
+let storedKeysCheckRun = 0
 
 let items = $state<Record<string, V2PendingRequestItem>>({})
 let listConnected = $state(false)
@@ -132,6 +134,26 @@ onMount(() => {
         teardownListStream()
     }
 })
+
+// Check every time the sign-in view opens, because creating the first account can close account creation
+$effect(() => {
+    if (uiState === 'signin') {
+        void checkSignupAllowed()
+    }
+})
+
+async function checkSignupAllowed() {
+    const run = ++signupCheckRun
+    signupAllowed = null
+    try {
+        const allowed = await getSignupAllowed()
+        if (run === signupCheckRun) {
+            signupAllowed = allowed
+        }
+    } catch {
+        // The link stays hidden: a server that can't answer can't create an account either
+    }
+}
 
 async function initialize() {
     authError = null
@@ -183,6 +205,8 @@ function toSessionResponse(authSession: V2AuthSessionInfo): V2SessionResponse {
         requestOidcIssuers: authSession.requestOidcIssuers ?? [],
         anchorFingerprint: authSession.anchorFingerprint,
         wrappedKeyEpoch: authSession.wrappedKeyEpoch,
+        credentialWrappedKeyEpoch: authSession.credentialWrappedKeyEpoch,
+        pubkeyBundleVersion: authSession.pubkeyBundleVersion,
         allowedIps: authSession.allowedIps,
         ttl: authSession.ttl,
     }
@@ -217,6 +241,9 @@ function clearLocalAuthState() {
     settingsError = null
     settingsSuccess = null
     signingKeys = []
+    storedKeysCheckRun++
+    localAnchorFingerprint = ''
+    storedKeysCheck = { status: 'idle' }
 }
 
 function enterReadyView() {
@@ -229,6 +256,95 @@ function enterReadyView() {
     startListStream()
     void doLoadCredentials()
     void doLoadSigningKeys()
+    void checkStoredKeys()
+}
+
+// Checks that the keys the server stores, which it presents to the CLI, are the ones derived from the passkey
+// A server or database that swapped them could read the requests that the CLI encrypts
+async function checkStoredKeys() {
+    storedKeysCheckRun++
+    const run = storedKeysCheckRun
+    const userId = session?.userId
+    const serverFingerprint = session?.anchorFingerprint
+    const pk = primaryKey
+    const anchor = sessionAnchor
+
+    localAnchorFingerprint = ''
+    if (!userId || !pk) {
+        storedKeysCheck = { status: 'error', message: 'Your keys are not unlocked' }
+        return
+    }
+    if (!anchor) {
+        // Every passkey stores a wrapped anchor, so a missing one means the server's data was changed
+        storedKeysCheck = { status: 'mismatch', problems: ['anchor key wrapped for this passkey'] }
+        return
+    }
+
+    storedKeysCheck = { status: 'checking' }
+    try {
+        const fingerprint = await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey)
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        localAnchorFingerprint = fingerprint
+
+        // Backfill the v3 pubkey bundle for accounts created before v3
+        if (session && session.pubkeyBundleVersion !== PUBKEY_BUNDLE_VERSION) {
+            // Verify the server's anchor matches ours before publishing a key under it
+            if (serverFingerprint !== fingerprint) {
+                storedKeysCheck = { status: 'mismatch', problems: ['anchor fingerprint'] }
+                return
+            }
+
+            const signed = await signRequestEncKeyBundle({ userId, primaryKey: pk, anchor })
+            try {
+                await v2SetPubkeyBundle({
+                    requestEncAlg: signed.requestEncAlg,
+                    requestEncPubkey: signed.requestEncPubkey,
+                    pubkeyBundleSignatureEs384: signed.sigEs384,
+                    pubkeyBundleSignatureMldsa87: signed.sigMldsa87,
+                    pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
+                })
+            } catch (err) {
+                // 409 (bundle already exists) and 400 (bad anchor signature) both indicate a permanent key mismatch
+                if (err instanceof ResponseNotOkError && (err.statusCode === 409 || err.statusCode === 400)) {
+                    if (run === storedKeysCheckRun) {
+                        storedKeysCheck = {
+                            status: 'mismatch',
+                            problems: [err.statusCode === 409 ? 'request public key' : 'public key bundle signature'],
+                        }
+                    }
+                    return
+                }
+                throw err
+            }
+            if (run !== storedKeysCheckRun) {
+                return
+            }
+            if (session) {
+                session.pubkeyBundleVersion = PUBKEY_BUNDLE_VERSION
+            }
+        }
+
+        const bundle = await v2PubkeyBundle()
+        const problems = await findStoredKeyMismatches({
+            userId,
+            primaryKey: pk,
+            anchor,
+            bundle,
+            serverFingerprint,
+            localFingerprint: fingerprint,
+        })
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        storedKeysCheck = problems.length === 0 ? { status: 'ok' } : { status: 'mismatch', problems }
+    } catch (err) {
+        if (run !== storedKeysCheckRun) {
+            return
+        }
+        storedKeysCheck = { status: 'error', message: err instanceof Error ? err.message : String(err) }
+    }
 }
 
 function openSignIn() {
@@ -260,6 +376,21 @@ function sessionLabel() {
     return session.displayName.trim() || session.userId
 }
 
+async function signInWithPasskey() {
+    passkeyPrompt = 'Use your passkey to sign in.'
+    try {
+        const begin = await v2LoginBegin()
+        const assertion = await webauthnLoginWithPrf({
+            challenge: begin.challenge,
+            prfSalt: base64UrlToBytes(begin.basePrfSalt),
+            options: begin.options,
+        })
+        return { begin, assertion }
+    } finally {
+        passkeyPrompt = null
+    }
+}
+
 async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-required'> {
     primaryKey = null
     sessionAnchor = null
@@ -268,12 +399,7 @@ async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-requ
     loginWrappedAnchorKey = null
     loginWrappedKeyStale = false
 
-    const begin = await v2LoginBegin()
-    const assertion = await webauthnLoginWithPrf({
-        challenge: begin.challenge,
-        prfSalt: base64UrlToBytes(begin.basePrfSalt),
-        options: begin.options,
-    })
+    const { begin, assertion } = await signInWithPasskey()
     const finish = await v2LoginFinish({
         challengeId: begin.challengeId,
         credential: (assertion.raw as { credential?: unknown })?.credential ?? {
@@ -305,24 +431,15 @@ async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-requ
         }
 
         // No password required — unwrap immediately with PRF only
-        const { wrappingKeyBytes } = await deriveWrappingKey({
+        const unwrapped = await unwrapKeysWithPrf({
             prfSecret: assertion.prfSecret,
             userId: finish.session.userId,
-        })
-        primaryKey = await unwrapPrimaryKey({
-            wrapped: finish.wrappedPrimaryKey,
-            wrappingKeyBytes,
-            userId: finish.session.userId,
+            wrappedPrimaryKey: finish.wrappedPrimaryKey,
+            wrappedAnchorKey: loginWrappedAnchorKey,
         })
 
-        // Also unwrap the hybrid anchor so subsequent credential-add flows can sign attestations
-        if (loginWrappedAnchorKey) {
-            sessionAnchor = await unwrapAnchorKey({
-                wrapped: loginWrappedAnchorKey,
-                wrappingKeyBytes,
-                userId: finish.session.userId,
-            })
-        }
+        primaryKey = unwrapped.primaryKey
+        sessionAnchor = unwrapped.anchor
         loginWrappedPrimaryKey = null
         loginWrappedAnchorKey = null
     } else {
@@ -343,48 +460,16 @@ async function unlockWithPassword(password: string) {
         throw new Error('Missing local key material')
     }
 
-    // Note: we are not trimming or otherwise normalizing the password as we must accept it as-is to ensure consistent key derivation
-    if (password === '') {
-        throw new Error('Password is required')
-    }
-
-    // Parse Argon2id params from the wrapped-key envelope
-    const envelope = parseWrappedPrimaryKeyEnvelope(wrappedPrimaryKey)
-    if (!envelope.argon2id) {
-        throw new Error('Wrapped key envelope is missing Argon2id parameters')
-    }
-
-    const argon2idSalt = base64UrlToBytes(envelope.argon2id.salt)
-    const envelopeArgon2idCost: Argon2idCost = {
-        m: envelope.argon2id.m,
-        t: envelope.argon2id.t,
-        p: envelope.argon2id.p,
-    }
-
-    // Derive the wrapping key using Argon2id-stretched password as HKDF salt
-    const { wrappingKeyBytes } = await deriveWrappingKey({
+    const unwrapped = await unwrapKeysWithPassword({
         prfSecret,
         userId: session.userId,
         password,
-        argon2idSalt,
-        argon2idCost: envelopeArgon2idCost,
+        wrappedPrimaryKey,
+        wrappedAnchorKey,
     })
 
-    // Unwrap — success proves the password is correct (replaces canary)
-    primaryKey = await unwrapPrimaryKey({
-        wrapped: wrappedPrimaryKey,
-        wrappingKeyBytes,
-        userId: session.userId,
-    })
-
-    // Unwrap the hybrid anchor secret too. Without it the session cannot add new credentials.
-    if (wrappedAnchorKey) {
-        sessionAnchor = await unwrapAnchorKey({
-            wrapped: wrappedAnchorKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-    }
+    primaryKey = unwrapped.primaryKey
+    sessionAnchor = unwrapped.anchor
 
     loginWrappedKeyStale = false
 
@@ -436,6 +521,9 @@ async function doRegister() {
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
         })
 
+        // Clear the field after the account is created
+        displayName = ''
+
         const outcome = await beginPasskeyLoginStep()
         if (outcome === 'password-required') {
             passwordInput = ''
@@ -448,7 +536,7 @@ async function doRegister() {
     } catch (err) {
         clearLocalAuthState()
         if (err instanceof ResponseNotOkError && err.statusCode === 403) {
-            signupDisabled = true
+            // Returning to sign-in checks again with the server, which hides the link to create an account
             authError = err.message || 'Account creation is disabled on this server.'
             uiState = 'signin'
         } else {
@@ -504,90 +592,19 @@ async function doSetPassword() {
     authError = null
 
     try {
-        // Generate a random primary key and a fresh hybrid anchor (the user's long-lived identity root)
-        const pk = await generatePrimaryKey()
-        const anchor = await generateAnchorKeyPair()
-
-        // Derive wrapping key (with optional Argon2id if password is set)
         const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+            primaryKey: pk,
+            anchor,
+            finalizePayload,
+        } = await createSignupKeyBundle({
             prfSecret,
             userId: session.userId,
             password: passwordInput || undefined,
-            argon2idCost: passwordInput ? argon2idCost : undefined,
-        })
-
-        // Wrap the primary key
-        const wrapped = await wrapPrimaryKey({
-            primaryKey: pk,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!passwordInput,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        })
-
-        // Wrap the anchor secret blob using the same wrapping key
-        const anchorSecret = await serializeAnchorSecret(anchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-
-        // Derive request encryption keys from the primary key
-        const { publicKeyJwk } = await deriveRequestEncKeyPair({
-            userId: session.userId,
-            primaryKey: pk,
-        })
-        const { encapsulationKeyB64 } = await deriveRequestEncMlkemKeyPair({
-            userId: session.userId,
-            primaryKey: pk,
-        })
-
-        // Canonical wire strings for the anchor pubkeys — signed by the anchor and also stored on the user row.
-        const anchorEs384Str = anchorEs384JwkToString(anchor.es384.publicKeyJwk)
-        const anchorMldsa87Str = anchorMldsa87PubToString(anchor.mldsa87.publicKey)
-
-        // Sign the pubkey bundle. The CLI pins the anchor and verifies these signatures on every request.
-        const bundleSig = await signPubkeyBundleHybrid(anchor, {
-            userId: session.userId,
-            requestEncEcdhPubkey: JSON.stringify(publicKeyJwk),
-            requestEncMlkemPubkey: encapsulationKeyB64,
-            anchorEs384Crv: anchor.es384.publicKeyJwk.crv,
-            anchorEs384Kty: anchor.es384.publicKeyJwk.kty,
-            anchorEs384X: anchor.es384.publicKeyJwk.x,
-            anchorEs384Y: anchor.es384.publicKeyJwk.y,
-            anchorMldsa87PublicKey: anchorMldsa87Str,
-            v: PUBKEY_BUNDLE_VERSION,
-        })
-
-        // Sign the first-credential attestation with the fresh anchor.
-        const attestSig = await signCredentialAttestationHybrid(anchor, {
-            userId: session.userId,
             credentialId: sessionCredentialId,
             credentialPublicKeyHash: pendingCredentialPublicKeyHash,
-            wrappedKeyEpoch: 1,
-            createdAt: Math.floor(Date.now() / 1000),
         })
 
-        const finalize = await v2FinalizeSignup({
-            requestEncEcdhPubkey: publicKeyJwk,
-            requestEncMlkemPubkey: encapsulationKeyB64,
-            wrappedPrimaryKey: wrapped,
-            anchorEs384PublicKey: anchorEs384Str,
-            anchorMldsa87PublicKey: anchorMldsa87Str,
-            pubkeyBundleSignatureEs384: bundleSig.sigEs384,
-            pubkeyBundleSignatureMldsa87: bundleSig.sigMldsa87,
-            pubkeyBundleVersion: PUBKEY_BUNDLE_VERSION,
-            wrappedAnchorKey: wrappedAnchor,
-            attestationPayload: attestSig.canonicalBody,
-            attestationSignatureEs384: attestSig.sigEs384,
-            attestationSignatureMldsa87: attestSig.sigMldsa87,
-        })
+        const finalize = await v2FinalizeSignup(finalizePayload)
         if (finalize.session) {
             session = toSessionResponse(finalize.session)
         }
@@ -623,6 +640,34 @@ async function doLogout() {
     passwordInput = ''
     authError = null
     uiState = 'signin'
+    if (router.location !== '/') {
+        await replace('/')
+    }
+}
+
+// Asks the user to confirm a sensitive action with a passkey
+// Returns the assertion to send with the request that performs the action, and the challenge it signed
+async function confirmWithPasskey(action: V2ReauthAction): Promise<{ reauth: V2ReauthAssertion; challenge: string }> {
+    passkeyPrompt = 'Use your passkey to confirm this change.'
+    try {
+        const begin = await v2ReauthBegin(action)
+        const credential = await webauthnReauthenticate(begin.options)
+        return {
+            reauth: { challengeId: begin.challengeId, credential },
+            challenge: begin.challenge,
+        }
+    } finally {
+        passkeyPrompt = null
+    }
+}
+
+// Returns the message to show for an error from a settings action
+function settingsErrorMessage(err: unknown): string {
+    // Browsers report a passkey prompt that was canceled or timed out as NotAllowedError
+    if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        return 'The passkey confirmation was canceled or timed out.'
+    }
+    return err instanceof Error ? err.message : String(err)
 }
 
 const parseAllowedIpsInput = (raw: string) =>
@@ -636,14 +681,15 @@ async function doUpdateAllowedIps() {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2SetAllowedIPs(parseAllowedIpsInput(allowedIpsText))
+        const { reauth } = await confirmWithPasskey('allowed-ips')
+        const res = await v2SetAllowedIPs(parseAllowedIpsInput(allowedIpsText), reauth)
         if (session) {
             session = { ...session, allowedIps: res.allowedIps }
         }
         allowedIpsText = res.allowedIps.join('\n')
         settingsSuccess = res.allowedIps.length === 0 ? 'Allowed IP restrictions removed' : 'Allowed IPs updated'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -654,13 +700,14 @@ async function doRegenerateRequestKey() {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2RegenerateRequestKey()
+        const { reauth } = await confirmWithPasskey('regenerate-request-key')
+        const res = await v2RegenerateRequestKey(reauth)
         if (session) {
             session = { ...session, requestKey: res.requestKey }
         }
         settingsSuccess = 'Request key regenerated.'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -671,7 +718,8 @@ async function doSetRequestAuthMethods(methods: V2RequestAuthMethods) {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2SetRequestAuthMethods(methods)
+        const { reauth } = await confirmWithPasskey('request-auth-methods')
+        const res = await v2SetRequestAuthMethods(methods, reauth)
         if (session) {
             session = {
                 ...session,
@@ -681,7 +729,7 @@ async function doSetRequestAuthMethods(methods: V2RequestAuthMethods) {
         }
         settingsSuccess = 'Authentication methods updated'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -698,14 +746,15 @@ async function doAddRequestOIDCIssuer(issuer: {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2AddRequestOIDCIssuer(issuer)
+        const { reauth } = await confirmWithPasskey('add-request-oidc-issuer')
+        const res = await v2AddRequestOIDCIssuer(issuer, reauth)
         if (session) {
             session = { ...session, requestOidcIssuers: res.requestOidcIssuers }
         }
         settingsSuccess = 'OIDC issuer added'
         return true
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
         return false
     } finally {
         settingsBusy = false
@@ -717,13 +766,14 @@ async function doDeleteRequestOIDCIssuer(id: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        const res = await v2DeleteRequestOIDCIssuer(id)
+        const { reauth } = await confirmWithPasskey('delete-request-oidc-issuer')
+        const res = await v2DeleteRequestOIDCIssuer(id, reauth)
         if (session) {
             session = { ...session, requestOidcIssuers: res.requestOidcIssuers }
         }
         settingsSuccess = 'OIDC issuer removed'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -750,30 +800,21 @@ async function doDeriveSigningKey(label: string, algorithm: string): Promise<Der
         throw new Error('Missing local key material')
     }
 
-    // Derive from the canonical label, which is the one the server stores and the CLI sends in sign requests
-    const keyLabel = normalizeKeyLabel(label)
-    if (!keyLabel) {
-        throw new Error(KEY_LABEL_RULES)
-    }
-
-    const { publicJwk } = await deriveSigningKeyPair({
+    const derived = await deriveSigningKeyMaterial({
         userId: session.userId,
-        keyLabel,
-        algorithm,
         primaryKey,
+        label,
+        algorithm,
     })
-    const [id, pem] = await Promise.all([computeSigningKeyThumbprint(publicJwk), signingJwkToPem(publicJwk)])
-    const sshPublicKey =
-        algorithm === 'Ed25519ph' ? '' : signingJwkToSshPublicKey(publicJwk, `${keyLabel}-${algorithm}`)
 
     // Attempt to register the derived key as unpublished
     // If a row already exists for this (algorithm, keyLabel) the server returns 409 and we treat that as a no-op since the caller just needs the derived material returned
     try {
         await v2CreateSigningKey({
-            algorithm,
-            keyLabel,
-            jwk: publicJwk,
-            pem,
+            algorithm: derived.algorithm,
+            keyLabel: derived.keyLabel,
+            jwk: derived.jwk,
+            pem: derived.pem,
             published: false,
         })
     } catch (err) {
@@ -785,14 +826,14 @@ async function doDeriveSigningKey(label: string, algorithm: string): Promise<Der
 
     // Versions before the label was canonicalized in the browser derived keys from the label as typed, while the server stored it in lowercase
     // A stored row with a different ID holds one of those keys, which sign requests never use
-    const stored = signingKeys.find((k) => k.algorithm === algorithm && k.keyLabel === keyLabel)
-    if (stored && stored.id !== id) {
+    const stored = signingKeys.find((k) => k.algorithm === derived.algorithm && k.keyLabel === derived.keyLabel)
+    if (stored && stored.id !== derived.id) {
         throw new Error(
-            `The stored ${algorithm} key "${keyLabel}" doesn't match the key derived from this label. It was probably created by an older version of Revaulter from a label with uppercase letters. Delete it, then derive the key again.`
+            `The stored ${derived.algorithm} key "${derived.keyLabel}" doesn't match the key derived from this label. It was probably created by an older version of Revaulter from a label with uppercase letters. Delete it, then derive the key again.`
         )
     }
 
-    return { keyLabel, algorithm, jwk: publicJwk, pem, sshPublicKey, id }
+    return derived
 }
 
 async function doPublishSigningKey(derived: DerivedSigningKey) {
@@ -800,33 +841,24 @@ async function doPublishSigningKey(derived: DerivedSigningKey) {
     settingsError = null
     settingsSuccess = null
     try {
-        if (!sessionAnchor || !session) {
+        if (!sessionAnchor || !session || !primaryKey) {
             throw new Error('Anchor key is not available — please sign in again to publish a signing key.')
         }
 
-        // The publication proof binds the canonical body the server stores to the anchor pinned at registration
-        // We always sign at publish time (and on re-publish if the row has no stored proof), so the server can verify the binding without trusting the browser
+        // The publication proof binds the canonical body the server stores to the anchor pinned at registration and proves possession of the signing key
+        // Rows without a verified possession proof (including unpublished keys migrated from v2) require a fresh proof before publication
         const known = signingKeys.find((k) => k.id === derived.id)
-        const needsFreshProof = !known || !known.hasProof
+        const needsFreshProof = !known || !known.hasProof || !known.possessionVerified
 
-        let proof:
-            | { publicationPayload: string; publicationSignatureEs384: string; publicationSignatureMldsa87: string }
-            | undefined
+        let proof: V2SigningKeyPublicationProof | undefined
         if (needsFreshProof) {
-            const signed = await signSigningKeyPublicationHybrid(sessionAnchor, {
+            proof = await createSigningKeyPublicationProof({
+                anchor: sessionAnchor,
                 userId: session.userId,
-                algorithm: derived.algorithm,
-                keyLabel: derived.keyLabel,
-                keyId: derived.id,
+                primaryKey,
+                derived,
                 wrappedKeyEpoch: session.wrappedKeyEpoch,
-                createdAt: Math.floor(Date.now() / 1000),
-                v: SIGNING_KEY_PUBLICATION_VERSION,
             })
-            proof = {
-                publicationPayload: signed.canonicalBody,
-                publicationSignatureEs384: signed.sigEs384,
-                publicationSignatureMldsa87: signed.sigMldsa87,
-            }
         }
 
         if (known) {
@@ -926,7 +958,7 @@ async function doAddPasskey(name: string) {
             options: {
                 publicKey: {
                     allowCredentials: [{ type: 'public-key', id: cred.id }],
-                    userVerification: 'preferred',
+                    userVerification: 'required',
                 },
             },
         })
@@ -934,54 +966,22 @@ async function doAddPasskey(name: string) {
             throw new Error('Authenticator did not return PRF output for the new credential')
         }
 
-        // Derive the wrapping key for the new credential, re-using the current session password (if any) so all passkeys added while signed in share the same password gate
-        const password = sessionPassword ?? undefined
-        const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+        const bundle = await createAddPasskeyBundle({
             prfSecret: prfAssertion.prfSecret,
             userId: session.userId,
-            password,
-            argon2idCost: password ? argon2idCost : undefined,
-        })
-
-        const wrapped = await wrapPrimaryKey({
             primaryKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!password,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        })
-
-        // Wrap a copy of the anchor secret with the new credential's wrapping key so the user can sign in with it later.
-        const anchorSecret = await serializeAnchorSecret(sessionAnchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
-            userId: session.userId,
-        })
-
-        // Sign an attestation binding this credential to the user's existing anchor.
-        const attestSig = await signCredentialAttestationHybrid(sessionAnchor, {
-            userId: session.userId,
+            anchor: sessionAnchor,
+            password: sessionPassword ?? undefined,
             credentialId: cred.id,
             credentialPublicKeyHash: cred.publicKeyHash,
-            wrappedKeyEpoch: session.wrappedKeyEpoch,
-            createdAt: Math.floor(Date.now() / 1000),
+            wrappedKeyEpoch: session.credentialWrappedKeyEpoch,
         })
 
         await v2AddCredentialFinish({
             challengeId: begin.challengeId,
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
             credentialName: name,
-            wrappedPrimaryKey: wrapped,
-            wrappedAnchorKey: wrappedAnchor,
-            attestationPayload: attestSig.canonicalBody,
-            attestationSignatureEs384: attestSig.sigEs384,
-            attestationSignatureMldsa87: attestSig.sigMldsa87,
+            ...bundle,
         })
         await doLoadCredentials()
         settingsSuccess = 'Passkey added.'
@@ -1017,11 +1017,12 @@ async function doDeletePasskey(id: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        await v2DeleteCredential(id)
+        const { reauth } = await confirmWithPasskey('delete-credential')
+        await v2DeleteCredential(id, reauth)
         await doLoadCredentials()
         settingsSuccess = 'Passkey deleted.'
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -1040,40 +1041,40 @@ async function doChangePassword(password: string) {
     settingsError = null
     settingsSuccess = null
     try {
-        const {
-            wrappingKeyBytes,
-            argon2idSalt,
-            argon2idCost: usedCost,
-        } = await deriveWrappingKey({
+        const { wrappedPrimaryKey, wrappedAnchorKey } = await wrapKeysForPasswordChange({
             prfSecret,
             userId: session.userId,
-            password: password || undefined,
-            argon2idCost: password ? argon2idCost : undefined,
-        })
-
-        const wrapped = await wrapPrimaryKey({
             primaryKey,
-            wrappingKeyBytes,
-            userId: session.userId,
-            passwordRequired: !!password,
-            argon2idSalt,
-            argon2idCost: usedCost,
+            anchor: sessionAnchor,
+            password: password || undefined,
         })
 
-        // The wrapped primary key lives on the specific credential that signed us in, not on the user record
-        const anchorSecret = await serializeAnchorSecret(sessionAnchor)
-        const wrappedAnchor = await wrapAnchorKey({
-            anchorSecret,
-            wrappingKeyBytes,
+        // Confirm with the passkey the user signed in with, then sign the new wrappers with the anchor, binding them to the confirmation
+        const { reauth, challenge } = await confirmWithPasskey('update-wrapped-key')
+        const sig = await signWrappedKeysUpdate({
+            anchor: sessionAnchor,
             userId: session.userId,
+            credentialId: sessionCredentialId,
+            wrappedPrimaryKey,
+            wrappedAnchorKey,
+            challenge,
         })
-
-        await v2UpdateWrappedKey(sessionCredentialId, wrapped, wrappedAnchor, true)
-        await doLoadCredentials()
+        await v2UpdateWrappedKey({
+            credentialId: sessionCredentialId,
+            wrappedPrimaryKey,
+            wrappedAnchorKey,
+            advanceEpoch: true,
+            signatureEs384: sig.sigEs384,
+            signatureMldsa87: sig.sigMldsa87,
+            reauth,
+        })
         hasPassword = !!password
-
         // Keep the new password in memory so subsequent add-passkey calls wrap with it (or clear it when removed)
         sessionPassword = password || null
+
+        // The change advanced the wrapped key epoch, which passkeys added later in this session must sign
+        session = await v2Session()
+        await doLoadCredentials()
         // Other passkeys keep their own wrapped key, so they still unlock exactly as they did before this change
         const hasOtherPasskeys = credentials.length > 1
         if (!password) {
@@ -1087,7 +1088,7 @@ async function doChangePassword(password: string) {
                 : `Password ${action}.`
         }
     } catch (err) {
-        settingsError = err instanceof Error ? err.message : String(err)
+        settingsError = settingsErrorMessage(err)
     } finally {
         settingsBusy = false
     }
@@ -1213,7 +1214,9 @@ function sortedItems() {
             requestKeyEnabled={session?.requestKeyEnabled ?? true}
             requestOidcEnabled={session?.requestOidcEnabled ?? false}
             requestOidcIssuers={session?.requestOidcIssuers ?? []}
-            anchorFingerprint={session?.anchorFingerprint ?? ''}
+            anchorFingerprint={localAnchorFingerprint}
+            {storedKeysCheck}
+            onRetryStoredKeysCheck={checkStoredKeys}
             sessionLabel={sessionLabel()}
             settingsBusy={settingsBusy}
             settingsError={settingsError}
@@ -1258,8 +1261,12 @@ function sortedItems() {
             pageError={pageError}
             passwordInput={passwordInput}
             sessionLabel={sessionLabel()}
-            signupDisabled={signupDisabled}
+            signupAllowed={signupAllowed === true}
             uiState={uiState}
         />
+    {/if}
+
+    {#if passkeyPrompt}
+        <PasskeyConfirmModal message={passkeyPrompt} />
     {/if}
 </div>

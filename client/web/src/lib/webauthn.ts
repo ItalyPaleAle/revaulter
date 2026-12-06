@@ -154,6 +154,25 @@ export function serializePublicKeyCredential(cred: PublicKeyCredential) {
     return base
 }
 
+// webauthnReauthenticate asks the user to confirm a sensitive action with a passkey, using the options returned by /v2/auth/reauth/begin
+// The action only needs the assertion, so this doesn't evaluate the PRF
+export async function webauthnReauthenticate(options: unknown): Promise<unknown> {
+    if (!('credentials' in navigator) || typeof PublicKeyCredential === 'undefined') {
+        throw new Error('WebAuthn is not available in this browser')
+    }
+    if (!options || typeof options !== 'object' || !('publicKey' in options)) {
+        throw new Error('Invalid passkey confirmation options')
+    }
+
+    const { publicKey } = cloneAndDecodeWebAuthnOptions(options) as { publicKey: PublicKeyCredentialRequestOptions }
+    const assertion = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null
+    if (!assertion) {
+        throw new Error('Passkey confirmation was canceled')
+    }
+
+    return serializePublicKeyCredential(assertion)
+}
+
 export class PrfUnavailableError extends Error {
     constructor() {
         super('PRF is unavailable for this credential')
@@ -247,7 +266,7 @@ export async function webauthnLoginWithPrf(args: {
         : {
               challenge: asBuf(base64UrlToBytes(args.challenge)),
               timeout: 60_000,
-              userVerification: 'preferred',
+              userVerification: 'required',
               extensions: {
                   prf: {
                       eval: {

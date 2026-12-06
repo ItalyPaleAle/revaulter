@@ -9,7 +9,7 @@ This example assumes you already have a running Revaulter server, the CLI instal
 
 ## CLI setup
 
-First, set the Revaulter server URL and the request key copied from the web UI:
+First, set the Revaulter server URL, and the request key and user ID copied from the web UI:
 
 ```bash
 # Address of your Revaulter server
@@ -17,9 +17,12 @@ REVAULTER_SERVER="https://revaulter.example.com"
 
 # Your request key, copied from the web UI
 REVAULTER_REQUEST_KEY="AbCdEf0123456789GhIj"
+
+# Your user ID, shown in the web UI under Settings → User
+REVAULTER_USER_ID="00000000-0000-0000-0000-000000000000"
 ```
 
-Pin the server's anchor keys in a local trust store so the boot script can run non-interactively:
+Pin your anchor in a local trust store so the boot script can run non-interactively. Copy the `revaulter-cli trust` command shown in the web UI under **Settings → User**, and add the trust store path and the request key, which makes the CLI check the server's keys right away:
 
 ```bash
 # Ensure the directory exists
@@ -28,6 +31,8 @@ chmod 0700 /etc/revaulter/cli
 
 revaulter-cli trust \
   --server "$REVAULTER_SERVER" \
+  --user-id "$REVAULTER_USER_ID" \
+  --fingerprint 3f9a...e41c \
   --trust-store /etc/revaulter/cli/trust.json \
   --request-key "$REVAULTER_REQUEST_KEY"
 ```
@@ -67,8 +72,8 @@ openssl rand -hex 32 \
   | revaulter-cli encrypt \
       --server "$REVAULTER_SERVER" \
       --request-key "$REVAULTER_REQUEST_KEY" \
+      --user-id "$REVAULTER_USER_ID" \
       --trust-store /etc/revaulter/cli/trust.json \
-      --algorithm aes-256-gcm \
       --key-label "$REVAULTER_KEY_LABEL" \
       --input - \
       --aad "$(echo -n "$REVAULTER_AAD" | base64 -w0)" \
@@ -107,6 +112,7 @@ cat "/etc/revaulter/keys/$DATASET_NAME.json" \\
      --server "$REVAULTER_SERVER" \\
      --json - \\
      --request-key "$REVAULTER_REQUEST_KEY" \\
+     --user-id "$REVAULTER_USER_ID" \\
      --trust-store /etc/revaulter/cli/trust.json \\
      --note "ZFS dataset $DATASET_NAME" \\
      --format raw

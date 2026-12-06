@@ -43,6 +43,36 @@ usage() {
   sed -n '3,17p' "${script_path}" | sed 's|^# \?||'
 }
 
+# Builds of the web client with "--mode e2e" write this marker into dist, as e2e-build.txt (see client/web/vite.config.ts)
+E2E_WEB_CLIENT_MARKER="REVAULTER_E2E_WEB_CLIENT_BUILD"
+
+check_no_e2e_code() {
+  local bin="$1"
+  local buildinfo tags
+  local status=0
+
+  # Reject binaries built with "-tags e2e"
+  if ! buildinfo="$(go version -m "${bin}")"; then
+    echo "Error: failed to read the build information of ${bin}" >&2
+    exit 1
+  fi
+  tags="$(awk '$1 == "build" && index($2, "-tags=") == 1 { print substr($2, 7) }' <<< "${buildinfo}")"
+  if [[ ",${tags}," == *",e2e,"* ]]; then
+    echo "Error: ${bin} was built with the e2e build tag" >&2
+    exit 1
+  fi
+
+  # Reject binaries that embed an e2e web client build
+  grep -a -q -F -- "${E2E_WEB_CLIENT_MARKER}" "${bin}" || status=$?
+  if [[ ${status} -eq 0 ]]; then
+    echo "Error: ${bin} embeds a web client built for the e2e tests" >&2
+    exit 1
+  elif [[ ${status} -ne 1 ]]; then
+    echo "Error: failed to read ${bin}" >&2
+    exit 1
+  fi
+}
+
 if [[ $# -ne 1 ]]; then
   echo "Error: expected a single target" >&2
   usage >&2
@@ -57,7 +87,8 @@ if [[ -z "${BUILD_ID:-}" ]]; then
   exit 1
 fi
 
-# Extension of the executables, and format of the archive: only Windows differs
+# Extension of the executables, and format of the archive
+# Only Windows differs
 ext=""
 archive="tar.gz"
 goarm=""
@@ -101,6 +132,8 @@ for entry in "${BINARIES[@]}"; do
       -o "${stage}/${binary}${ext}" \
       -trimpath \
       "${pkg}"
+
+  check_no_e2e_code "${stage}/${binary}${ext}"
 done
 
 # One SBOM per binary, generated from the module list that Go embeds in it, so it matches exactly what was compiled for this target

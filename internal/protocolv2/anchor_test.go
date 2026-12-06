@@ -29,28 +29,14 @@ func testAttestationPayload() *AttestationPayload {
 func testBundlePayload() *PubkeyBundlePayload {
 	return &PubkeyBundlePayload{
 		UserID:                 "user-123",
-		RequestEncEcdhPubkey:   `{"kty":"EC","crv":"P-256","x":"xxx","y":"yyy"}`,
-		RequestEncMlkemPubkey:  base64.RawURLEncoding.EncodeToString([]byte("mlkem-pub-bytes")),
+		RequestEncAlg:          TransportAlg,
+		RequestEncPubkey:       base64.RawURLEncoding.EncodeToString([]byte("request-enc-pub-bytes")),
 		AnchorEs384Crv:         "P-384",
 		AnchorEs384Kty:         "EC",
 		AnchorEs384X:           "aaa",
 		AnchorEs384Y:           "bbb",
 		AnchorMldsa87PublicKey: base64.RawURLEncoding.EncodeToString([]byte("mldsa87-pub-bytes")),
-		WrappedKeyEpoch:        1,
-	}
-}
-
-func testBundlePayloadV2() *PubkeyBundlePayloadV2 {
-	return &PubkeyBundlePayloadV2{
-		UserID:                 "user-123",
-		RequestEncEcdhPubkey:   `{"kty":"EC","crv":"P-256","x":"xxx","y":"yyy"}`,
-		RequestEncMlkemPubkey:  base64.RawURLEncoding.EncodeToString([]byte("mlkem-pub-bytes")),
-		AnchorEs384Crv:         "P-384",
-		AnchorEs384Kty:         "EC",
-		AnchorEs384X:           "aaa",
-		AnchorEs384Y:           "bbb",
-		AnchorMldsa87PublicKey: base64.RawURLEncoding.EncodeToString([]byte("mldsa87-pub-bytes")),
-		V:                      PubkeyBundleVersion2,
+		V:                      PubkeyBundleVersion,
 	}
 }
 
@@ -199,14 +185,14 @@ func TestCanonicalPubkeyBundleMessageStable(t *testing.T) {
 func TestPubkeyBundlePayloadCanonicalBody(t *testing.T) {
 	body := testBundlePayload().CanonicalBody()
 	expected := "userId=user-123\n" +
-		`requestEncEcdhPubkey={"kty":"EC","crv":"P-256","x":"xxx","y":"yyy"}` + "\n" +
-		"requestEncMlkemPubkey=" + base64.RawURLEncoding.EncodeToString([]byte("mlkem-pub-bytes")) + "\n" +
+		"requestEncAlg=" + TransportAlg + "\n" +
+		"requestEncPubkey=" + base64.RawURLEncoding.EncodeToString([]byte("request-enc-pub-bytes")) + "\n" +
 		"anchorEs384Crv=P-384\n" +
 		"anchorEs384Kty=EC\n" +
 		"anchorEs384X=aaa\n" +
 		"anchorEs384Y=bbb\n" +
 		"anchorMldsa87PublicKey=" + base64.RawURLEncoding.EncodeToString([]byte("mldsa87-pub-bytes")) + "\n" +
-		"wrappedKeyEpoch=1"
+		"v=3"
 	require.Equal(t, expected, body)
 }
 
@@ -225,9 +211,12 @@ func TestParsePubkeyBundlePayloadRejectsMalformed(t *testing.T) {
 	}{
 		{"missing-line", strings.Join(strings.Split(good, "\n")[:8], "\n")},
 		{"extra-line", good + "\nextra=x"},
-		{"wrong-key-order", "requestEncEcdhPubkey=x\nuserId=u\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=1"},
-		{"missing-equals", "userId u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=1"},
-		{"non-integer-epoch", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=nope"},
+		{"wrong-key-order", "requestEncPubkey=x\nrequestEncAlg=y\nuserId=u\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
+		{"missing-equals", "userId u\nrequestEncAlg=x\nrequestEncPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=3"},
+		{"non-integer-version", "userId=u\nrequestEncAlg=x\nrequestEncPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=nope"},
+		// Legacy v1 and v2 bodies
+		{"v2-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nv=2"},
+		{"v1-body", "userId=u\nrequestEncEcdhPubkey=x\nrequestEncMlkemPubkey=x\nanchorEs384Crv=P-384\nanchorEs384Kty=EC\nanchorEs384X=a\nanchorEs384Y=b\nanchorMldsa87PublicKey=x\nwrappedKeyEpoch=1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,36 +224,6 @@ func TestParsePubkeyBundlePayloadRejectsMalformed(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-}
-
-func TestPubkeyBundlePayloadV2CanonicalBody(t *testing.T) {
-	body := testBundlePayloadV2().CanonicalBody()
-	expected := "userId=user-123\n" +
-		`requestEncEcdhPubkey={"kty":"EC","crv":"P-256","x":"xxx","y":"yyy"}` + "\n" +
-		"requestEncMlkemPubkey=" + base64.RawURLEncoding.EncodeToString([]byte("mlkem-pub-bytes")) + "\n" +
-		"anchorEs384Crv=P-384\n" +
-		"anchorEs384Kty=EC\n" +
-		"anchorEs384X=aaa\n" +
-		"anchorEs384Y=bbb\n" +
-		"anchorMldsa87PublicKey=" + base64.RawURLEncoding.EncodeToString([]byte("mldsa87-pub-bytes")) + "\n" +
-		"v=2"
-	require.Equal(t, expected, body)
-}
-
-func TestParsePubkeyBundlePayloadV2RoundTrip(t *testing.T) {
-	in := testBundlePayloadV2()
-	out, err := ParsePubkeyBundlePayloadV2(in.CanonicalBody())
-	require.NoError(t, err)
-	require.Equal(t, *in, out)
-}
-
-func TestParsePubkeyBundlePayloadV2RejectsV1Body(t *testing.T) {
-	// A v1 canonical body (ends with wrappedKeyEpoch=...) must not parse as v2, and vice versa: the strict key check is what keeps the two formats unambiguous under the shared domain-separation prefix
-	_, err := ParsePubkeyBundlePayloadV2(testBundlePayload().CanonicalBody())
-	require.Error(t, err)
-
-	_, err = ParsePubkeyBundlePayload(testBundlePayloadV2().CanonicalBody())
-	require.Error(t, err)
 }
 
 func TestHybridAttestationRoundTrip(t *testing.T) {
@@ -328,39 +287,23 @@ func TestHybridBundleRoundTripAndTamper(t *testing.T) {
 	sigEs := signES384Raw(t, esPriv, msg)
 	sigMl := signMLDSA87(t, mlPriv, msg)
 
-	require.NoError(t, VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, payload, sigEs, sigMl))
-
-	// Swapping the anchor ES384 pubkey inside the payload breaks both sigs.
-	tamp := payload
-	tamp.AnchorEs384X = "malicious"
-	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, tamp, sigEs, sigMl)
-	require.Error(t, err)
-}
-
-func TestHybridBundleV2RoundTripAndTamper(t *testing.T) {
-	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, payload, sigEs, sigMl)
 	require.NoError(t, err)
-	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
-	require.NoError(t, err)
-	mlPubBytes := mlPriv.PublicKey().Bytes()
 
-	payload := testBundlePayloadV2()
-	msg := CanonicalPubkeyBundleMessageV2(payload)
-	sigEs := signES384Raw(t, esPriv, msg)
-	sigMl := signMLDSA87(t, mlPriv, msg)
-
-	require.NoError(t, VerifyHybridBundleV2(&esPriv.PublicKey, mlPubBytes, payload, sigEs, sigMl))
-
-	// Swapping the anchor ES384 pubkey inside the payload breaks both sigs.
 	tamp := *payload
-	tamp.AnchorEs384X = "malicious"
-	err = VerifyHybridBundleV2(&esPriv.PublicKey, mlPubBytes, &tamp, sigEs, sigMl)
-	require.Error(t, err)
+	tamp.RequestEncPubkey = "malicious"
+	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &tamp, sigEs, sigMl)
+	require.ErrorContains(t, err, "ES384")
+	require.ErrorContains(t, err, "ML-DSA-87")
 
-	// A claimed version other than 2 is rejected before any signature check.
+	wrongAlg := *payload
+	wrongAlg.RequestEncAlg = "xwing+a256gcm"
+	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &wrongAlg, sigEs, sigMl)
+	require.ErrorContains(t, err, "unsupported requestEncAlg")
+
 	wrongV := *payload
-	wrongV.V = 3
-	err = VerifyHybridBundleV2(&esPriv.PublicKey, mlPubBytes, &wrongV, sigEs, sigMl)
+	wrongV.V = 2
+	err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, &wrongV, sigEs, sigMl)
 	require.ErrorContains(t, err, "unsupported pubkey bundle version")
 }
 
@@ -412,6 +355,49 @@ func TestECP384PublicJWKRoundTrip(t *testing.T) {
 	require.True(t, priv.PublicKey.Equal(pub))
 }
 
+func TestHybridVerifiersRejectLineBreaks(t *testing.T) {
+	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	mlPubBytes := mlPriv.PublicKey().Bytes()
+
+	// Sign the payload with the line break included so signature verification alone would pass
+	for _, lineBreak := range []string{"\n", "\r"} {
+		bundle := testBundlePayload()
+		bundle.RequestEncPubkey = bundle.RequestEncPubkey[:4] + lineBreak + bundle.RequestEncPubkey[4:]
+		msg := CanonicalPubkeyBundleMessage(bundle)
+		err = VerifyHybridBundle(&esPriv.PublicKey, mlPubBytes, bundle, signES384Raw(t, esPriv, msg), signMLDSA87(t, mlPriv, msg))
+		require.ErrorContains(t, err, "requestEncPubkey contains a line break")
+
+		attestation := testAttestationPayload()
+		attestation.CredentialID += lineBreak
+		msg = CanonicalAttestationMessage(attestation)
+		err = VerifyHybridAttestation(&esPriv.PublicKey, mlPubBytes, attestation, signES384Raw(t, esPriv, msg), signMLDSA87(t, mlPriv, msg))
+		require.ErrorContains(t, err, "credentialId contains a line break")
+	}
+}
+
+func TestDecodeBase64SignatureRejectsNonCanonical(t *testing.T) {
+	sig := make([]byte, ES384SignatureSize)
+	sig[0] = 0xfb
+	canonical := base64.RawURLEncoding.EncodeToString(sig)
+
+	_, err := DecodeBase64Signature(canonical, ES384SignatureSize)
+	require.NoError(t, err)
+
+	for name, encoded := range map[string]string{
+		"line break":        canonical[:10] + "\n" + canonical[10:],
+		"standard alphabet": base64.RawStdEncoding.EncodeToString(sig),
+		"padding":           base64.URLEncoding.EncodeToString(append(sig, 0)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeBase64Signature(encoded, 0)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestECP384PublicJWKValidateRejectsInvalid(t *testing.T) {
 	validX := base64.RawURLEncoding.EncodeToString(make([]byte, 48))
 	validY := base64.RawURLEncoding.EncodeToString(make([]byte, 48))
@@ -423,6 +409,7 @@ func TestECP384PublicJWKValidateRejectsInvalid(t *testing.T) {
 		{"wrong-curve", ECP384PublicJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY}},
 		{"extra-kid", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX, Y: validY, Kid: "x"}},
 		{"missing-y", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX}},
+		{"line-break-in-x", ECP384PublicJWK{Kty: "EC", Crv: "P-384", X: validX[:8] + "\n" + validX[8:], Y: validY}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

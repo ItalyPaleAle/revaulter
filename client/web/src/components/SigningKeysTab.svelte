@@ -5,6 +5,7 @@ import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import TextField from '$components/TextField.svelte'
 
+import { SIGNING_ALGORITHMS, signingAlgorithmHasSshKey } from '$lib/crypto'
 import { MAX_KEY_LABEL_LENGTH } from '$lib/key-label'
 import type { DerivedSigningKey, V2PublishedSigningKey } from '$lib/v2-types'
 
@@ -21,8 +22,6 @@ interface Props {
 
 let { signingKeys, busy, onDeriveSigningKey, onPublishSigningKey, onUnpublishSigningKey, onDeleteSigningKey }: Props =
     $props()
-
-const SIGNING_ALGORITHMS = ['ES256', 'Ed25519', 'Ed25519ph'] as const
 
 let derivingKey = $state(false)
 let deriveLabel = $state('')
@@ -87,10 +86,6 @@ function shortenId(id: string): string {
         return id
     }
     return `${id.slice(0, 8)}…${id.slice(-8)}`
-}
-
-function supportsSshPublicKey(algorithm: string): boolean {
-    return algorithm !== 'Ed25519ph'
 }
 
 function publicFetchUrl(id: string, kind: 'jwk' | 'pem'): string {
@@ -325,7 +320,7 @@ function isDerivedPublished(): boolean {
                                 >
                                     PEM
                                 </button>
-                                {#if supportsSshPublicKey(derivedKey.algorithm)}
+                                {#if signingAlgorithmHasSshKey(derivedKey.algorithm)}
                                     <button
                                         type="button"
                                         class="block w-full cursor-pointer px-3 py-1.5 text-left text-sm text-neutral-900 transition hover:bg-neutral-100 dark:text-neutral-50 dark:hover:bg-neutral-800"
@@ -417,7 +412,7 @@ function isDerivedPublished(): boolean {
                                             >
                                                 PEM
                                             </button>
-                                            {#if supportsSshPublicKey(sk.algorithm)}
+                                            {#if signingAlgorithmHasSshKey(sk.algorithm)}
                                                 <button
                                                     type="button"
                                                     class="block w-full cursor-pointer px-3 py-1.5 text-left text-sm text-neutral-900 transition hover:bg-neutral-100 dark:text-neutral-50 dark:hover:bg-neutral-800"

@@ -25,6 +25,7 @@ type EventType string
 const (
 	AuditAuthRegisterFinish     EventType = "auth.register_finish"
 	AuditAuthFinalizeSignup     EventType = "auth.finalize_signup"
+	AuditAuthPubkeyBundleSet    EventType = "auth.pubkey_bundle_set"
 	AuditAuthLoginFinish        EventType = "auth.login_finish"
 	AuditAuthLogout             EventType = "auth.logout"
 	AuditAuthRequestKeyRegen    EventType = "auth.request_key_regenerate"
@@ -37,6 +38,11 @@ const (
 	AuditAuthCredentialAdd      EventType = "auth.credential_add_finish" //nolint:gosec // event_type constant, not a credential value
 	AuditAuthCredentialRename   EventType = "auth.credential_rename"     //nolint:gosec // event_type constant, not a credential value
 	AuditAuthCredentialDelete   EventType = "auth.credential_delete"     //nolint:gosec // event_type constant, not a credential value
+	AuditAuthDeviceLoginFinish  EventType = "auth.device_login_finish"
+	AuditAuthPairingCreate      EventType = "auth.pairing_create"
+	AuditAuthPairingHello       EventType = "auth.pairing_hello"
+	AuditAuthPairingComplete    EventType = "auth.pairing_complete"
+	AuditAuthPairingCancel      EventType = "auth.pairing_cancel"
 	AuditRequestCreate          EventType = "request.create"
 	AuditRequestConfirm         EventType = "request.confirm"
 	AuditRequestCancel          EventType = "request.cancel"
@@ -80,6 +86,7 @@ func (e EventType) Valid() bool {
 	switch e {
 	case AuditAuthRegisterFinish,
 		AuditAuthFinalizeSignup,
+		AuditAuthPubkeyBundleSet,
 		AuditAuthLoginFinish,
 		AuditAuthLogout,
 		AuditAuthRequestKeyRegen,
@@ -92,6 +99,11 @@ func (e EventType) Valid() bool {
 		AuditAuthCredentialAdd,
 		AuditAuthCredentialRename,
 		AuditAuthCredentialDelete,
+		AuditAuthDeviceLoginFinish,
+		AuditAuthPairingCreate,
+		AuditAuthPairingHello,
+		AuditAuthPairingComplete,
+		AuditAuthPairingCancel,
 		AuditRequestCreate,
 		AuditRequestConfirm,
 		AuditRequestCancel,
@@ -113,6 +125,7 @@ func AllEventTypes() []string {
 	return []string{
 		string(AuditAuthRegisterFinish),
 		string(AuditAuthFinalizeSignup),
+		string(AuditAuthPubkeyBundleSet),
 		string(AuditAuthLoginFinish),
 		string(AuditAuthLogout),
 		string(AuditAuthRequestKeyRegen),
@@ -125,6 +138,11 @@ func AllEventTypes() []string {
 		string(AuditAuthCredentialAdd),
 		string(AuditAuthCredentialRename),
 		string(AuditAuthCredentialDelete),
+		string(AuditAuthDeviceLoginFinish),
+		string(AuditAuthPairingCreate),
+		string(AuditAuthPairingHello),
+		string(AuditAuthPairingComplete),
+		string(AuditAuthPairingCancel),
 		string(AuditRequestCreate),
 		string(AuditRequestConfirm),
 		string(AuditRequestCancel),
@@ -197,8 +215,7 @@ type AuditEventInput struct {
 // Empty fields are treated as "no filter"
 // UserID and System are mutually exclusive: a system event has no actor user, so combining them is rejected with ErrAuditFilterConflict
 type AuditFilter struct {
-	// UserID filters to events where actor_user_id matches
-	// Empty means no actor filter
+	// UserID filters to events where actor_user_id or target_user_id matches
 	UserID string
 	// System filters to events written by a background/system path (auth_method = "system")
 	System bool
@@ -418,7 +435,7 @@ func (s *AuditStore) List(ctx context.Context, filter AuditFilter, limit int, cu
 
 	if filter.UserID != "" {
 		args = append(args, filter.UserID)
-		clauses = append(clauses, fmt.Sprintf("actor_user_id = $%d", len(args)))
+		clauses = append(clauses, fmt.Sprintf("(actor_user_id = $%d OR target_user_id = $%d)", len(args), len(args)))
 	}
 	if filter.System {
 		args = append(args, string(AuditAuthMethodSystem))

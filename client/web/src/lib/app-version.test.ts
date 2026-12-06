@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getServerVersion, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
+import { getServerVersion, getSignupAllowed, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
 import { Request } from '$lib/request'
 
 vi.mock('$lib/request', () => ({
@@ -48,6 +48,37 @@ describe('getServerVersion', () => {
         })
 
         await expect(getServerVersion()).rejects.toThrow('Server info did not contain a valid version')
+    })
+})
+
+describe('getSignupAllowed', () => {
+    it('reads signupAllowed from the server info document', async () => {
+        requestMock.mockResolvedValue({
+            data: {
+                product: 'revaulter',
+                version: '2.4.1',
+                signupAllowed: true,
+            },
+        })
+
+        await expect(getSignupAllowed()).resolves.toBe(true)
+        expect(requestMock).toHaveBeenCalledWith('/info')
+    })
+
+    it.each([
+        ['false', false],
+        ['missing', undefined],
+        ['not a boolean', 'true'],
+    ])('reports false when the field is %s', async (_, value) => {
+        requestMock.mockResolvedValue({
+            data: {
+                product: 'revaulter',
+                version: '2.4.1',
+                signupAllowed: value,
+            },
+        })
+
+        await expect(getSignupAllowed()).resolves.toBe(false)
     })
 })
 

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"uuid"
 
@@ -11,6 +14,7 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 	"github.com/italypaleale/revaulter/internal/config"
+	"github.com/italypaleale/revaulter/internal/webclient"
 )
 
 // MiddlewareMaxBodySize is a middleware that limits the size of the request body
@@ -18,6 +22,21 @@ func (s *Server) MiddlewareMaxBodySize(maxSize int64) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSize)
 	}
+}
+
+// MiddlewareRecovery logs handler panics via slog and returns HTTP 500 without dumping headers on broken pipes (unlike gin.Recovery)
+func (s *Server) MiddlewareRecovery() gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, rec any) {
+		// Read request-id from Gin's context (unwound middlewares reset c.Request.Context()) and log FullPath() to avoid unmasked path params
+		slog.ErrorContext(c.Request.Context(), "Panic while handling the request",
+			slog.String("id", c.GetString("request-id")),
+			slog.String("route", c.FullPath()),
+			slog.Any("panic", rec),
+			slog.String("stack", string(debug.Stack())),
+		)
+
+		AbortWithErrorJSON(c, fmt.Errorf("panic: %v", rec))
+	})
 }
 
 // MiddlewareRequestId is a middleware that generates a unique request ID for each request
@@ -74,6 +93,15 @@ func validateTrustedRequestID(v string) bool {
 	}
 
 	return true
+}
+
+// MiddlewareSecurityHeaders sets default security headers on every response
+func (s *Server) MiddlewareSecurityHeaders(c *gin.Context) {
+	h := c.Writer.Header()
+	h.Set("X-Content-Type-Options", webclient.ContentTypeOptions)
+	h.Set("Referrer-Policy", webclient.ReferrerPolicy)
+	h.Set("Cross-Origin-Opener-Policy", webclient.CrossOriginOpenerPolicy)
+	h.Set("Cross-Origin-Resource-Policy", webclient.CrossOriginResourcePolicy)
 }
 
 // MiddlewareNoCache is a middleware that disables caching on clients and CDNs

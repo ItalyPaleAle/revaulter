@@ -5,6 +5,8 @@ weight: 25
 
 Revaulter is distributed as a container image and runs as a single-container service. With PostgreSQL, you can also run [multiple replicas](/docs/multiple-replicas/).
 
+If you're upgrading a server from v2, see [Upgrading to v3](/docs/upgrading-to-v3/).
+
 ## Requirements
 
 - A container runtime (Docker, Podman, etc.)
@@ -63,9 +65,9 @@ In a container, mount the file at `/etc/revaulter/config.yaml`.
 | `webhookAllowPrivateAddresses` | `REVAULTER_WEBHOOKALLOWPRIVATEADDRESSES` | `false` | Allow sending webhook notifications to private addresses (e.g. those in the LAN), which are refused by default. Enable it only if the receiver is on a private network, for example a self-hosted ntfy, Gotify, or alert router on your LAN |
 | `port` | `REVAULTER_PORT` or `PORT` | `8080` | Port to bind to |
 | `bind` | `REVAULTER_BIND` | `0.0.0.0` | Address/interface to bind to |
-| `disableSignup` | `REVAULTER_DISABLESIGNUP` | `false` | Disable creation of new user accounts |
+| `disableSignup` | `REVAULTER_DISABLESIGNUP` | `null` | Controls account creation. If unset, only the first account can be created. Set to `true` to disable account creation, or to `false` to let anyone who can reach the server create an account |
 | `oidcAllowPrivateAddresses` | `REVAULTER_OIDCALLOWPRIVATEADDRESSES` | `false` | Allow fetching the discovery documents and JWKS of [trusted OIDC issuers](/docs/oidc-authentication/) from private, loopback, and link-local addresses, which are refused by default. Enable it only if your issuers are on a private network, and you trust every user who can configure issuers |
-| `sessionTimeout` | `REVAULTER_SESSIONTIMEOUT` | `5m` | Session duration before re-authentication is required (max: `1h`) |
+| `sessionTimeout` | `REVAULTER_SESSIONTIMEOUT` | `5m` | Session duration before re-authentication is required (min: `1m`, max: `1h`) |
 | `requestTimeout` | `REVAULTER_REQUESTTIMEOUT` | `5m` | Default timeout for requests. Each request can set its own timeout, up to `24h` |
 | `trustedProxies` | `REVAULTER_TRUSTEDPROXIES` | | List of IPs or CIDRs of proxies whose `X-Forwarded-*` headers are trusted (comma-separated in the env var) |
 | `trustedRequestIdHeader` | `REVAULTER_TRUSTEDREQUESTIDHEADER` | | Header to trust as request ID (e.g. `X-Request-ID`, `CF-Ray`) |
@@ -121,7 +123,7 @@ The data stored in Francis is ephemeral and never included in backups.
 
 ## Secret key
 
-Generate a secret key:
+Generate a secret key of at least 32 random bytes:
 
 ```bash
 openssl rand -base64 32
@@ -134,7 +136,7 @@ openssl rand -base64 32
 
 ## Session signing key
 
-Generate a session signing key:
+Generate a session signing key of at least 32 random bytes:
 
 ```bash
 openssl rand -base64 32
@@ -149,7 +151,7 @@ When [running multiple replicas](/docs/multiple-replicas/), `sessionSigningKey` 
 Passkeys only work over HTTPS. You have two options:
 
 1. **Reverse proxy** (recommended): terminate TLS at a reverse proxy, such as Caddy, Traefik, or Nginx, and forward plain HTTP to Revaulter. Set `trustedProxies` to the proxy's address, so Revaulter sees the clients' real IP addresses, which it uses for IP restrictions, rate limiting, and the audit log.
-2. **Direct TLS**: provide certificates with `tlsPath` (a directory containing `tls-cert.pem` and `tls-key.pem`), or with `tlsCertPEM` and `tlsKeyPEM`. Revaulter watches the `tlsPath` directory and reloads certificates automatically when they change.
+2. **Direct TLS**: provide certificates with `tlsPath` (a directory containing `tls-cert.pem` and `tls-key.pem`), or with `tlsCertPEM` and `tlsKeyPEM`. Revaulter watches the `tlsPath` directory and reloads certificates automatically when they change. Direct TLS enforces TLS 1.3 with a hybrid post-quantum key exchange.
 
 ## Docker Compose example
 
@@ -276,6 +278,7 @@ After starting Revaulter:
 2. Create an account: registration uses WebAuthn, so you'll need a passkey-capable authenticator with PRF support.
    > Finish creating the account within 24 hours of registering the passkey, or you'll need to start over.
 3. After registration, the UI shows your **request key**, which the CLI uses to send you requests. You can also find it under **Settings → Request auth**.
-4. Optionally, restrict the IP addresses that can use your account under **Settings → Firewall**.
+4. Optionally, restrict the IP addresses that can use your account under **Settings → Firewall** (up to 32 addresses or ranges).
 
-> After creating your accounts, you can turn off self-registration by setting `disableSignup: true`.
+> By default, only the first account can be created, and account creation turns off once it exists. Create your account before anyone else can reach the server.
+> To create more accounts, set `disableSignup: false` while you create them, then remove it or set it to `true`. Anyone who can reach the server can create an account while it's `false`.
