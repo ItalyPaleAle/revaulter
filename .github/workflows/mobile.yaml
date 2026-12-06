@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - v3
     paths:
       - "client/lib/**"
       - "internal/**"
@@ -16,7 +15,6 @@ on:
   pull_request:
     branches:
       - main
-      - v3
     paths:
       - "client/lib/**"
       - "internal/**"
