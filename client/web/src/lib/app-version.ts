@@ -5,6 +5,7 @@ const serviceWorkerActivationTimeout = 10_000
 type ServerInfo = {
     product?: unknown
     version?: unknown
+    signupAllowed?: unknown
 }
 
 export const appVersion = __APP_VERSION__
@@ -25,6 +26,12 @@ export async function getServerVersion(): Promise<string> {
     }
 
     return info.version
+}
+
+/** Reports whether the server accepts new accounts */
+export async function getSignupAllowed(): Promise<boolean> {
+    const response = await Request<ServerInfo>('/info')
+    return response.data.signupAllowed === true
 }
 
 async function waitForServiceWorkerActivation(worker: ServiceWorker): Promise<void> {

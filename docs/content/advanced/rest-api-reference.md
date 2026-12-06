@@ -34,11 +34,14 @@ Returns information about the server.
   "version": "2.9.0",
   "commit": "abc1234",
   "buildDate": "2026-11-01T12:00:00Z",
-  "hasIntegrity": true
+  "hasIntegrity": true,
+  "signupAllowed": false
 }
 ```
 
 `hasIntegrity` is `true` when the build includes a signed manifest of the web client. See [Verifying the web client's integrity](/advanced/web-client-integrity/).
+
+`signupAllowed` is `true` when new accounts can be created.
 
 ---
 
@@ -303,14 +306,18 @@ After AES-GCM decryption of the envelope, the plaintext JSON for a `sign` operat
 - `signingKeyId` is the ID of the key that produced the signature (its RFC 7638 JWK thumbprint)
 - Clients that need DER-encoded signatures (e.g., for OpenSSL) must convert them themselves. The CLI can produce a compact JWS with `--format jws` (see the [CLI docs](/cli/revaulter-cli/))
 
-**Failed/canceled/expired response:** `409 Conflict`
+**Declined/expired response:** `409 Conflict`
 
 ```json
 {
   "state": "<uuid>",
-  "failed": true
+  "failed": true,
+  "reason": "expired",
+  "error": "Request expired before it was approved"
 }
 ```
+
+`reason` is `canceled` when the user declined the request, or `expired` when it expired before the user approved it.
 
 ---
 

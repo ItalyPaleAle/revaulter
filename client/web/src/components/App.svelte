@@ -7,7 +7,7 @@ import AuthSetupView from '$components/AuthSetupView.svelte'
 import PasskeyConfirmModal from '$components/PasskeyConfirmModal.svelte'
 import ReadyView from '$components/ReadyView.svelte'
 import UpdateAvailable from '$components/UpdateAvailable.svelte'
-import { appVersion, getServerVersion, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
+import { appVersion, getServerVersion, getSignupAllowed, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
 import { parseWrappedPrimaryKeyEnvelope } from '$lib/crypto'
 import { type AnchorKeyPair, anchorFingerprint, PUBKEY_BUNDLE_VERSION } from '$lib/crypto-anchor'
 import {
@@ -80,7 +80,9 @@ let serverVersion = $state<string | null>(null)
 let authBusy = $state(false)
 let authError = $state<string | null>(null)
 let pageError = $state<string | null>(null)
-let signupDisabled = $state(false)
+let signupAllowed = $state<boolean | null>(null)
+// Incremented when a check starts, so a check that finishes late doesn't overwrite a newer one
+let signupCheckRun = 0
 
 let displayName = $state('')
 let passwordInput = $state('')
@@ -132,6 +134,26 @@ onMount(() => {
         teardownListStream()
     }
 })
+
+// Check every time the sign-in view opens, because creating the first account can close account creation
+$effect(() => {
+    if (uiState === 'signin') {
+        void checkSignupAllowed()
+    }
+})
+
+async function checkSignupAllowed() {
+    const run = ++signupCheckRun
+    signupAllowed = null
+    try {
+        const allowed = await getSignupAllowed()
+        if (run === signupCheckRun) {
+            signupAllowed = allowed
+        }
+    } catch {
+        // The link stays hidden: a server that can't answer can't create an account either
+    }
+}
 
 async function initialize() {
     authError = null
@@ -514,7 +536,7 @@ async function doRegister() {
     } catch (err) {
         clearLocalAuthState()
         if (err instanceof ResponseNotOkError && err.statusCode === 403) {
-            signupDisabled = true
+            // Returning to sign-in checks again with the server, which hides the link to create an account
             authError = err.message || 'Account creation is disabled on this server.'
             uiState = 'signin'
         } else {
@@ -1239,7 +1261,7 @@ function sortedItems() {
             pageError={pageError}
             passwordInput={passwordInput}
             sessionLabel={sessionLabel()}
-            signupDisabled={signupDisabled}
+            signupAllowed={signupAllowed === true}
             uiState={uiState}
         />
     {/if}

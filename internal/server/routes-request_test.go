@@ -455,6 +455,7 @@ func TestServerV2RequestResultSecondSubscriberEvictsFirst(t *testing.T) {
 		require.NoError(t, r.err)
 		require.Equal(t, http.StatusConflict, r.status)
 		require.Equal(t, true, r.body["failed"])
+		require.Equal(t, protocolv2.RequestResultReasonCanceled, r.body["reason"])
 	case <-time.After(2 * time.Second):
 		t.Fatal("subscriber #2 did not receive the terminal response")
 	}

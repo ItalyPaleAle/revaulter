@@ -123,7 +123,9 @@ func (c *Client) Execute(ctx context.Context, req Request) (*Response, error) {
 
 	aad := BuildTransportAAD(pending.State, req.Operation, req.Algorithm)
 	payload, err := c.GetResult(ctx, pending, kp, aad, req.Timeout)
-	if err != nil {
+	if errors.Is(err, ErrRequestDeclined) || errors.Is(err, ErrRequestExpired) {
+		return nil, err
+	} else if err != nil {
 		return nil, fmt.Errorf("failed to get response: %w", err)
 	}
 
@@ -214,7 +216,15 @@ func (c *Client) CreateRequest(ctx context.Context, req Request, kp *TransportKe
 	}, nil
 }
 
+var (
+	// ErrRequestDeclined is returned when the user declined the request in the web UI
+	ErrRequestDeclined = errors.New("the request was declined")
+	// ErrRequestExpired is returned when the request expired before the user approved it
+	ErrRequestExpired = errors.New("the request expired before it was approved")
+)
+
 // GetResult polls the server until the operation completes and returns the decrypted response payload
+// If the request ends without being approved, the error is ErrRequestDeclined or ErrRequestExpired
 func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *TransportKeyPair, aad []byte, timeout time.Duration) ([]byte, error) {
 	if pending == nil || pending.State == "" {
 		return nil, errors.New("missing pending request")
@@ -265,7 +275,11 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 		}
 		var res protocolv2.RequestResultResponse
 		err = c.doJSON(req, &res)
-		if err != nil {
+		statusErr, ok := errors.AsType[*HTTPStatusError](err)
+		if ok && statusErr.StatusCode == http.StatusConflict {
+			// The server answers 409 when the request ended without being approved
+			return nil, requestNotApprovedError(statusErr.Body)
+		} else if err != nil {
 			return nil, err
 		}
 		if res.State != state {
@@ -296,6 +310,21 @@ func (c *Client) GetResult(ctx context.Context, pending *PendingRequest, kp *Tra
 			return nil, errors.New("missing encrypted response envelope")
 		}
 		return DecryptResponseEnvelope(state, kp, res.ResponseEnvelope, aad)
+	}
+}
+
+// requestNotApprovedError returns the error for a request that ended without being approved, from the body of the server's 409 response
+func requestNotApprovedError(body []byte) error {
+	var res protocolv2.RequestResultResponse
+	_ = json.Unmarshal(body, &res)
+
+	switch res.Reason {
+	case protocolv2.RequestResultReasonCanceled:
+		return ErrRequestDeclined
+	case protocolv2.RequestResultReasonExpired:
+		return ErrRequestExpired
+	default:
+		return errors.New("the request was declined or it expired before it was approved")
 	}
 }
 

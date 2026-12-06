@@ -333,10 +333,19 @@ func sendRequestResult(c *gin.Context, userActor actors.UserClient, state string
 			Done:             true,
 			ResponseEnvelope: &env,
 		})
-	case db.V2RequestStatusCanceled, db.V2RequestStatusExpired:
+	case db.V2RequestStatusCanceled:
 		c.JSON(http.StatusConflict, protocolv2.RequestResultResponse{
 			State:  state,
 			Failed: true,
+			Reason: protocolv2.RequestResultReasonCanceled,
+			Error:  "Request was declined",
+		})
+	case db.V2RequestStatusExpired:
+		c.JSON(http.StatusConflict, protocolv2.RequestResultResponse{
+			State:  state,
+			Failed: true,
+			Reason: protocolv2.RequestResultReasonExpired,
+			Error:  "Request expired before it was approved",
 		})
 	default:
 		// Should never happen, as collect returns pending requests without removing them

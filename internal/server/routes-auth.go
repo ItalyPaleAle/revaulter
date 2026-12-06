@@ -284,23 +284,29 @@ const attestationCreatedAtSkew = 2 * time.Minute
 //nolint:errname
 var signupDisabledResponseError = NewResponseError(http.StatusForbidden, "Account creation is disabled")
 
-// checkSignupAllowed returns an error if new accounts can't be created
+// isSignupAllowed reports whether new accounts can be created
 // If disableSignup isn't set, only the first account can be created
-func (s *Server) checkSignupAllowed(ctx context.Context) error {
+func (s *Server) isSignupAllowed(ctx context.Context) (bool, error) {
 	disableSignup := config.Get().DisableSignup
 	if disableSignup != nil {
-		if *disableSignup {
-			return signupDisabledResponseError
-		}
-
-		return nil
+		return !*disableSignup, nil
 	}
 
 	hasUsers, err := s.db.AuthStore().HasUsers(ctx, "")
 	if err != nil {
+		return false, err
+	}
+
+	return !hasUsers, nil
+}
+
+// checkSignupAllowed returns an error if new accounts can't be created
+func (s *Server) checkSignupAllowed(ctx context.Context) error {
+	allowed, err := s.isSignupAllowed(ctx)
+	if err != nil {
 		return err
 	}
-	if hasUsers {
+	if !allowed {
 		return signupDisabledResponseError
 	}
 

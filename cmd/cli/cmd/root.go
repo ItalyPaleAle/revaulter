@@ -77,6 +77,9 @@ func Run() bool {
 	if errors.Is(err, clientcore.ErrUserIDRequired) {
 		// Tell the user how to pass the user ID
 		err = fmt.Errorf("%w (pass it with --user-id)", err)
+	} else if errors.Is(err, clientcore.ErrRequestExpired) {
+		// Tell the user how to allow more time
+		err = fmt.Errorf("%w (use --timeout to allow more time)", err)
 	}
 	if err != nil {
 		log.Error(err.Error())

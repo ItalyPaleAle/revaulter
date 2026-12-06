@@ -369,6 +369,48 @@ func TestClientGetResultFailed(t *testing.T) {
 	require.ErrorContains(t, err, "canceled, denied, or failed")
 }
 
+func TestClientGetResultNotApproved(t *testing.T) {
+	tests := []struct {
+		name        string
+		reason      string
+		expectedErr error
+		expectedMsg string
+	}{
+		{name: "declined", reason: protocolv2.RequestResultReasonCanceled, expectedErr: ErrRequestDeclined},
+		{name: "expired", reason: protocolv2.RequestResultReasonExpired, expectedErr: ErrRequestExpired},
+		{name: "server without a reason", expectedMsg: "declined, or it expired"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The server answers 409 when a request ends without being approved
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(protocolv2.RequestResultResponse{
+					State:  "s1",
+					Failed: true,
+					Reason: tt.reason,
+				})
+			}))
+			defer srv.Close()
+			client := newTestClient(t, srv, "request-key-123")
+
+			kp, err := NewTransportKeyPair()
+			require.NoError(t, err)
+			_, err = client.GetResult(t.Context(), &PendingRequest{State: "s1"}, kp, BuildTransportAAD("s1", "", "A256GCM"), 0)
+			require.Error(t, err)
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+			} else {
+				require.NotErrorIs(t, err, ErrRequestDeclined)
+				require.NotErrorIs(t, err, ErrRequestExpired)
+				require.ErrorContains(t, err, tt.expectedMsg)
+			}
+		})
+	}
+}
+
 func TestClientGetResultCredential(t *testing.T) {
 	tests := []struct {
 		name        string

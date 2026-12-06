@@ -664,6 +664,56 @@ func TestServerV2DisableSignup(t *testing.T) {
 		res.Body.Close()
 	}()
 	require.Equal(t, http.StatusForbidden, res.StatusCode)
+
+	require.False(t, getInfoSignupAllowed(t, client))
+}
+
+func TestServerInfoSignupAllowed(t *testing.T) {
+	t.Run("only the first account when disableSignup is unset", func(t *testing.T) {
+		setTestConfig(t, "v2-info-signup-default.db")
+		srv := newTestServer(t, nil, nil, nil)
+		startTestServer(t, srv)
+		client := clientForListener(srv.appListener)
+
+		require.True(t, getInfoSignupAllowed(t, client))
+
+		seedV2SessionCookie(t, srv, "user-alice", "Alice")
+		require.False(t, getInfoSignupAllowed(t, client))
+	})
+
+	t.Run("always when disableSignup is false", func(t *testing.T) {
+		setTestConfig(t, "v2-info-signup-enabled.db", map[string]any{"disableSignup": false})
+		srv := newTestServer(t, nil, nil, nil)
+		startTestServer(t, srv)
+		client := clientForListener(srv.appListener)
+
+		seedV2SessionCookie(t, srv, "user-alice", "Alice")
+		require.True(t, getInfoSignupAllowed(t, client))
+	})
+}
+
+// getInfoSignupAllowed returns the signupAllowed field of GET /info
+func getInfoSignupAllowed(t *testing.T, client *http.Client) bool {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("https://localhost:%d/info", testServerPort), nil)
+	require.NoError(t, err)
+	res, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() {
+		_, _ = io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}()
+	require.Equal(t, http.StatusOK, res.StatusCode)
+
+	var info struct {
+		SignupAllowed *bool `json:"signupAllowed"`
+	}
+	err = json.NewDecoder(res.Body).Decode(&info)
+	require.NoError(t, err)
+	require.NotNil(t, info.SignupAllowed, "signupAllowed is missing from the response")
+
+	return *info.SignupAllowed
 }
 
 func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
@@ -788,6 +838,7 @@ func TestServerV2SecurityAndExpiryScenarios(t *testing.T) {
 	res, result := doRequestKeyJSON(t, client, http.MethodGet, "result/"+expState, aliceUser.RequestKey, nil)
 	require.Equal(t, http.StatusConflict, res.StatusCode)
 	require.Equal(t, true, result["failed"])
+	require.Equal(t, protocolv2.RequestResultReasonExpired, result["reason"])
 
 	res, result = doRequestKeyJSON(t, client, http.MethodGet, "result/"+expState, aliceUser.RequestKey, nil)
 	require.Equal(t, http.StatusNotFound, res.StatusCode)

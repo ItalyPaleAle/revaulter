@@ -409,6 +409,7 @@ func doJSONRequest(client *http.Client, req *http.Request, out any) error {
 		return &HTTPStatusError{
 			StatusCode: res.StatusCode,
 			Message:    e.Error,
+			Body:       body,
 		}
 	}
 
@@ -421,6 +422,8 @@ type HTTPStatusError struct {
 	StatusCode int
 	// Message is the error message in the response body, if any
 	Message string
+	// Body is the raw response body, for endpoints that send more than an error message
+	Body []byte
 }
 
 // Error implements the error interface

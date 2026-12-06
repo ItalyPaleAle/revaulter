@@ -17,12 +17,20 @@ import (
 // The server enforces a 1 MiB limit on the entire request body, which the payload travels in after being encoded and encrypted
 const MaxPayloadSize = 100 << 10
 
-// DefaultUserAgent is the value of the User-Agent header sent by clients that don't configure one
-var DefaultUserAgent = "RevaulterGo/" + buildinfo.AppVersion
+var (
+	// DefaultUserAgent is the value of the User-Agent header sent by clients that don't configure one
+	DefaultUserAgent = "RevaulterGo/" + buildinfo.AppVersion
 
-// ErrUserIDRequired is returned when [Options.UserID] isn't set, and the client can't take the user ID from the trust store
-// This happens when the trust store has no anchor pinned for the server yet, or anchors for several users, and when the request key is for a user other than the one pinned
-var ErrUserIDRequired = clientcore.ErrUserIDRequired
+	// ErrUserIDRequired is returned when [Options.UserID] isn't set, and the client can't take the user ID from the trust store
+	// This happens when the trust store has no anchor pinned for the server yet, or anchors for several users, and when the request key is for a user other than the one pinned
+	ErrUserIDRequired = clientcore.ErrUserIDRequired
+
+	// ErrRequestDeclined is returned when the user declined the request in the web UI
+	ErrRequestDeclined = clientcore.ErrRequestDeclined
+
+	// ErrRequestExpired is returned when the request expired before the user approved it
+	ErrRequestExpired = clientcore.ErrRequestExpired
+)
 
 // AnchorInfo describes the anchor a server advertises, as presented to [AnchorConfirmFunc]
 type AnchorInfo struct {

@@ -282,4 +282,13 @@ type RequestResultResponse struct {
 	Failed           bool              `json:"failed,omitempty"`
 	ResponseEnvelope *ResponseEnvelope `json:"responseEnvelope,omitempty"`
 	Error            string            `json:"error,omitempty"`
+	// Reason says why a failed request ended: RequestResultReasonCanceled or RequestResultReasonExpired
+	Reason string `json:"reason,omitempty"`
 }
+
+const (
+	// RequestResultReasonCanceled is the reason of a request the user declined
+	RequestResultReasonCanceled = "canceled"
+	// RequestResultReasonExpired is the reason of a request that expired before the user approved it
+	RequestResultReasonExpired = "expired"
+)
