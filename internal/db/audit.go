@@ -219,9 +219,9 @@ type AuditFilter struct {
 	UserID string
 	// System filters to events written by a background/system path (auth_method = "system")
 	System bool
-	// EventType filters to a single event type
+	// EventTypes filters to events of any of these types
 	// Empty means no event-type filter
-	EventType EventType
+	EventTypes []EventType
 	// SinceUnix and UntilUnix bound the created_at range
 	// Zero means no bound on that side
 	SinceUnix int64
@@ -420,8 +420,10 @@ func (s *AuditStore) List(ctx context.Context, filter AuditFilter, limit int, cu
 		return nil, "", ErrAuditFilterConflict
 	}
 
-	if filter.EventType != "" && !filter.EventType.Valid() {
-		return nil, "", ErrAuditInvalidEventType
+	for _, et := range filter.EventTypes {
+		if !et.Valid() {
+			return nil, "", ErrAuditInvalidEventType
+		}
 	}
 
 	cursorID, err := validateAuditCursor(cursor)
@@ -430,7 +432,7 @@ func (s *AuditStore) List(ctx context.Context, filter AuditFilter, limit int, cu
 	}
 
 	// Build args and clauses
-	args := make([]any, 0, 5)
+	args := make([]any, 0, 5+len(filter.EventTypes))
 	clauses := make([]string, 0, 5)
 
 	if filter.UserID != "" {
@@ -442,9 +444,14 @@ func (s *AuditStore) List(ctx context.Context, filter AuditFilter, limit int, cu
 		clauses = append(clauses, fmt.Sprintf("auth_method = $%d", len(args)))
 	}
 
-	if filter.EventType != "" {
-		args = append(args, string(filter.EventType))
-		clauses = append(clauses, fmt.Sprintf("event_type = $%d", len(args)))
+	if len(filter.EventTypes) > 0 {
+		placeholders := make([]string, len(filter.EventTypes))
+		for i, et := range filter.EventTypes {
+			args = append(args, string(et))
+			placeholders[i] = "$" + strconv.Itoa(len(args))
+		}
+
+		clauses = append(clauses, "event_type IN ("+strings.Join(placeholders, ", ")+")")
 	}
 	if filter.SinceUnix > 0 {
 		args = append(args, filter.SinceUnix)

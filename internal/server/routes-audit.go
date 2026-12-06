@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/utils"
 )
 
 type v2AuditEventResponse struct {
@@ -44,21 +46,37 @@ func (s *Server) RouteV2APIAuditEvents(c *gin.Context) {
 	// Parse cursor from query params
 	cursor := c.Query("cursor")
 
-	var eventType db.EventType
-	if c.Query("eventType") != "" {
-		eventType = db.EventType(c.Query("eventType"))
-		if !eventType.Valid() {
-			AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid eventType"))
-			return
-		}
+	// eventType can be repeated to match any of several event types (duplicates are dropped)
+	eventTypes, err := parseAuditEventTypes(c.QueryArray("eventType"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid eventType"))
+		return
+	}
+
+	// since and until bound the time range, as Unix timestamps in seconds, and both are inclusive
+	sinceUnix, err := utils.ParseOptionalUnixTime(c.Query("since"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid since"))
+		return
+	}
+	untilUnix, err := utils.ParseOptionalUnixTime(c.Query("until"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid until"))
+		return
+	}
+	if sinceUnix > 0 && untilUnix > 0 && sinceUnix > untilUnix {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "since must not be after until"))
+		return
 	}
 
 	// Query the audit store with a filter scoped to the authenticated user
 	store := s.db.AuditStore()
 	events, nextCursor, err := store.List(c.Request.Context(),
 		db.AuditFilter{
-			UserID:    userID,
-			EventType: eventType,
+			UserID:     userID,
+			EventTypes: eventTypes,
+			SinceUnix:  sinceUnix,
+			UntilUnix:  untilUnix,
 		},
 		50, cursor,
 	)
@@ -96,4 +114,25 @@ func (s *Server) RouteV2APIAuditEvents(c *gin.Context) {
 		Events:     out,
 		NextCursor: nextCursor,
 	})
+}
+
+// parseAuditEventTypes validates the eventType query values and removes duplicates
+// Empty values are ignored, so an empty list means no event-type filter
+func parseAuditEventTypes(values []string) ([]db.EventType, error) {
+	out := make([]db.EventType, 0, len(values))
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+
+		et := db.EventType(v)
+		if !et.Valid() {
+			return nil, db.ErrAuditInvalidEventType
+		}
+		if !slices.Contains(out, et) {
+			out = append(out, et)
+		}
+	}
+
+	return out, nil
 }

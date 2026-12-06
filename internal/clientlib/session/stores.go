@@ -201,7 +201,7 @@ func (s *TrustStorePinStore) SetPin(server string, userID string, fingerprint st
 		return nil
 	}
 
-	return clientcore.SaveTrustStore(s.path, ts)
+	return clientcore.SaveTrustStore(nil, s.path, ts)
 }
 
 func (s *TrustStorePinStore) DeletePin(server string, userID string) error {
@@ -220,5 +220,5 @@ func (s *TrustStorePinStore) DeletePin(server string, userID string) error {
 	}
 	delete(ts.Entries, key)
 
-	return clientcore.SaveTrustStore(s.path, ts)
+	return clientcore.SaveTrustStore(nil, s.path, ts)
 }

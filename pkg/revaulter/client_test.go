@@ -766,7 +766,7 @@ func TestUserIDFromTrustStore(t *testing.T) {
 			},
 		}
 		otherPath := filepath.Join(t.TempDir(), "trust.json")
-		err := clientcore.SaveTrustStore(otherPath, ts)
+		err := clientcore.SaveTrustStore(nil, otherPath, ts)
 		require.NoError(t, err)
 
 		client, err := newClient(t, otherPath, "")
@@ -779,7 +779,7 @@ func TestUserIDFromTrustStore(t *testing.T) {
 		ts, err := clientcore.LoadTrustStore(path)
 		require.NoError(t, err)
 		ts.Entries[clientcore.TrustStoreKey(srv.URL, "user-2")] = clientcore.TrustStoreEntry{Fingerprint: srv.AnchorFingerprint()}
-		err = clientcore.SaveTrustStore(path, ts)
+		err = clientcore.SaveTrustStore(nil, path, ts)
 		require.NoError(t, err)
 
 		_, err = newClient(t, path, "")

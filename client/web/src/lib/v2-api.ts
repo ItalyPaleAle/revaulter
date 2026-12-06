@@ -450,14 +450,26 @@ export async function v2DeleteSigningKey(id: string) {
     return res.data
 }
 
-/** Lists audit events for the currently signed-in user with cursor-based pagination */
-export async function v2AuditEvents(args: { cursor?: string; eventType?: string } = {}) {
+/**
+ * Lists audit events for the currently signed-in user with cursor-based pagination
+ * Events of any of the given eventTypes are returned, and an empty or missing list returns events of every type
+ * since and until are inclusive bounds in milliseconds since the Unix epoch, and are sent to the server with second precision
+ */
+export async function v2AuditEvents(
+    args: { cursor?: string; eventTypes?: string[]; since?: number | null; until?: number | null } = {}
+) {
     const params = new URLSearchParams()
     if (args.cursor) {
         params.set('cursor', args.cursor)
     }
-    if (args.eventType) {
-        params.set('eventType', args.eventType)
+    for (const eventType of args.eventTypes ?? []) {
+        params.append('eventType', eventType)
+    }
+    if (args.since !== undefined && args.since !== null) {
+        params.set('since', String(Math.floor(args.since / 1000)))
+    }
+    if (args.until !== undefined && args.until !== null) {
+        params.set('until', String(Math.floor(args.until / 1000)))
     }
     const qs = params.toString()
 

@@ -117,6 +117,12 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         expect(closedUrl.hash).toBe('#/')
         await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
 
+        // The logo also closes Settings
+        await openSettings(page)
+        await page.getByRole('button', { name: 'Back to pending approvals' }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/')
+        await expect(page.getByRole('heading', { name: 'Pending approvals' })).toBeVisible()
+
         // Browser Back from /#/settings/user also returns to /#/ and closes Settings
         await openSettings(page)
         expect(new URL(page.url()).hash).toBe('#/settings/user')
@@ -546,6 +552,150 @@ test('legacy unpublished signing key without possession proof sends a fresh proo
         await expect(page.getByText('Signing key "legacy-unpub" published.')).toBeVisible()
     } finally {
         await page.unrouteAll({ behavior: 'ignoreErrors' })
+        await auth.passkey.dispose()
+    }
+})
+
+test('audit log can be filtered by event type', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Audit User')
+
+    try {
+        await openSettingsTab(page, 'Audit logs')
+
+        const registerLabel = 'auth › register finish'
+        const rows = page.getByRole('region').getByRole('listitem')
+        const registerRows = rows.filter({ hasText: registerLabel })
+        const otherRows = rows.filter({ hasNotText: registerLabel })
+        await expect(registerRows.first()).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+
+        // Every event type is selected by default
+        await page.getByRole('button', { name: 'Event: All events' }).click()
+        const panel = page.getByRole('group', { name: 'Event' })
+        const checkboxes = panel.getByRole('checkbox')
+        await expect(checkboxes.first()).toBeVisible()
+        await expect(panel.getByRole('checkbox', { checked: false })).toHaveCount(0)
+
+        // "Only" shows up on hover, and leaves just that event type selected
+        const registerOption = panel.getByRole('listitem').filter({ hasText: registerLabel })
+        await registerOption.hover()
+        await registerOption.getByRole('button', { name: `Select only ${registerLabel}` }).click()
+        await expect(page.getByRole('button', { name: `Event: ${registerLabel}` })).toBeVisible()
+        await expect(panel.getByRole('checkbox', { checked: true })).toHaveCount(1)
+        await expect(registerOption.getByRole('checkbox')).toBeChecked()
+        await expect(registerRows.first()).toBeVisible()
+        await expect(otherRows).toHaveCount(0)
+
+        // On the only selected event type, the same button selects everything again
+        await registerOption.getByRole('button', { name: 'Select all' }).click()
+        await expect(page.getByRole('button', { name: 'Event: All events' })).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+        await expect(registerRows.first()).toBeVisible()
+
+        // Unchecking an event type hides its events
+        await registerOption.getByRole('checkbox').uncheck()
+        const total = await checkboxes.count()
+        await expect(page.getByRole('button', { name: `Event: ${total - 1} selected` })).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+        await expect(registerRows).toHaveCount(0)
+
+        // With nothing selected, there's nothing to list
+        await registerOption.hover()
+        await registerOption.getByRole('button', { name: `Select only ${registerLabel}` }).click()
+        await registerOption.getByRole('checkbox').uncheck()
+        await expect(page.getByRole('button', { name: 'Event: No events' })).toBeVisible()
+        await expect(page.getByText('Select at least one event type to see audit events.')).toBeVisible()
+        await expect(rows).toHaveCount(0)
+
+        // Escape closes the dropdown and moves focus back to its button
+        await page.keyboard.press('Escape')
+        await expect(panel).toBeHidden()
+        await expect(page.getByRole('button', { name: 'Event: No events' })).toBeFocused()
+
+        // Clicking outside closes it too
+        await page.getByRole('button', { name: 'Event: No events' }).click()
+        await expect(panel).toBeVisible()
+        await page.getByText('Recent actions performed on your account.').click()
+        await expect(panel).toBeHidden()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('audit log can be filtered by date range', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Audit Range User')
+
+    // Returns the local date offset days from today, in the format of <input type="date">
+    const localDate = (offset) =>
+        page.evaluate((o) => {
+            const d = new Date()
+            d.setDate(d.getDate() + o)
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+        }, offset)
+
+    try {
+        await openSettingsTab(page, 'Audit logs')
+        const rows = page.getByRole('region').getByRole('listitem')
+        await expect(rows.first()).toBeVisible()
+
+        // Presets replace the selection right away
+        await page.getByRole('button', { name: 'Date range: Last 30 days' }).click()
+        await page.getByRole('button', { name: 'Last 30 minutes', exact: true }).click()
+        await expect(page.getByRole('button', { name: 'Date range: Last 30 minutes' })).toBeVisible()
+        await expect(rows.first()).toBeVisible()
+
+        // The custom range form starts from the current selection
+        await page.getByRole('button', { name: 'Choose a custom date range' }).click()
+        const panel = page.getByRole('group', { name: 'Date range: custom range' })
+        const today = await localDate(0)
+        await expect(panel.getByLabel('End date')).toHaveValue(today)
+
+        // A range that ended before the account was created has no events
+        const yesterday = await localDate(-1)
+        await panel.getByLabel('Start date').fill(yesterday)
+        await panel.getByLabel('Start time').fill('00:00')
+        await panel.getByLabel('End date').fill(yesterday)
+        await panel.getByLabel('End time').fill('01:00')
+        await panel.getByRole('button', { name: /^Apply/ }).click()
+        await expect(panel).toBeHidden()
+        await expect(page.getByRole('button', { name: /^Date range: (?!Last)/ })).toBeVisible()
+        await expect(page.getByText('No audit events found.')).toBeVisible()
+
+        // Ranges that end before they start, or start too long ago, can't be applied
+        await page.getByRole('button', { name: 'Choose a custom date range' }).click()
+        await panel.getByLabel('Start time').fill('02:00')
+        await expect(panel.getByText('The start must be before the end.')).toBeVisible()
+        await expect(panel.getByRole('button', { name: /^Apply/ })).toBeDisabled()
+        await panel.getByLabel('Start date').fill(await localDate(-40))
+        await expect(panel.getByText("The start can't be more than 31 days ago.")).toBeVisible()
+        await expect(panel.getByRole('button', { name: /^Apply/ })).toBeDisabled()
+
+        // Clicking a day in the calendar selects the whole day
+        await panel.locator('[aria-current="date"]').click()
+        await expect(panel.getByLabel('Start date')).toHaveValue(today)
+        await expect(panel.getByLabel('Start time')).toHaveValue('00:00')
+        await expect(panel.getByLabel('End date')).toHaveValue(today)
+        await expect(panel.getByLabel('End time')).toHaveValue('23:59')
+
+        // Pressing Enter in a field applies the range
+        await panel.getByLabel('End time').press('Enter')
+        await expect(panel).toBeHidden()
+        await expect(rows.first()).toBeVisible()
+
+        // The calendar doesn't go past the current month, or back further than the allowed range
+        await page.getByRole('button', { name: 'Choose a custom date range' }).click()
+        await expect(panel.getByRole('button', { name: 'Next month' })).toBeDisabled()
+        const previousMonth = panel.getByRole('button', { name: 'Previous month' })
+        for (let i = 0; i < 3 && (await previousMonth.isEnabled()); i++) {
+            await previousMonth.click()
+        }
+        await expect(previousMonth).toBeDisabled()
+
+        // Escape closes the panel and moves focus back to the calendar button
+        await page.keyboard.press('Escape')
+        await expect(panel).toBeHidden()
+        await expect(page.getByRole('button', { name: 'Choose a custom date range' })).toBeFocused()
+    } finally {
         await auth.passkey.dispose()
     }
 })

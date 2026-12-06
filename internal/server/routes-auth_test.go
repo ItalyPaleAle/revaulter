@@ -106,7 +106,7 @@ func TestServerV2SignupFlow(t *testing.T) {
 	assert.EqualValues(t, 1, creds[0].SignCount, "the sign count from the sign-in before finalize must be kept")
 
 	for _, eventType := range []db.EventType{db.AuditAuthRegisterFinish, db.AuditAuthLoginFinish, db.AuditAuthFinalizeSignup} {
-		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventType: eventType}, 10, "")
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventTypes: []db.EventType{eventType}}, 10, "")
 		require.NoError(t, err)
 		assert.Len(t, events, 1, "audit events of type %s", eventType)
 	}

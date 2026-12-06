@@ -20,12 +20,12 @@ export const defaultSettingsTab: SettingsTab = 'user'
 export const settingsTabSections: SettingsTabMeta[][] = [
     [
         { id: 'user', label: 'User', icon: 'user' },
-        { id: 'credentials', label: 'Credentials', icon: 'shield' },
+        { id: 'credentials', label: 'Credentials', icon: 'fingerprint' },
         { id: 'password', label: 'Password', icon: 'lock-closed' },
     ],
-    [{ id: 'signing-keys', label: 'Signing keys', icon: 'lock-keyhole' }],
+    [{ id: 'signing-keys', label: 'Signing keys', icon: 'key-round' }],
     [
-        { id: 'request-auth', label: 'Request auth', icon: 'key-round' },
+        { id: 'request-auth', label: 'Request auth', icon: 'lock-keyhole' },
         { id: 'firewall', label: 'Firewall', icon: 'brick-wall-shield' },
     ],
     [{ id: 'audit-logs', label: 'Audit logs', icon: 'scroll-text' }],

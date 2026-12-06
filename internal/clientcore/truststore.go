@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -124,7 +125,12 @@ func LoadTrustStore(path string) (*TrustStore, error) {
 }
 
 // SaveTrustStore writes the trust store to disk with 0600 permissions
-func SaveTrustStore(path string, ts *TrustStore) error {
+// Warnings go to log, or to the default logger if log is nil
+func SaveTrustStore(log *slog.Logger, path string, ts *TrustStore) error {
+	if log == nil {
+		log = slog.Default()
+	}
+
 	// Create the directory with 0700 if missing
 	dir := filepath.Dir(path)
 	err := os.MkdirAll(dir, 0o700)
@@ -132,11 +138,21 @@ func SaveTrustStore(path string, ts *TrustStore) error {
 		return fmt.Errorf("failed to create trust store dir %q: %w", dir, err)
 	}
 
-	// os.MkdirAll only applies the permission bits to directories it newly creates
-	// Explicitly chmod the leaf dir so an already-existing directory with looser perms gets tightened
-	err = os.Chmod(dir, 0o700)
+	// os.MkdirAll only applies the permission bits to directories it newly creates, so tighten the leaf dir if it already existed with other perms
+	info, err := os.Stat(dir)
 	if err != nil {
-		return fmt.Errorf("failed to tighten trust store dir %q permissions: %w", dir, err)
+		return fmt.Errorf("failed to check trust store dir %q: %w", dir, err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		err = os.Chmod(dir, 0o700)
+		if err != nil {
+			// Log the error but don't return
+			log.Warn("Failed to set the permissions of the trust store directory to 0700",
+				slog.String("dir", dir),
+				slog.String("mode", fmt.Sprintf("%04o", info.Mode().Perm())),
+				slog.Any("error", err),
+			)
+		}
 	}
 
 	b, err := json.MarshalIndent(ts, "", "  ")

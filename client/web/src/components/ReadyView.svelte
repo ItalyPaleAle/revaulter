@@ -266,12 +266,24 @@ async function closeSettingsPage() {
     <!-- Header -->
     <div class={`${settingsPageOpen ? 'mb-6 items-center' : 'mb-10 items-start'} flex justify-between gap-4`}>
         <div>
-            <h1 class={`${settingsPageOpen ? '' : 'mb-4 '}inline-flex items-center gap-2.5`}>
-                <Logo size={38} />
-                <span class="text-lg sm:text-3xl font-semibold leading-tigh tracking-tight text-neutral-950 dark:text-neutral-50">
+            <div class={`${settingsPageOpen ? '' : 'mb-4 '}inline-flex items-center gap-2.5`}>
+                {#if settingsPageOpen}
+                    <!-- The logo leads back to the list, like the close button -->
+                    <Button
+                        variant="unstyled"
+                        size="none"
+                        ariaLabel="Back to pending approvals"
+                        onclick={() => void closeSettingsPage()}
+                    >
+                        <Logo size={38} />
+                    </Button>
+                {:else}
+                    <Logo size={38} />
+                {/if}
+                <h1 class="text-lg sm:text-3xl font-semibold leading-tigh tracking-tight text-neutral-950 dark:text-neutral-50">
                     {settingsPageOpen ? 'Settings' : 'Pending approvals'}
-                </span>
-            </h1>
+                </h1>
+            </div>
             {#if !settingsPageOpen}
                 <p class="text-sm text-neutral-500 dark:text-neutral-400">
                     Review inbound encrypt, decrypt, and signing requests for

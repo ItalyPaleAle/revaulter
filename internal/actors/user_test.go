@@ -923,7 +923,7 @@ func waitForResult(t *testing.T, user UserClient, state string, waiter string) (
 func auditEvents(t *testing.T, h *Host, userID string, eventType db.EventType) []db.AuditEvent {
 	t.Helper()
 
-	events, _, err := h.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventType: eventType}, 100, "")
+	events, _, err := h.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventTypes: []db.EventType{eventType}}, 100, "")
 	require.NoError(t, err)
 
 	return events
