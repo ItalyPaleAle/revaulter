@@ -547,3 +547,69 @@ test('legacy unpublished signing key without possession proof sends a fresh proo
         await auth.passkey.dispose()
     }
 })
+
+test('audit log can be filtered by event type', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Audit User')
+
+    try {
+        await openSettingsTab(page, 'Audit logs')
+
+        const registerLabel = 'auth › register finish'
+        const rows = page.getByRole('region').getByRole('listitem')
+        const registerRows = rows.filter({ hasText: registerLabel })
+        const otherRows = rows.filter({ hasNotText: registerLabel })
+        await expect(registerRows.first()).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+
+        // Every event type is selected by default
+        await page.getByRole('button', { name: 'Event: All events' }).click()
+        const panel = page.getByRole('group', { name: 'Event' })
+        const checkboxes = panel.getByRole('checkbox')
+        await expect(checkboxes.first()).toBeVisible()
+        await expect(panel.getByRole('checkbox', { checked: false })).toHaveCount(0)
+
+        // "Only" shows up on hover, and leaves just that event type selected
+        const registerOption = panel.getByRole('listitem').filter({ hasText: registerLabel })
+        await registerOption.hover()
+        await registerOption.getByRole('button', { name: `Select only ${registerLabel}` }).click()
+        await expect(page.getByRole('button', { name: `Event: ${registerLabel}` })).toBeVisible()
+        await expect(panel.getByRole('checkbox', { checked: true })).toHaveCount(1)
+        await expect(registerOption.getByRole('checkbox')).toBeChecked()
+        await expect(registerRows.first()).toBeVisible()
+        await expect(otherRows).toHaveCount(0)
+
+        // On the only selected event type, the same button selects everything again
+        await registerOption.getByRole('button', { name: 'Select all' }).click()
+        await expect(page.getByRole('button', { name: 'Event: All events' })).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+        await expect(registerRows.first()).toBeVisible()
+
+        // Unchecking an event type hides its events
+        await registerOption.getByRole('checkbox').uncheck()
+        const total = await checkboxes.count()
+        await expect(page.getByRole('button', { name: `Event: ${total - 1} selected` })).toBeVisible()
+        await expect(otherRows.first()).toBeVisible()
+        await expect(registerRows).toHaveCount(0)
+
+        // With nothing selected, there's nothing to list
+        await registerOption.hover()
+        await registerOption.getByRole('button', { name: `Select only ${registerLabel}` }).click()
+        await registerOption.getByRole('checkbox').uncheck()
+        await expect(page.getByRole('button', { name: 'Event: No events' })).toBeVisible()
+        await expect(page.getByText('Select at least one event type to see audit events.')).toBeVisible()
+        await expect(rows).toHaveCount(0)
+
+        // Escape closes the dropdown and moves focus back to its button
+        await page.keyboard.press('Escape')
+        await expect(panel).toBeHidden()
+        await expect(page.getByRole('button', { name: 'Event: No events' })).toBeFocused()
+
+        // Clicking outside closes it too
+        await page.getByRole('button', { name: 'Event: No events' }).click()
+        await expect(panel).toBeVisible()
+        await page.getByText('Recent actions performed on your account.').click()
+        await expect(panel).toBeHidden()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})

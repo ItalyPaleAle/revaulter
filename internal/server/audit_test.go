@@ -18,7 +18,7 @@ import (
 
 func auditByType(t *testing.T, srv *Server, userID string, eventType db.EventType) []db.AuditEvent {
 	t.Helper()
-	out, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventType: eventType}, 50, "")
+	out, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventTypes: []db.EventType{eventType}}, 50, "")
 	require.NoError(t, err)
 	return out
 }
@@ -89,6 +89,14 @@ func TestAuditEventsRouteFiltersEventType(t *testing.T) {
 	require.NotNil(t, out.Events[0].ActorUserID)
 	require.Equal(t, alice.ID, *out.Events[0].ActorUserID)
 
+	// eventType can be repeated to match any of several event types, and duplicates are ignored
+	//nolint:bodyclose
+	res, out = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?eventType=auth.login_finish&eventType=auth.logout&eventType=auth.logout")
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Len(t, out.Events, 2)
+	require.Equal(t, db.AuditAuthLogout, out.Events[0].EventType)
+	require.Equal(t, db.AuditAuthLoginFinish, out.Events[1].EventType)
+
 	//nolint:bodyclose
 	res, out = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events")
 	require.Equal(t, http.StatusOK, res.StatusCode)
@@ -108,6 +116,11 @@ func TestAuditEventsRouteRejectsInvalidFilters(t *testing.T) {
 
 	//nolint:bodyclose
 	res, _ := doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?eventType=nope")
+	require.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+	// One invalid value among valid ones rejects the request
+	//nolint:bodyclose
+	res, _ = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?eventType=auth.login_finish&eventType=nope")
 	require.Equal(t, http.StatusBadRequest, res.StatusCode)
 
 	//nolint:bodyclose
@@ -294,7 +307,7 @@ func TestAuditLoginFinishFailureWritesRow(t *testing.T) {
 	require.NotEqual(t, http.StatusOK, res.StatusCode)
 
 	// Failure rows have no actor, so query by event_type only and filter for the failure outcome
-	all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventType: db.AuditAuthLoginFinish}, 10, "")
+	all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventTypes: []db.EventType{db.AuditAuthLoginFinish}}, 10, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, all)
 	var sawFailure bool

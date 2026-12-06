@@ -2037,7 +2037,7 @@ func TestServerV2AuthSetPubkeyBundle(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.EqualValues(t, protocolv2.PubkeyBundleVersion, out["pubkeyBundleVersion"])
 
-		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: user.ID, EventType: db.AuditAuthPubkeyBundleSet}, 10, "")
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: user.ID, EventTypes: []db.EventType{db.AuditAuthPubkeyBundleSet}}, 10, "")
 		require.NoError(t, err)
 		require.Len(t, events, 1)
 	})

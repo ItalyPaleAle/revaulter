@@ -154,7 +154,7 @@ func testStoredCredentialJSON(t *testing.T, pk *testPasskey) string {
 func deniedReauthReasons(t *testing.T, srv *Server, userID string, eventType db.EventType) []string {
 	t.Helper()
 
-	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventType: eventType}, 100, "")
+	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: userID, EventTypes: []db.EventType{eventType}}, 100, "")
 	require.NoError(t, err)
 
 	var reasons []string
@@ -314,7 +314,7 @@ func TestServerV2ReauthVerification(t *testing.T) {
 	})
 
 	t.Run("the audit event records the passkey that confirmed the action", func(t *testing.T) {
-		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.user.ID, EventType: db.AuditAuthAllowedIPsChange}, 100, "")
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.user.ID, EventTypes: []db.EventType{db.AuditAuthAllowedIPsChange}}, 100, "")
 		require.NoError(t, err)
 
 		var found bool

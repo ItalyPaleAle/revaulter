@@ -165,7 +165,7 @@ func TestServerRequestOIDCAuthentication(t *testing.T) {
 		assert.Equal(t, subject, rec.OIDCSubject)
 
 		// The audit log records the method and the verified claims
-		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: bob.ID, EventType: db.AuditRequestCreate}, 10, "")
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: bob.ID, EventTypes: []db.EventType{db.AuditRequestCreate}}, 10, "")
 		require.NoError(t, err)
 		require.Len(t, events, 1)
 		require.Equal(t, db.AuditAuthMethodRequestOIDC, events[0].AuthMethod)
@@ -290,7 +290,7 @@ func TestServerRequestOIDCLongClaims(t *testing.T) {
 	res, body := doRequestCredentialJSON(t, client, http.MethodPost, "encrypt", "Bearer "+token, alice.ID, newTestCreateBody(t))
 	require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 
-	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventType: db.AuditRequestCreate}, 10, "")
+	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventTypes: []db.EventType{db.AuditRequestCreate}}, 10, "")
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	var metadata map[string]any
@@ -547,11 +547,11 @@ func TestServerRequestOIDCSettingsRoutes(t *testing.T) {
 
 	// Every change is audited
 	for _, eventType := range []db.EventType{db.AuditAuthOIDCIssuerAdd, db.AuditAuthOIDCIssuerDelete} {
-		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventType: eventType}, 10, "")
+		events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventTypes: []db.EventType{eventType}}, 10, "")
 		require.NoError(t, err)
 		require.Len(t, events, 1, "event %s", eventType)
 	}
-	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventType: db.AuditAuthRequestAuthMethods}, 10, "")
+	events, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{UserID: alice.ID, EventTypes: []db.EventType{db.AuditAuthRequestAuthMethods}}, 10, "")
 	require.NoError(t, err)
 	require.Len(t, events, 2)
 }

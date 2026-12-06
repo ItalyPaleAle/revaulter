@@ -4,6 +4,7 @@ import { SvelteSet } from 'svelte/reactivity'
 
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
+import MultiSelectDropdown from '$components/MultiSelectDropdown.svelte'
 
 import { v2AuditEvents } from '$lib/v2-api'
 import type { V2AuditEvent } from '$lib/v2-types'
@@ -27,7 +28,6 @@ let auditLoading = $state(false)
 let auditHasMore = $state(false)
 let auditError = $state<string | null>(null)
 let loaded = $state(false)
-let selectedEventType = $state('')
 let copiedId = $state<string | null>(null)
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null
 const expandedIds = new SvelteSet<string>()
@@ -83,6 +83,17 @@ const eventTypeOptions = [
     'signing_key.auto_store',
 ]
 
+const eventTypeDropdownOptions = eventTypeOptions.map((eventType) => ({
+    value: eventType,
+    label: eventTypeLabel(eventType),
+}))
+
+// Every event type is selected by default
+let selectedEventTypes = $state<string[]>([...eventTypeOptions])
+
+// Incremented when the filter changes, so responses for a previous filter are discarded
+let loadGeneration = 0
+
 // Labels for the metadata keys the server records
 // Keys not listed here are humanized from their camelCase name
 const metadataLabels: Record<string, string> = {
@@ -120,10 +131,16 @@ $effect(() => {
 })
 
 async function loadAuditEvents(cursor?: string) {
+    const generation = loadGeneration
     auditLoading = true
     auditError = null
     try {
-        const res = await v2AuditEvents({ cursor, eventType: selectedEventType })
+        // With every event type selected, ask for all events, which also includes types this client doesn't know about
+        const eventTypes = selectedEventTypes.length === eventTypeOptions.length ? [] : selectedEventTypes
+        const res = await v2AuditEvents({ cursor, eventTypes })
+        if (generation !== loadGeneration) {
+            return
+        }
         if (cursor) {
             auditEvents = [...auditEvents, ...res.events]
         } else {
@@ -132,19 +149,32 @@ async function loadAuditEvents(cursor?: string) {
         auditCursor = res.nextCursor
         auditHasMore = res.nextCursor !== ''
     } catch (err) {
+        if (generation !== loadGeneration) {
+            return
+        }
         auditError = err instanceof Error ? err.message : String(err)
     } finally {
-        auditLoading = false
+        if (generation === loadGeneration) {
+            auditLoading = false
+        }
     }
 }
 
-function handleEventTypeChange(event: Event) {
-    const target = event.target as HTMLSelectElement
-    selectedEventType = target.value
+function handleEventTypesChange(next: string[]) {
+    selectedEventTypes = next
+    loadGeneration++
     auditEvents = []
     auditCursor = ''
     auditHasMore = false
+    auditError = null
     expandedIds.clear()
+
+    // With nothing selected there's nothing to load
+    if (next.length === 0) {
+        auditLoading = false
+        return
+    }
+
     void loadAuditEvents()
 }
 
@@ -420,20 +450,14 @@ function metadataRows(entry: V2AuditEvent): MetadataRow[] {
     </div>
 
     <div class="flex flex-wrap items-end gap-3">
-        <label class="flex min-w-56 flex-col gap-1.5 text-xs font-medium text-neutral-600 dark:text-neutral-300">
-            Event
-            <select
-                class="h-9 rounded-lg border border-neutral-300 bg-white px-3 text-[13px] coarse:text-base text-neutral-900 outline-none transition focus:border-neutral-900 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50 dark:focus:border-neutral-300 dark:focus:ring-neutral-800"
-                value={selectedEventType}
-                onchange={handleEventTypeChange}
-                disabled={auditLoading}
-            >
-                <option value="">All events</option>
-                {#each eventTypeOptions as eventType}
-                    <option value={eventType}>{eventTypeLabel(eventType)}</option>
-                {/each}
-            </select>
-        </label>
+        <MultiSelectDropdown
+            label="Event"
+            options={eventTypeDropdownOptions}
+            selected={selectedEventTypes}
+            allLabel="All events"
+            noneLabel="No events"
+            onchange={handleEventTypesChange}
+        />
     </div>
 
     {#if auditError}
@@ -442,7 +466,11 @@ function metadataRows(entry: V2AuditEvent): MetadataRow[] {
         </div>
     {/if}
 
-    {#if auditEvents.length === 0 && !auditLoading}
+    {#if selectedEventTypes.length === 0}
+        <div class="rounded-lg border border-dashed border-neutral-300 bg-white px-6 py-8 text-center text-sm text-neutral-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400">
+            Select at least one event type to see audit events.
+        </div>
+    {:else if auditEvents.length === 0 && !auditLoading}
         <div class="rounded-lg border border-dashed border-neutral-300 bg-white px-6 py-8 text-center text-sm text-neutral-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-400">
             No audit events found.
         </div>

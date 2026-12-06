@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 
@@ -44,21 +45,19 @@ func (s *Server) RouteV2APIAuditEvents(c *gin.Context) {
 	// Parse cursor from query params
 	cursor := c.Query("cursor")
 
-	var eventType db.EventType
-	if c.Query("eventType") != "" {
-		eventType = db.EventType(c.Query("eventType"))
-		if !eventType.Valid() {
-			AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid eventType"))
-			return
-		}
+	// eventType can be repeated to match any of several event types (duplicates are dropped)
+	eventTypes, err := parseAuditEventTypes(c.QueryArray("eventType"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid eventType"))
+		return
 	}
 
 	// Query the audit store with a filter scoped to the authenticated user
 	store := s.db.AuditStore()
 	events, nextCursor, err := store.List(c.Request.Context(),
 		db.AuditFilter{
-			UserID:    userID,
-			EventType: eventType,
+			UserID:     userID,
+			EventTypes: eventTypes,
 		},
 		50, cursor,
 	)
@@ -96,4 +95,25 @@ func (s *Server) RouteV2APIAuditEvents(c *gin.Context) {
 		Events:     out,
 		NextCursor: nextCursor,
 	})
+}
+
+// parseAuditEventTypes validates the eventType query values and removes duplicates
+// Empty values are ignored, so an empty list means no event-type filter
+func parseAuditEventTypes(values []string) ([]db.EventType, error) {
+	out := make([]db.EventType, 0, len(values))
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+
+		et := db.EventType(v)
+		if !et.Valid() {
+			return nil, db.ErrAuditInvalidEventType
+		}
+		if !slices.Contains(out, et) {
+			out = append(out, et)
+		}
+	}
+
+	return out, nil
 }

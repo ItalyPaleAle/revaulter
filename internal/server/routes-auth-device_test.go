@@ -199,7 +199,7 @@ func TestServerV2DeviceLogin(t *testing.T) {
 
 	t.Run("failures are audited", func(t *testing.T) {
 		// Failure rows have no actor, so query by event type only
-		all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventType: db.AuditAuthDeviceLoginFinish}, 50, "")
+		all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventTypes: []db.EventType{db.AuditAuthDeviceLoginFinish}}, 50, "")
 		require.NoError(t, err)
 
 		var unattributed, attributed int

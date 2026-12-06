@@ -84,10 +84,25 @@ func TestAuditStoreInsertAndRead(t *testing.T) {
 			require.JSONEq(t, `{"flow":"webauthn"}`, string(list[1].Metadata))
 
 			// Filter by event type
-			filtered, _, err := store.List(ctx, AuditFilter{UserID: actor, EventType: AuditAuthLoginFinish}, 10, "")
+			filtered, _, err := store.List(ctx, AuditFilter{UserID: actor, EventTypes: []EventType{AuditAuthLoginFinish}}, 10, "")
 			require.NoError(t, err)
 			require.Len(t, filtered, 1)
 			require.Equal(t, AuditAuthLoginFinish, filtered[0].EventType)
+
+			// Filter by several event types, which matches events of any of them
+			filtered, _, err = store.List(ctx, AuditFilter{UserID: actor, EventTypes: []EventType{AuditAuthLoginFinish, AuditAuthRequestKeyRegen}}, 10, "")
+			require.NoError(t, err)
+			require.Len(t, filtered, 2)
+
+			// The logout event belongs to the other actor, so only the login matches
+			filtered, _, err = store.List(ctx, AuditFilter{UserID: actor, EventTypes: []EventType{AuditAuthLogout, AuditAuthLoginFinish}}, 10, "")
+			require.NoError(t, err)
+			require.Len(t, filtered, 1)
+			require.Equal(t, AuditAuthLoginFinish, filtered[0].EventType)
+
+			// A single invalid event type rejects the whole filter
+			_, _, err = store.List(ctx, AuditFilter{UserID: actor, EventTypes: []EventType{AuditAuthLoginFinish, "nope"}}, 10, "")
+			require.ErrorIs(t, err, ErrAuditInvalidEventType)
 
 			return nil, nil
 		})
@@ -453,11 +468,11 @@ func TestAuditStoreListUserFilterIncludesTargetedEvents(t *testing.T) {
 				require.True(t, (e.ActorUserID != nil && *e.ActorUserID == alice) || (e.TargetUserID != nil && *e.TargetUserID == alice))
 			}
 
-			logins, cursor, lErr := store.List(ctx, AuditFilter{UserID: alice, EventType: AuditAuthLoginFinish}, 1, "")
+			logins, cursor, lErr := store.List(ctx, AuditFilter{UserID: alice, EventTypes: []EventType{AuditAuthLoginFinish}}, 1, "")
 			require.NoError(t, lErr)
 			require.Len(t, logins, 1)
 			require.NotEmpty(t, cursor)
-			more, _, lErr := store.List(ctx, AuditFilter{UserID: alice, EventType: AuditAuthLoginFinish}, 10, cursor)
+			more, _, lErr := store.List(ctx, AuditFilter{UserID: alice, EventTypes: []EventType{AuditAuthLoginFinish}}, 10, cursor)
 			require.NoError(t, lErr)
 			require.Len(t, more, 1)
 			require.NotEqual(t, logins[0].ID, more[0].ID)

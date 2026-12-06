@@ -69,7 +69,7 @@ func TestServerV2FailedLoginsAreShownToTheUser(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, res.StatusCode, res.Body)
 	require.Len(t, failures(t), 2)
 
-	all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventType: db.AuditAuthLoginFinish}, 100, "")
+	all, _, err := srv.db.AuditStore().List(t.Context(), db.AuditFilter{EventTypes: []db.EventType{db.AuditAuthLoginFinish}}, 100, "")
 	require.NoError(t, err)
 	var anonymous int
 	for _, e := range all {
