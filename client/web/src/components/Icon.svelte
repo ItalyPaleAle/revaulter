@@ -217,6 +217,25 @@ const { icon, title, size = '12' }: Props = $props()
         <IconContainer {title} {size}>
             <path d="m6 9 6 6 6-6" />
         </IconContainer>
+    {:else if icon == 'chevron-left'}
+        <IconContainer {title} {size}>
+            <path d="m15 18-6-6 6-6" />
+        </IconContainer>
+    {:else if icon == 'chevron-right'}
+        <IconContainer {title} {size}>
+            <path d="m9 18 6-6-6-6" />
+        </IconContainer>
+    {:else if icon == 'funnel'}
+        <IconContainer {title} {size}>
+            <path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" />
+        </IconContainer>
+    {:else if icon == 'calendar'}
+        <IconContainer {title} {size}>
+            <path d="M8 2v4" />
+            <path d="M16 2v4" />
+            <rect width="18" height="18" x="3" y="4" rx="2" />
+            <path d="M3 10h18" />
+        </IconContainer>
     {:else if icon == 'loader'}
         <IconContainer {title} {size}>
             <path d="M21 12a9 9 0 1 1-6.219-8.56" />

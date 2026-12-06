@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/italypaleale/revaulter/internal/db"
+	"github.com/italypaleale/revaulter/internal/utils"
 )
 
 type v2AuditEventResponse struct {
@@ -52,12 +53,30 @@ func (s *Server) RouteV2APIAuditEvents(c *gin.Context) {
 		return
 	}
 
+	// since and until bound the time range, as Unix timestamps in seconds, and both are inclusive
+	sinceUnix, err := utils.ParseOptionalUnixTime(c.Query("since"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid since"))
+		return
+	}
+	untilUnix, err := utils.ParseOptionalUnixTime(c.Query("until"))
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "invalid until"))
+		return
+	}
+	if sinceUnix > 0 && untilUnix > 0 && sinceUnix > untilUnix {
+		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "since must not be after until"))
+		return
+	}
+
 	// Query the audit store with a filter scoped to the authenticated user
 	store := s.db.AuditStore()
 	events, nextCursor, err := store.List(c.Request.Context(),
 		db.AuditFilter{
 			UserID:     userID,
 			EventTypes: eventTypes,
+			SinceUnix:  sinceUnix,
+			UntilUnix:  untilUnix,
 		},
 		50, cursor,
 	)

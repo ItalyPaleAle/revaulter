@@ -6,6 +6,7 @@ interface Props {
     ariaCurrent?: 'page' | 'step' | 'location' | 'date' | 'time' | 'true'
     ariaExpanded?: boolean
     ariaLabel?: string
+    ariaPressed?: boolean
     children?: Snippet
     class?: string
     disabled?: boolean
@@ -23,6 +24,7 @@ let {
     ariaCurrent,
     ariaExpanded,
     ariaLabel,
+    ariaPressed,
     children,
     class: className = '',
     disabled = false,
@@ -84,6 +86,7 @@ function widthClass(value: typeof width) {
     aria-current={ariaCurrent}
     aria-expanded={ariaExpanded}
     aria-label={ariaLabel}
+    aria-pressed={ariaPressed}
     class={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg font-medium transition duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/70 dark:focus-visible:ring-neutral-500/70 disabled:cursor-not-allowed disabled:opacity-50 ${variantClass(variant)} ${sizeClass(size)} ${widthClass(width)} ${className}`}
     onclick={onclick}
 >

@@ -11,9 +11,13 @@ import { tick } from 'svelte'
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 
+import { listenForDismiss } from '$lib/dismiss'
+
 interface Props {
-    // Name of what's being filtered, shown on the button before the current selection
+    // Name of what's being filtered, used in the button's accessible name, and shown before the current selection when there's no icon
     label: string
+    // Name of an icon shown at the start of the button, in place of the label
+    icon?: string
     options: MultiSelectOption[]
     // Values of the selected options
     // The component doesn't change it: it reports the new selection with onchange
@@ -26,7 +30,16 @@ interface Props {
     onchange: (selected: string[]) => void
 }
 
-let { label, options, selected, allLabel = 'All', noneLabel = 'None', disabled = false, onchange }: Props = $props()
+let {
+    label,
+    icon,
+    options,
+    selected,
+    allLabel = 'All',
+    noneLabel = 'None',
+    disabled = false,
+    onchange,
+}: Props = $props()
 
 const panelId = $props.id()
 
@@ -49,30 +62,17 @@ let summary = $derived.by(() => {
 })
 
 // While open, close on a pointer down outside the dropdown, or on Escape
-// Escape is handled on the document because Safari doesn't focus checkboxes and buttons on click, so focus may not be inside the dropdown
 $effect(() => {
-    if (!open) {
+    if (!open || !root) {
         return
     }
 
-    const handlePointerDown = (event: PointerEvent) => {
-        if (root && !root.contains(event.target as Node)) {
+    return listenForDismiss(root, {
+        onOutside: () => {
             open = false
-        }
-    }
-    const handleKeydown = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') {
-            event.preventDefault()
-            void close()
-        }
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleKeydown)
-
-    return () => {
-        document.removeEventListener('pointerdown', handlePointerDown)
-        document.removeEventListener('keydown', handleKeydown)
-    }
+        },
+        onEscape: () => void close(),
+    })
 })
 
 // Reports a selection in the order of the options, regardless of the order the user clicked them in
@@ -117,8 +117,9 @@ function handleFocusOut(event: FocusEvent) {
 <div class="relative inline-block" bind:this={root} onfocusout={handleFocusOut}>
     <Button
         bind:ref={trigger}
-        variant="secondary"
-        class="w-80 max-w-full"
+        variant="unstyled"
+        size="none"
+        class="h-9 w-80 max-w-full overflow-hidden border border-neutral-300 bg-white text-[13px] text-neutral-900 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50 dark:hover:bg-neutral-800"
         ariaLabel={`${label}: ${summary}`}
         ariaExpanded={open}
         ariaControls={panelId}
@@ -128,13 +129,22 @@ function handleFocusOut(event: FocusEvent) {
         }}
     >
         <!-- A fixed width keeps the button from moving under the pointer when the selection changes -->
-        <span class="flex w-full min-w-0 items-center justify-between gap-2">
-            <span class="min-w-0 truncate">
-                <span class="text-neutral-500 dark:text-neutral-400">{label}</span>
-                {summary}
-            </span>
-            <span class={`shrink-0 text-neutral-400 transition-transform dark:text-neutral-500 ${open ? 'rotate-180' : ''}`}>
-                <Icon icon="chevron-down" title="" size="4" />
+        <span class="flex h-full w-full min-w-0 items-stretch">
+            {#if icon}
+                <span class="flex w-9 shrink-0 items-center justify-center border-r border-neutral-300 text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
+                    <Icon {icon} title="" size="4" />
+                </span>
+            {/if}
+            <span class="flex min-w-0 flex-1 items-center justify-between gap-2 px-3">
+                <span class="min-w-0 truncate">
+                    {#if !icon}
+                        <span class="text-neutral-500 dark:text-neutral-400">{label}</span>
+                    {/if}
+                    {summary}
+                </span>
+                <span class={`shrink-0 text-neutral-400 transition-transform dark:text-neutral-500 ${open ? 'rotate-180' : ''}`}>
+                    <Icon icon="chevron-down" title="" size="4" />
+                </span>
             </span>
         </span>
     </Button>

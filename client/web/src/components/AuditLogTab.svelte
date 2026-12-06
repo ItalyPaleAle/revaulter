@@ -3,9 +3,11 @@ import { formatDistanceToNowStrict, isToday, isYesterday } from 'date-fns'
 import { SvelteSet } from 'svelte/reactivity'
 
 import Button from '$components/Button.svelte'
+import DateRangePicker from '$components/DateRangePicker.svelte'
 import Icon from '$components/Icon.svelte'
 import MultiSelectDropdown from '$components/MultiSelectDropdown.svelte'
 
+import { type DateRangePreset, type DateRangeValue, resolveDateRange } from '$lib/date-range'
 import { v2AuditEvents } from '$lib/v2-api'
 import type { V2AuditEvent } from '$lib/v2-types'
 
@@ -91,6 +93,28 @@ const eventTypeDropdownOptions = eventTypeOptions.map((eventType) => ({
 // Every event type is selected by default
 let selectedEventTypes = $state<string[]>([...eventTypeOptions])
 
+const minuteMs = 60_000
+const dayMs = 24 * 60 * minuteMs
+
+// Events are retained for 30 days, so the last preset covers all of them
+const dateRangePresets: DateRangePreset[] = [
+    { id: '30m', label: 'Last 30 minutes', durationMs: 30 * minuteMs },
+    { id: '1h', label: 'Last hour', durationMs: 60 * minuteMs },
+    { id: '12h', label: 'Last 12 hours', durationMs: 12 * 60 * minuteMs },
+    { id: '1d', label: 'Last day', durationMs: dayMs },
+    { id: '7d', label: 'Last week', durationMs: 7 * dayMs },
+    { id: '30d', label: 'Last 30 days', durationMs: 30 * dayMs },
+]
+
+// A custom range can start up to a day before the oldest retained events
+const dateRangeMaxDays = 31
+
+const defaultDateRange: DateRangeValue = { kind: 'preset', presetId: '30d' }
+let dateRange = $state<DateRangeValue>(defaultDateRange)
+
+// Presets are relative to the current time, so they're resolved when the filter changes, and every page of results uses the same bounds
+let resolvedDateRange = resolveDateRange(defaultDateRange, dateRangePresets, Date.now())
+
 // Incremented when the filter changes, so responses for a previous filter are discarded
 let loadGeneration = 0
 
@@ -137,7 +161,12 @@ async function loadAuditEvents(cursor?: string) {
     try {
         // With every event type selected, ask for all events, which also includes types this client doesn't know about
         const eventTypes = selectedEventTypes.length === eventTypeOptions.length ? [] : selectedEventTypes
-        const res = await v2AuditEvents({ cursor, eventTypes })
+        const res = await v2AuditEvents({
+            cursor,
+            eventTypes,
+            since: resolvedDateRange.start,
+            until: resolvedDateRange.end,
+        })
         if (generation !== loadGeneration) {
             return
         }
@@ -162,6 +191,17 @@ async function loadAuditEvents(cursor?: string) {
 
 function handleEventTypesChange(next: string[]) {
     selectedEventTypes = next
+    reloadAuditEvents()
+}
+
+function handleDateRangeChange(next: DateRangeValue) {
+    dateRange = next
+    resolvedDateRange = resolveDateRange(next, dateRangePresets, Date.now())
+    reloadAuditEvents()
+}
+
+// Clears the list and loads the first page for the current filters
+function reloadAuditEvents() {
     loadGeneration++
     auditEvents = []
     auditCursor = ''
@@ -169,8 +209,8 @@ function handleEventTypesChange(next: string[]) {
     auditError = null
     expandedIds.clear()
 
-    // With nothing selected there's nothing to load
-    if (next.length === 0) {
+    // With no event type selected there's nothing to load
+    if (selectedEventTypes.length === 0) {
         auditLoading = false
         return
     }
@@ -452,11 +492,19 @@ function metadataRows(entry: V2AuditEvent): MetadataRow[] {
     <div class="flex flex-wrap items-end gap-3">
         <MultiSelectDropdown
             label="Event"
+            icon="funnel"
             options={eventTypeDropdownOptions}
             selected={selectedEventTypes}
             allLabel="All events"
             noneLabel="No events"
             onchange={handleEventTypesChange}
+        />
+        <DateRangePicker
+            label="Date range"
+            presets={dateRangePresets}
+            value={dateRange}
+            maxDays={dateRangeMaxDays}
+            onchange={handleDateRangeChange}
         />
     </div>
 

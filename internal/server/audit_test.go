@@ -101,6 +101,31 @@ func TestAuditEventsRouteFiltersEventType(t *testing.T) {
 	res, out = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events")
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	require.Len(t, out.Events, 2)
+
+	// since and until bound the time range, and combine with the event type filter
+	past := time.Now().Add(-time.Hour).Unix()
+	future := time.Now().Add(time.Hour).Unix()
+
+	//nolint:bodyclose
+	res, out = doAuditEventsRequest(t, client, sessionCookie, fmt.Sprintf("/v2/api/audit-events?since=%d&until=%d", past, future))
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Len(t, out.Events, 2)
+
+	//nolint:bodyclose
+	res, out = doAuditEventsRequest(t, client, sessionCookie, fmt.Sprintf("/v2/api/audit-events?since=%d&eventType=auth.logout", past))
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Len(t, out.Events, 1)
+	require.Equal(t, db.AuditAuthLogout, out.Events[0].EventType)
+
+	//nolint:bodyclose
+	res, out = doAuditEventsRequest(t, client, sessionCookie, fmt.Sprintf("/v2/api/audit-events?since=%d", future))
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Empty(t, out.Events)
+
+	//nolint:bodyclose
+	res, out = doAuditEventsRequest(t, client, sessionCookie, fmt.Sprintf("/v2/api/audit-events?until=%d", past))
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	require.Empty(t, out.Events)
 }
 
 func TestAuditEventsRouteRejectsInvalidFilters(t *testing.T) {
@@ -122,6 +147,12 @@ func TestAuditEventsRouteRejectsInvalidFilters(t *testing.T) {
 	//nolint:bodyclose
 	res, _ = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?eventType=auth.login_finish&eventType=nope")
 	require.Equal(t, http.StatusBadRequest, res.StatusCode)
+
+	for _, query := range []string{"since=abc", "until=1.5", "since=-1", "since=200&until=100"} {
+		//nolint:bodyclose
+		res, _ = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?"+query)
+		require.Equal(t, http.StatusBadRequest, res.StatusCode, query)
+	}
 
 	//nolint:bodyclose
 	res, _ = doAuditEventsRequest(t, client, sessionCookie, "/v2/api/audit-events?cursor=not-a-uuid")
