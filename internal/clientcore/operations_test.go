@@ -378,7 +378,7 @@ func TestClientGetResultNotApproved(t *testing.T) {
 	}{
 		{name: "declined", reason: protocolv2.RequestResultReasonCanceled, expectedErr: ErrRequestDeclined},
 		{name: "expired", reason: protocolv2.RequestResultReasonExpired, expectedErr: ErrRequestExpired},
-		{name: "server without a reason", expectedMsg: "declined, or it expired"},
+		{name: "server without a reason", expectedMsg: "declined or it expired"},
 	}
 
 	for _, tt := range tests {

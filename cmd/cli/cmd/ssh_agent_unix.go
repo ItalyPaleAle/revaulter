@@ -31,7 +31,6 @@ import (
 	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/cliutil"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
-	"github.com/italypaleale/revaulter/internal/utils"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -66,7 +65,7 @@ Note: The signing key must be published from the Revaulter web interface before 
 	if algFlag != nil {
 		algFlag.DefValue = protocolv2.SigningAlgES256
 		_ = algFlag.Value.Set(protocolv2.SigningAlgES256)
-		algFlag.Usage = "Signing algorithm: 'ES256' (default) or 'Ed25519'"
+		algFlag.Usage = "Signing algorithm: 'ES256' (default), 'ES384', 'ES512', or 'Ed25519'"
 	}
 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
@@ -91,9 +90,9 @@ func (f *sshAgentFlags) Validate() error {
 	case !ok:
 		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
 	case canonical == protocolv2.SigningAlgEd25519ph:
-		return errors.New("ssh-agent does not support Ed25519ph - use ES256 or Ed25519")
+		return errors.New("ssh-agent does not support Ed25519ph - use ES256, ES384, ES512, or Ed25519")
 	case protocolv2.IsMLDSASigningAlgorithm(canonical):
-		return fmt.Errorf("ssh-agent does not support %s yet - use ES256 or Ed25519", canonical)
+		return fmt.Errorf("ssh-agent does not support %s yet - use ES256, ES384, ES512, or Ed25519", canonical)
 	default:
 		f.Algorithm = canonical
 	}
@@ -370,9 +369,12 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 
 	// Compute the value to sign
 	var value string
-	if a.flags.Algorithm == protocolv2.SigningAlgES256 {
-		// For ES256, compute the SHA-256 digest
-		value = utils.SHA256Base64URL(data)
+	ecParams, isECDSA := protocolv2.ECDSAParameters(a.flags.Algorithm)
+	if isECDSA {
+		// RFC 5656 pairs nistp256/384/521 with SHA-256/384/512, matching JWA's ES256/384/512
+		h := ecParams.Hash.New()
+		_, _ = h.Write(data)
+		value = base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 	} else {
 		// For Ed25519, hashing is done during the signing process
 		err = ensureWithinInputLimit("ssh-agent signing input", len(data))
@@ -422,10 +424,10 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	}
 
 	sig := &ssh.Signature{Format: key.Type()}
-	if a.flags.Algorithm == protocolv2.SigningAlgES256 {
-		// Convert IEEE P1363 r||s (64 bytes) to the SSH ECDSA wire format: mpint r, mpint s
-		r := new(big.Int).SetBytes(sigBytes[:32])
-		s := new(big.Int).SetBytes(sigBytes[32:])
+	if isECDSA {
+		// Convert IEEE P1363 r||s to the SSH ECDSA wire format: mpint r, mpint s
+		r := new(big.Int).SetBytes(sigBytes[:ecParams.CoordinateSize])
+		s := new(big.Int).SetBytes(sigBytes[ecParams.CoordinateSize:])
 		sig.Blob = ssh.Marshal(struct{ R, S *big.Int }{R: r, S: s})
 	} else {
 		sig.Blob = sigBytes

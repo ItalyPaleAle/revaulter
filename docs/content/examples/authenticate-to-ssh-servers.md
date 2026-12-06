@@ -34,7 +34,7 @@ revaulter-cli trust \
 ## 3. Start the SSH agent
 
 Start the agent with the same key label you created in the UI.
-The default algorithm is `ES256`, but `Ed25519` is also supported:
+The default algorithm is `ES256`, but `ES384`, `ES512`, and `Ed25519` are also supported:
 
 ```sh
 revaulter-cli ssh-agent \

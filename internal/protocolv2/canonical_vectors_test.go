@@ -80,7 +80,7 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 	})
 
 	t.Run("signingKeyPossession", func(t *testing.T) {
-		require.Len(t, v.SigningKeyPossession, 3)
+		require.Len(t, v.SigningKeyPossession, 5)
 		for _, tc := range v.SigningKeyPossession {
 			t.Run(tc.Name, func(t *testing.T) {
 				require.Equal(t, tc.CanonicalBody, tc.Payload.CanonicalBody())
@@ -141,7 +141,7 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 				)
 				switch tc.JWK.Kty {
 				case "EC":
-					jwk := protocolv2.ECP256SigningJWK{Kty: tc.JWK.Kty, Crv: tc.JWK.Crv, X: tc.JWK.X, Y: tc.JWK.Y}
+					jwk := protocolv2.ECSigningJWK{Kty: tc.JWK.Kty, Crv: tc.JWK.Crv, X: tc.JWK.X, Y: tc.JWK.Y}
 					got, err = jwk.Thumbprint()
 				case "OKP":
 					jwk := protocolv2.Ed25519SigningJWK{Kty: tc.JWK.Kty, Crv: tc.JWK.Crv, X: tc.JWK.X}

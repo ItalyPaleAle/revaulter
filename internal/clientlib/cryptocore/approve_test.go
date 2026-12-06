@@ -115,10 +115,13 @@ func TestApproveSign(t *testing.T) {
 	primaryKey := randomBytes(t, PrimaryKeySize)
 	message := []byte("the message to sign")
 	sha256Digest := sha256.Sum256(message)
+	sha384Digest := sha512.Sum384(message)
 	sha512Digest := sha512.Sum512(message)
 
 	inputs := map[string][]byte{
 		protocolv2.SigningAlgES256:     sha256Digest[:],
+		protocolv2.SigningAlgES384:     sha384Digest[:],
+		protocolv2.SigningAlgES512:     sha512Digest[:],
 		protocolv2.SigningAlgEd25519:   message,
 		protocolv2.SigningAlgEd25519ph: sha512Digest[:],
 	}
@@ -151,8 +154,8 @@ func TestApproveSign(t *testing.T) {
 			require.NoError(t, err)
 
 			var thumbprint string
-			if algorithm == protocolv2.SigningAlgES256 {
-				jwk, err := protocolv2.ParseECP256SigningJWK(approval.PublicKey.JWK)
+			if protocolv2.IsECDSASigningAlgorithm(algorithm) {
+				jwk, err := protocolv2.ParseECSigningJWK(approval.PublicKey.JWK, algorithm)
 				require.NoError(t, err)
 				thumbprint, err = jwk.Thumbprint()
 				require.NoError(t, err)

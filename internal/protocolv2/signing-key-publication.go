@@ -4,9 +4,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/mldsa"
-	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -16,18 +14,16 @@ import (
 
 // SigningKeyPublicationPrefix is the domain-separation tag for anchor-signed signing-key publication proofs
 // A verifier that accepts a signature without the prefix would let an attacker replay a signature from one context into another
-const SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
+const (
+	SigningKeyPublicationPrefix = "revaulter/v2/signing-key-publication\n"
 
-// SigningKeyPossessionPrefix is the domain-separation prefix for signing-key proofs of possession
-const SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
+	// SigningKeyPossessionPrefix is the domain-separation prefix for signing-key proofs of possession
+	SigningKeyPossessionPrefix = "revaulter/v2/signing-key-possession\n"
 
-// SigningKeySignatureSize is the byte length of ES256 (raw r||s), Ed25519, and Ed25519ph signatures
-// ML-DSA signatures are larger, and depend on the parameter set: use SigningSignatureSize for those
-const SigningKeySignatureSize = 64
-
-// SigningKeyPublicationVersion is the only `v` value the verifier accepts today
-// Bump when the canonical body shape changes in a backwards-incompatible way
-const SigningKeyPublicationVersion int64 = 1
+	// SigningKeyPublicationVersion is the only `v` value the verifier accepts today
+	// Bump when the canonical body shape changes in a backwards-incompatible way
+	SigningKeyPublicationVersion int64 = 1
+)
 
 // SigningKeyPublicationPayload is the canonicalized payload the anchor signs to authorize publishing a derived signing key
 // The order is load-bearing: client and server must produce identical bytes
@@ -118,26 +114,23 @@ func VerifySigningKeyPossession(algorithm string, jwk []byte, payload *SigningKe
 	msg := CanonicalSigningKeyPossessionMessage(payload)
 
 	switch algorithm {
-	case SigningAlgES256:
-		parsed, err := ParseECP256SigningJWK(jwk)
+	case SigningAlgES256, SigningAlgES384, SigningAlgES512:
+		parsed, err := ParseECSigningJWK(jwk, algorithm)
 		if err != nil {
 			return fmt.Errorf("invalid jwk: %w", err)
 		}
 
-		ecdhPub, err := parsed.ToECDHPublicKey()
+		pub, err := parsed.ToECDSAPublicKey()
 		if err != nil {
 			return fmt.Errorf("invalid jwk: %w", err)
 		}
 
-		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), ecdhPub.Bytes())
-		if err != nil {
-			return fmt.Errorf("invalid jwk: %w", err)
-		}
-
-		digest := sha256.Sum256(msg)
-		r := new(big.Int).SetBytes(sig[:32])
-		s := new(big.Int).SetBytes(sig[32:])
-		if !ecdsa.Verify(pub, digest[:], r, s) {
+		params, _ := ECDSAParameters(algorithm)
+		h := params.Hash.New()
+		_, _ = h.Write(msg)
+		r := new(big.Int).SetBytes(sig[:params.CoordinateSize])
+		s := new(big.Int).SetBytes(sig[params.CoordinateSize:])
+		if !ecdsa.Verify(pub, h.Sum(nil), r, s) {
 			return errors.New("invalid signature")
 		}
 

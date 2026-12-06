@@ -69,12 +69,15 @@ export type V2RequestDetail = {
     encryptedRequest: V2RequestEncEnvelope
 }
 
-export type V2EcP256SigningJwk = {
+export type V2EcdsaSigningAlgorithm = 'ES256' | 'ES384' | 'ES512'
+
+// JWA pairs each curve with one algorithm: P-256 with ES256, P-384 with ES384, and P-521 with ES512
+export type V2EcSigningJwk = {
     kty: 'EC'
-    crv: 'P-256'
+    crv: 'P-256' | 'P-384' | 'P-521'
     x: string
     y: string
-    alg?: 'ES256'
+    alg?: V2EcdsaSigningAlgorithm
     use?: 'sig'
     kid?: string
 }
@@ -99,7 +102,7 @@ export type V2AkpSigningJwk = {
     kid?: string
 }
 
-export type V2SigningJwk = V2EcP256SigningJwk | V2Ed25519SigningJwk | V2AkpSigningJwk
+export type V2SigningJwk = V2EcSigningJwk | V2Ed25519SigningJwk | V2AkpSigningJwk
 
 export type V2PublishedSigningKey = {
     id: string

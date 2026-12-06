@@ -1,3 +1,5 @@
+import { createPublicKey } from 'node:crypto'
+
 import { expect, test } from '@playwright/test'
 
 import {
@@ -446,6 +448,50 @@ test('signing key can be derived, published, and re-published with stored proof'
         await auth.passkey.dispose()
     }
 })
+
+for (const { algorithm, crv } of [
+    { algorithm: 'ES384', crv: 'P-384' },
+    { algorithm: 'ES512', crv: 'P-521' },
+]) {
+    test(`${algorithm} signing key can be derived and published`, async ({ page, request }) => {
+        const auth = await registerAndReachReady(page, `Signing Key User ${algorithm}`)
+
+        try {
+            await openSettingsTab(page, 'Signing keys')
+            await page.locator('input#signing-key-label').fill(`e2e-${algorithm.toLowerCase()}`)
+            await page.locator('select#signing-key-algorithm').selectOption(algorithm)
+            await page.getByRole('button', { name: 'Derive key' }).click()
+
+            await expect(page.getByText('Derived key')).toBeVisible()
+            const keyId = (await page.locator('div.mono.mt-1.break-all').first().textContent())?.trim()
+            if (!keyId) {
+                throw new Error('Could not read derived key id from the settings UI')
+            }
+
+            // Publishing sends the proof of possession, which the server checks with the key's own curve and hash
+            const publishButton = page.getByRole('button', { name: 'Publish Publish', exact: true })
+            await publishButton.click()
+            await expect(publishButton).toBeHidden()
+
+            const jwkRes = await request.get(`/v2/signing-keys/${keyId}.jwk`)
+            expect(jwkRes.status()).toBe(200)
+            const body = await jwkRes.json()
+            expect(body.algorithm).toBe(algorithm)
+            expect(body.jwk.kty).toBe('EC')
+            expect(body.jwk.crv).toBe(crv)
+            expect(body.publicationPayload).toContain(`algorithm=${algorithm}`)
+
+            const pemRes = await request.get(`/v2/signing-keys/${keyId}.pem`)
+            expect(pemRes.status()).toBe(200)
+            const pemKey = createPublicKey(await pemRes.text())
+            expect(pemKey.asymmetricKeyDetails?.namedCurve).toBe(crv === 'P-384' ? 'secp384r1' : 'secp521r1')
+            const jwkKey = createPublicKey({ key: body.jwk, format: 'jwk' })
+            expect(pemKey.equals(jwkKey)).toBe(true)
+        } finally {
+            await auth.passkey.dispose()
+        }
+    })
+}
 
 test('legacy unpublished signing key without possession proof sends a fresh proof when published', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Legacy Signing Key User')

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/italypaleale/revaulter/internal/clienttest"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -418,6 +420,57 @@ func TestDefaultSSHAgentSocketPathRejectsUnsafeDirectories(t *testing.T) {
 			_, err = defaultSSHAgentSocketPath("main")
 			require.ErrorContains(t, err, want)
 			require.ErrorContains(t, err, "--socket")
+		})
+	}
+}
+
+func TestSSHAgentSignsECDSALogins(t *testing.T) {
+	tests := []struct {
+		algorithm string
+		keyType   string
+	}{
+		{algorithm: protocolv2.SigningAlgES256, keyType: ssh.KeyAlgoECDSA256},
+		{algorithm: protocolv2.SigningAlgES384, keyType: ssh.KeyAlgoECDSA384},
+		{algorithm: protocolv2.SigningAlgES512, keyType: ssh.KeyAlgoECDSA521},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algorithm, func(t *testing.T) {
+			srv := clienttest.NewServer(t)
+
+			flags := &sshAgentFlags{
+				Server:       srv.URL,
+				RequestKey:   clienttest.RequestKey,
+				UserID:       clienttest.UserID,
+				KeyLabel:     "ssh",
+				Algorithm:    tt.algorithm,
+				NoTrustStore: true,
+			}
+			err := flags.Validate()
+			require.NoError(t, err)
+
+			client, err := newCoreClient(slog.New(slog.DiscardHandler), flags, nil)
+			require.NoError(t, err)
+
+			a := &revaulterSSHAgent{
+				shutdown: t.Context().Done(),
+				client:   client,
+				flags:    flags,
+				log:      slog.New(slog.DiscardHandler),
+			}
+
+			keys, err := a.List()
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			key, err := ssh.ParsePublicKey(keys[0].Blob)
+			require.NoError(t, err)
+			require.Equal(t, tt.keyType, key.Type())
+
+			data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+			sig, err := a.Sign(key, data)
+			require.NoError(t, err)
+			require.Equal(t, tt.keyType, sig.Format)
+			err = key.Verify(data, sig)
+			require.NoError(t, err)
 		})
 	}
 }

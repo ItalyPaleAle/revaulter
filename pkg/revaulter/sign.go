@@ -17,16 +17,16 @@ import (
 type SignRequest struct {
 	// Logical label of the key used to sign the message (required)
 	KeyLabel string
-	// Signing algorithm: AlgorithmES256, AlgorithmEd25519, AlgorithmEd25519ph, AlgorithmMLDSA44, AlgorithmMLDSA65, or AlgorithmMLDSA87 (required)
+	// Signing algorithm: AlgorithmES256, AlgorithmES384, AlgorithmES512, AlgorithmEd25519, AlgorithmEd25519ph, AlgorithmMLDSA44, AlgorithmMLDSA65, or AlgorithmMLDSA87 (required)
 	Algorithm string
 	// Message to sign
-	// It is hashed as required by the algorithm before being sent to the browser, so only the digest leaves the machine for ES256 and Ed25519ph, and the message itself can be of any size
+	// For ES256, ES384, ES512, and Ed25519ph, the client hashes Message locally and sends only the digest, so Message can be of any size
 	// Ed25519 signs the message itself, so it is limited to MaxPayloadSize bytes
 	// ML-DSA sends only the 64-byte μ, computed from the message and the public key, so the message can be of any size
 	// The user must have created the ML-DSA key in the web UI: otherwise, Sign returns an error, before sending the request
 	// Exactly one of Message or Digest is required
 	Message []byte
-	// Pre-computed digest of the message to sign: 32 bytes (SHA-256) for ES256, or 64 bytes (SHA-512) for Ed25519ph
+	// Pre-computed digest of the message to sign: 32 bytes (SHA-256) for ES256, 48 bytes (SHA-384) for ES384, or 64 bytes (SHA-512) for ES512 and Ed25519ph
 	// Ed25519 and ML-DSA sign the message itself, so they don't accept a digest
 	Digest []byte
 
@@ -42,7 +42,7 @@ type SignResult struct {
 	KeyLabel string
 	// Algorithm the message was signed with
 	Algorithm string
-	// Raw signature: 64 bytes for ES256 (in the IEEE P1363 r||s form) and Ed25519, and the FIPS 204 encoding for ML-DSA
+	// Raw signature: 64, 96, or 132 bytes for ES256, ES384, or ES512 (in the IEEE P1363 r||s form), 64 bytes for Ed25519 and Ed25519ph, and the FIPS 204 encoding for ML-DSA
 	Signature []byte
 	// SigningKeyID is the RFC 7638 thumbprint of the key the browser signed with
 	// Callers that pinned a specific key, for example one obtained from Client.SigningPublicKey, should compare it against SigningKey.KeyID
@@ -98,7 +98,7 @@ func (c *Client) Sign(ctx context.Context, req SignRequest) (*SignResult, error)
 		valueB64 = base64.RawURLEncoding.EncodeToString(mu)
 	} else {
 		// Only the value that actually travels to the browser counts against the limit
-		// ES256 and Ed25519ph sign a digest, so the message they are computed from can be of any size
+		// ECDSA and Ed25519ph sign a digest, so the message they are computed from can be of any size
 		err = ensureWithinPayloadLimit("signing input", len(value))
 		if err != nil {
 			return nil, err

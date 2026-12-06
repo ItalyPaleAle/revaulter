@@ -45,14 +45,17 @@ func (j *ECP384PublicJWK) ValidatePublic() error {
 	if j.Kid != "" || j.Alg != "" || j.Use != "" {
 		return errors.New("JWK must not include 'kid', 'alg', or 'use' fields")
 	}
-	_, err := decodeB64URLFixed(j.X, p384CoordinateSize)
+
+	_, err := utils.DecodeBase64URLFixed(j.X, p384CoordinateSize)
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'x': %w", err)
 	}
-	_, err = decodeB64URLFixed(j.Y, p384CoordinateSize)
+
+	_, err = utils.DecodeBase64URLFixed(j.Y, p384CoordinateSize)
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'y': %w", err)
 	}
+
 	return nil
 }
 
@@ -63,8 +66,8 @@ func (j *ECP384PublicJWK) ToECDSAPublicKey() (*ecdsa.PublicKey, error) {
 		return nil, err
 	}
 
-	x, _ := decodeB64URLFixed(j.X, p384CoordinateSize)
-	y, _ := decodeB64URLFixed(j.Y, p384CoordinateSize)
+	x, _ := utils.DecodeBase64URLFixed(j.X, p384CoordinateSize)
+	y, _ := utils.DecodeBase64URLFixed(j.Y, p384CoordinateSize)
 
 	// Build the SEC1 uncompressed encoding (0x04 || X || Y) and let ecdsa.ParseUncompressedPublicKey perform the on-curve check
 	uncompressed := make([]byte, 1+2*p384CoordinateSize)
@@ -149,15 +152,4 @@ func ParseECP384PublicJWKCanonicalBody(body string) (ECP384PublicJWK, error) {
 	}
 
 	return ECP384PublicJWK{Crv: values[0], Kty: values[1], X: values[2], Y: values[3]}, nil
-}
-
-func decodeB64URLFixed(s string, size int) ([]byte, error) {
-	b, err := utils.DecodeBase64URLCanonical(s)
-	if err != nil {
-		return nil, err
-	}
-	if len(b) != size {
-		return nil, fmt.Errorf("expected %d bytes, got %d", size, len(b))
-	}
-	return b, nil
 }

@@ -108,6 +108,8 @@ async function derivationVectors() {
         { keyLabel: 'default', algorithm: 'Ed25519' },
         { keyLabel: 'default', algorithm: 'Ed25519ph' },
         { keyLabel: 'release+ci', algorithm: 'ES256' },
+        { keyLabel: 'default', algorithm: 'ES384' },
+        { keyLabel: 'default', algorithm: 'ES512' },
         { keyLabel: 'default', algorithm: 'ML-DSA-44' },
         { keyLabel: 'default', algorithm: 'ML-DSA-65' },
         { keyLabel: 'default', algorithm: 'ML-DSA-87' },

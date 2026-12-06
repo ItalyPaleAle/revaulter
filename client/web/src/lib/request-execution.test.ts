@@ -167,6 +167,52 @@ describe('buildResponseEnvelope', () => {
         expect(signed.signingKeyId.length).toBeGreaterThan(0)
     })
 
+    it.each([
+        { algorithm: 'ES256', crv: 'P-256', digestSize: 32, sigSize: 64, wrongSize: 48 },
+        { algorithm: 'ES384', crv: 'P-384', digestSize: 48, sigSize: 96, wrongSize: 32 },
+        { algorithm: 'ES512', crv: 'P-521', digestSize: 64, sigSize: 132, wrongSize: 66 },
+    ])(
+        'signs an $algorithm digest and rejects wrong digest sizes',
+        async ({ algorithm, crv, digestSize, sigSize, wrongSize }) => {
+            const signReq = makeRequestDetail({ operation: 'sign', algorithm })
+            const digest = new Uint8Array(digestSize).fill(0x5a)
+
+            const { envelope, publicKey } = await buildResponseEnvelope({
+                req: signReq,
+                input: { value: bytesToBase64Url(digest), clientTransportKey },
+                userId: USER_ID,
+                primaryKey: PRIMARY_KEY,
+            })
+            expect(publicKey?.jwk.kty).toBe('EC')
+            if (publicKey?.jwk.kty === 'EC') {
+                expect(publicKey.jwk.crv).toBe(crv)
+            }
+            expect(publicKey?.pem).toContain('BEGIN PUBLIC KEY')
+
+            const plainBytes = await decryptTransportEnvelope(
+                signReq.state,
+                transportKeyPair.secretKey,
+                envelope,
+                buildTransportAAD(signReq.state, signReq.operation, signReq.algorithm)
+            )
+            const signed = JSON.parse(new TextDecoder().decode(plainBytes)) as {
+                signature: string
+                signingKeyId: string
+            }
+            expect(base64UrlToBytes(signed.signature).length).toBe(sigSize)
+            expect(signed.signingKeyId.length).toBeGreaterThan(0)
+
+            await expect(
+                buildResponseEnvelope({
+                    req: signReq,
+                    input: { value: bytesToBase64Url(new Uint8Array(wrongSize)), clientTransportKey },
+                    userId: USER_ID,
+                    primaryKey: PRIMARY_KEY,
+                })
+            ).rejects.toThrow(`sign: ${algorithm} digest must be exactly ${digestSize} bytes`)
+        }
+    )
+
     it('signs ML-DSA μ, with signatures a standard verifier accepts', async () => {
         const message = new TextEncoder().encode('release manifest')
         const signReq = makeRequestDetail({ operation: 'sign', algorithm: 'ML-DSA-65', keyLabel: 'release' })

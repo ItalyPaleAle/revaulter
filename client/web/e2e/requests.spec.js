@@ -734,78 +734,81 @@ test('an account created before v3 publishes its request key the first time the 
     }
 })
 
-test('cli sign round-trips and the signature verifies against the browser-derived public key', {
-    tag: '@requeststream',
-}, async ({ page }) => {
-    const auth = await registerAndReachReady(page, 'CLI Sign User')
+for (const { algorithm, hash, signatureSize } of [
+    { algorithm: 'ES256', hash: 'sha256', signatureSize: 64 },
+    { algorithm: 'ES384', hash: 'sha384', signatureSize: 96 },
+    { algorithm: 'ES512', hash: 'sha512', signatureSize: 132 },
+]) {
+    test(`cli sign round-trips and the signature verifies against the browser-derived public key (algorithm=${algorithm})`, {
+        tag: '@requeststream',
+    }, async ({ page }) => {
+        const auth = await registerAndReachReady(page, `CLI Sign User ${algorithm}`)
 
-    // Create a temp file with known content
-    // CLI will SHA-256 it internally and request the browser to sign the digest
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'revaulter-e2e-sign-'))
-    const inputPath = join(tmpRoot, 'sign-input.bin')
-    const message = Buffer.from('revaulter sign e2e — the quick brown fox jumps over the lazy dog', 'utf8')
-    writeFileSync(inputPath, message)
+        // The CLI hashes the input file locally and sends only the digest
+        const tmpRoot = mkdtempSync(join(tmpdir(), 'revaulter-e2e-sign-'))
+        const inputPath = join(tmpRoot, 'sign-input.bin')
+        const message = Buffer.from('revaulter sign e2e — the quick brown fox jumps over the lazy dog', 'utf8')
+        writeFileSync(inputPath, message)
 
-    try {
-        await waitForListStream(page)
+        try {
+            await waitForListStream(page)
 
-        // Capture the public key the browser sends alongside the response envelope
-        // This is the ground truth for verification: server auto-stores exactly this JWK as published=false
-        const confirmRequestPromise = page.waitForRequest(
-            (req) => req.url().endsWith('/v2/api/confirm') && req.method() === 'POST'
-        )
+            // Capture the public key the browser sends alongside the response envelope
+            // The server stores this JWK with published=false
+            const confirmRequestPromise = page.waitForRequest(
+                (req) => req.url().endsWith('/v2/api/confirm') && req.method() === 'POST'
+            )
 
-        const signRun = startCLIRequest({
-            operation: 'sign',
-            requestKey: auth.session.requestKey,
-            keyLabel: 'sign-e2e-label',
-            algorithm: 'ES256',
-            note: 'cli sign e2e',
-            input: inputPath,
-        })
+            const signRun = startCLIRequest({
+                operation: 'sign',
+                requestKey: auth.session.requestKey,
+                keyLabel: 'sign-e2e-label',
+                algorithm,
+                note: 'cli sign e2e',
+                input: inputPath,
+            })
 
-        await expect(page.getByText('cli sign e2e')).toBeVisible()
+            await expect(page.getByText('cli sign e2e')).toBeVisible()
 
-        const cliCode = await signRun.verificationCode
-        const code = page.getByRole('button', { name: /^Verification code/ })
-        await expect(code).toHaveAccessibleName(`Verification code ${cliCode.emoji}, show as text`)
-        await code.click()
-        await expect(code).toHaveText(cliCode.text)
+            const cliCode = await signRun.verificationCode
+            const code = page.getByRole('button', { name: /^Verification code/ })
+            await expect(code).toHaveAccessibleName(`Verification code ${cliCode.emoji}, show as text`)
+            await code.click()
+            await expect(code).toHaveText(cliCode.text)
 
-        await page.getByRole('button', { name: 'Confirm' }).click()
+            await page.getByRole('button', { name: 'Confirm' }).click()
 
-        const confirmRequest = await confirmRequestPromise
-        const confirmBody = JSON.parse(confirmRequest.postData() || '{}')
-        expect(confirmBody.confirm).toBe(true)
-        expect(confirmBody.publicKey).toBeDefined()
-        expect(confirmBody.publicKey.jwk).toBeDefined()
-        expect(confirmBody.publicKey.pem).toMatch(/-----BEGIN PUBLIC KEY-----/)
+            const confirmRequest = await confirmRequestPromise
+            const confirmBody = JSON.parse(confirmRequest.postData() || '{}')
+            expect(confirmBody.confirm).toBe(true)
+            expect(confirmBody.publicKey).toBeDefined()
+            expect(confirmBody.publicKey.jwk).toBeDefined()
+            expect(confirmBody.publicKey.pem).toMatch(/-----BEGIN PUBLIC KEY-----/)
 
-        const signResult = await signRun.done
-        expect(signResult.json.operation).toBe('sign')
-        expect(signResult.json.algorithm).toBe('ES256')
-        expect(signResult.json.keyLabel).toBe('sign-e2e-label')
-        expect(typeof signResult.json.signature).toBe('string')
+            const signResult = await signRun.done
+            expect(signResult.json.operation).toBe('sign')
+            expect(signResult.json.algorithm).toBe(algorithm)
+            expect(signResult.json.keyLabel).toBe('sign-e2e-label')
+            expect(typeof signResult.json.signature).toBe('string')
 
-        // Signature is base64url-encoded raw r||s (64 bytes for ES256)
-        const sigBytes = Buffer.from(signResult.json.signature, 'base64url')
-        expect(sigBytes.length).toBe(64)
+            const sigBytes = Buffer.from(signResult.json.signature, 'base64url')
+            expect(sigBytes.length).toBe(signatureSize)
 
-        // The browser signs the 32-byte SHA-256 digest of the message directly (prehashed)
-        // Node's verify with 'sha256' hashes the message once, matching standard ES256 semantics
-        const publicKey = createPublicKey({ key: confirmBody.publicKey.jwk, format: 'jwk' })
-        const ok = verify('sha256', message, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)
-        expect(ok, 'CLI signature must verify against the browser-derived public key').toBe(true)
+            // The browser signs the digest of the message directly (prehashed)
+            // Node's verify hashes the message once, matching standard JWS ECDSA semantics
+            const publicKey = createPublicKey({ key: confirmBody.publicKey.jwk, format: 'jwk' })
+            const ok = verify(hash, message, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)
+            expect(ok, 'CLI signature must verify against the browser-derived public key').toBe(true)
 
-        // And the same signature must not verify against a tampered message — sanity check
-        const tampered = Buffer.concat([message, Buffer.from('!')])
-        const bad = verify('sha256', tampered, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)
-        expect(bad, 'signature must not verify against a tampered message').toBe(false)
-    } finally {
-        rmSync(tmpRoot, { recursive: true, force: true })
-        await auth.passkey.dispose()
-    }
-})
+            const tampered = Buffer.concat([message, Buffer.from('!')])
+            const bad = verify(hash, tampered, { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes)
+            expect(bad, 'signature must not verify against a tampered message').toBe(false)
+        } finally {
+            rmSync(tmpRoot, { recursive: true, force: true })
+            await auth.passkey.dispose()
+        }
+    })
+}
 
 // Encrypt and decrypt must use the SAME spelling because the algorithm string is bound into the AAD verbatim
 for (const algorithm of ['A256GCM', 'aes-256-gcm', 'C20P', 'chacha20-poly1305', 'XC20P', 'xchacha20-poly1305']) {

@@ -1,8 +1,9 @@
 package protocolv2
 
 import (
-	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -16,25 +17,62 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestECP256SigningJWKFromECDHRoundTrip(t *testing.T) {
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
+func TestECSigningJWKFromECDSARoundTrip(t *testing.T) {
+	for _, alg := range []string{SigningAlgES256, SigningAlgES384, SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			params, ok := ECDSAParameters(alg)
+			require.True(t, ok)
 
-	jwk, err := ECP256SigningJWKFromECDH(priv.PublicKey())
-	require.NoError(t, err)
-	require.Equal(t, "EC", jwk.Kty)
-	require.Equal(t, "P-256", jwk.Crv)
-	require.Empty(t, jwk.D, "public JWK must not carry the private scalar")
+			// Seed of zeroes gives scalar 1, ensuring deterministic coverage of P-521's leading zero byte
+			priv, err := params.KeyFromSeed(make([]byte, params.SeedSize()))
+			require.NoError(t, err)
+			privBytes, err := priv.PublicKey.Bytes()
+			require.NoError(t, err)
 
-	pub, err := jwk.ToECDHPublicKey()
-	require.NoError(t, err)
-	require.Equal(t, priv.PublicKey().Bytes(), pub.Bytes())
+			jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
+			require.NoError(t, err)
+			require.Equal(t, "EC", jwk.Kty)
+			require.Equal(t, params.JWKCurve, jwk.Crv)
+			require.Empty(t, jwk.D, "public JWK must not carry the private scalar")
+
+			x, err := base64.RawURLEncoding.DecodeString(jwk.X)
+			require.NoError(t, err)
+			require.Len(t, x, params.CoordinateSize)
+			y, err := base64.RawURLEncoding.DecodeString(jwk.Y)
+			require.NoError(t, err)
+			require.Len(t, y, params.CoordinateSize)
+
+			ecdsaPub, err := jwk.ToECDSAPublicKey()
+			require.NoError(t, err)
+			require.Equal(t, params.Curve, ecdsaPub.Curve)
+			gotBytes, err := ecdsaPub.Bytes()
+			require.NoError(t, err)
+			require.Equal(t, privBytes, gotBytes)
+
+			gotAlg, err := jwk.Algorithm()
+			require.NoError(t, err)
+			require.Equal(t, alg, gotAlg)
+		})
+	}
 }
 
-// TestECP256SigningJWKThumbprintKnownAnswer asserts the thumbprint follows RFC 7638: base64url(SHA-256(canonical-JWK)) over the required members (crv, kty, x, y) in lexicographic order
+func TestECSigningJWKFromECDSARejectsOtherKeys(t *testing.T) {
+	_, err := ECSigningJWKFromECDSA(nil)
+	require.Error(t, err)
+
+	_, err = ECSigningJWKFromECDSA(&ecdsa.PublicKey{})
+	require.Error(t, err)
+
+	priv, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	_, err = ECSigningJWKFromECDSA(&priv.PublicKey)
+	require.ErrorContains(t, err, "not on P-256, P-384, or P-521")
+}
+
+// TestECSigningJWKThumbprintKnownAnswer asserts the thumbprint follows RFC 7638: base64url(SHA-256(canonical-JWK)) over the required members (crv, kty, x, y) in lexicographic order
 // The hash is computed independently here so any drift in the implementation is caught
-func TestECP256SigningJWKThumbprintKnownAnswer(t *testing.T) {
-	jwk := ECP256SigningJWK{
+func TestECSigningJWKThumbprintKnownAnswer(t *testing.T) {
+	jwk := ECSigningJWK{
 		Kty: "EC",
 		Crv: "P-256",
 		X:   "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
@@ -52,8 +90,8 @@ func TestECP256SigningJWKThumbprintKnownAnswer(t *testing.T) {
 	require.Len(t, got, 43)
 }
 
-func TestECP256SigningJWKThumbprintDeterministic(t *testing.T) {
-	jwk := ECP256SigningJWK{
+func TestECSigningJWKThumbprintDeterministic(t *testing.T) {
+	jwk := ECSigningJWK{
 		Kty: "EC",
 		Crv: "P-256",
 		X:   "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
@@ -75,123 +113,176 @@ func TestECP256SigningJWKThumbprintDeterministic(t *testing.T) {
 	require.Equal(t, tp1, tp3)
 }
 
-func TestECP256SigningJWKValidateRejectsInvalid(t *testing.T) {
+func TestECSigningJWKValidateRejectsInvalid(t *testing.T) {
 	validX := "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
 	validY := "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
 
 	tests := []struct {
 		name string
-		jwk  ECP256SigningJWK
+		jwk  ECSigningJWK
 	}{
-		{"wrong-kty", ECP256SigningJWK{Kty: "OKP", Crv: "P-256", X: validX, Y: validY}},
-		{"wrong-crv", ECP256SigningJWK{Kty: "EC", Crv: "P-384", X: validX, Y: validY}},
-		{"missing-x", ECP256SigningJWK{Kty: "EC", Crv: "P-256", Y: validY}},
-		{"missing-y", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX}},
-		{"includes-d", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, D: "secret"}},
-		{"wrong-alg", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, Alg: "ES384"}},
-		{"wrong-use", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, Use: "enc"}},
-		{"x-not-base64url", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: "not base64!", Y: validY}},
-		{"y-not-base64url", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: "not base64!"}},
-		{"x-wrong-length", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: base64.RawURLEncoding.EncodeToString(make([]byte, 31)), Y: validY}},
-		{"y-wrong-length", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: base64.RawURLEncoding.EncodeToString(make([]byte, 33))}},
+		{"wrong-kty", ECSigningJWK{Kty: "OKP", Crv: "P-256", X: validX, Y: validY}},
+		{"unknown-crv", ECSigningJWK{Kty: "EC", Crv: "P-192", X: validX, Y: validY}},
+		{"coordinates-for-another-curve", ECSigningJWK{Kty: "EC", Crv: "P-384", X: validX, Y: validY}},
+		{"missing-x", ECSigningJWK{Kty: "EC", Crv: "P-256", Y: validY}},
+		{"missing-y", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX}},
+		{"includes-d", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, D: "secret"}},
+		{"wrong-alg", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, Alg: "ES384"}},
+		{"unrelated-alg", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, Alg: "EdDSA"}},
+		{"wrong-use", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY, Use: "enc"}},
+		{"x-not-base64url", ECSigningJWK{Kty: "EC", Crv: "P-256", X: "not base64!", Y: validY}},
+		{"y-not-base64url", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: "not base64!"}},
+		{"x-wrong-length", ECSigningJWK{Kty: "EC", Crv: "P-256", X: base64.RawURLEncoding.EncodeToString(make([]byte, 31)), Y: validY}},
+		{"y-wrong-length", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: base64.RawURLEncoding.EncodeToString(make([]byte, 33))}},
+		{"p521-unpadded-65-bytes", ECSigningJWK{Kty: "EC", Crv: "P-521", X: base64.RawURLEncoding.EncodeToString(make([]byte, 65)), Y: base64.RawURLEncoding.EncodeToString(make([]byte, 66))}},
+		{"x-non-canonical-trailing-bits", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX[:42] + "V", Y: validY}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Error(t, tt.jwk.ValidateSigningKey())
+			err := tt.jwk.ValidateSigningKey()
+			require.Error(t, err)
 		})
 	}
 }
 
-// TestECP256SigningJWKThumbprintRejectsJSONInjection guards the hand-rolled canonical JSON in Thumbprint
-// ValidateSigningKey must reject coordinates carrying JSON-significant characters, so Thumbprint is self-contained and does not depend on the caller having run ToECDHPublicKey first
-func TestECP256SigningJWKThumbprintRejectsJSONInjection(t *testing.T) {
+// TestECSigningJWKThumbprintRejectsJSONInjection guards the hand-rolled canonical JSON in Thumbprint
+// ValidateSigningKey must reject coordinates carrying JSON-significant or non-canonical characters, so Thumbprint is self-contained
+func TestECSigningJWKThumbprintRejectsJSONInjection(t *testing.T) {
 	const validX = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
 	const validY = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
 
 	tests := []struct {
 		name string
-		jwk  ECP256SigningJWK
+		jwk  ECSigningJWK
 	}{
-		{"quote-in-x", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: `","kty":"evil`, Y: validY}},
-		{"quote-in-y", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: `","kty":"evil`}},
-		{"backslash-in-x", ECP256SigningJWK{Kty: "EC", Crv: "P-256", X: `abc\def`, Y: validY}},
+		{"quote-in-x", ECSigningJWK{Kty: "EC", Crv: "P-256", X: `","kty":"evil`, Y: validY}},
+		{"quote-in-y", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: `","kty":"evil`}},
+		{"backslash-in-x", ECSigningJWK{Kty: "EC", Crv: "P-256", X: `abc\def`, Y: validY}},
+		{"newline-in-x", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX[:10] + "\n" + validX[10:], Y: validY}},
+		{"carriage-return-in-y", ECSigningJWK{Kty: "EC", Crv: "P-256", X: validX, Y: validY[:10] + "\r" + validY[10:]}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Error(t, tt.jwk.ValidateSigningKey())
+			err := tt.jwk.ValidateSigningKey()
+			require.Error(t, err)
 
-			_, err := tt.jwk.Thumbprint()
+			_, err = tt.jwk.Thumbprint()
 			require.Error(t, err, "Thumbprint must not build canonical JSON from unvalidated coordinates")
 		})
 	}
 }
 
-func TestECP256SigningJWKValidateAcceptsOptionalMetadata(t *testing.T) {
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+func TestECSigningJWKValidateAcceptsOptionalMetadata(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	jwk, err := ECP256SigningJWKFromECDH(priv.PublicKey())
+	jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
 	require.NoError(t, err)
 
 	// All three optional fields are allowed on published signing keys
 	jwk.Alg = "ES256"
 	jwk.Use = "sig"
 	jwk.Kid = "some-kid"
-	require.NoError(t, jwk.ValidateSigningKey())
+	err = jwk.ValidateSigningKey()
+	require.NoError(t, err)
 }
 
-func TestParseECP256SigningJWKRoundTrip(t *testing.T) {
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+func TestParseECSigningJWKRoundTrip(t *testing.T) {
+	for _, alg := range []string{SigningAlgES256, SigningAlgES384, SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			params, _ := ECDSAParameters(alg)
+			priv, err := ecdsa.GenerateKey(params.Curve, rand.Reader)
+			require.NoError(t, err)
+			jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
+			require.NoError(t, err)
+			buf, err := json.Marshal(jwk)
+			require.NoError(t, err)
+
+			parsed, err := ParseECSigningJWK(buf, alg)
+			require.NoError(t, err)
+			assert.Equal(t, jwk, parsed)
+
+			// A key is only valid for the algorithm of its curve
+			for _, other := range []string{SigningAlgES256, SigningAlgES384, SigningAlgES512} {
+				if other == alg {
+					continue
+				}
+				_, err = ParseECSigningJWK(buf, other)
+				require.ErrorContains(t, err, "requires", "a %s key must not parse as %s", alg, other)
+			}
+		})
+	}
+}
+
+func TestParseECSigningJWKRejectsInvalid(t *testing.T) {
+	_, err := ParseECSigningJWK([]byte("not json"), SigningAlgES256)
+	require.Error(t, err)
+
+	_, err = ParseECSigningJWK([]byte(`{"kty":"EC","crv":"P-384","x":"aa","y":"bb"}`), SigningAlgES384)
+	require.Error(t, err)
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	jwk, err := ECP256SigningJWKFromECDH(priv.PublicKey())
+	jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
 	require.NoError(t, err)
 	buf, err := json.Marshal(jwk)
 	require.NoError(t, err)
-
-	parsed, err := ParseECP256SigningJWK(buf)
-	require.NoError(t, err)
-	assert.Equal(t, jwk, parsed)
+	_, err = ParseECSigningJWK(buf, SigningAlgEd25519)
+	require.ErrorContains(t, err, "unsupported signing algorithm")
 }
 
-func TestParseECP256SigningJWKRejectsInvalid(t *testing.T) {
-	_, err := ParseECP256SigningJWK([]byte("not json"))
-	require.Error(t, err)
+func TestParseECSigningPEMRoundTrip(t *testing.T) {
+	for _, alg := range []string{SigningAlgES256, SigningAlgES384, SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			params, _ := ECDSAParameters(alg)
+			priv, err := ecdsa.GenerateKey(params.Curve, rand.Reader)
+			require.NoError(t, err)
+			pubBytes, err := priv.PublicKey.Bytes()
+			require.NoError(t, err)
 
-	_, err = ParseECP256SigningJWK([]byte(`{"kty":"EC","crv":"P-384","x":"aa","y":"bb"}`))
-	require.Error(t, err)
+			spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+			require.NoError(t, err)
+			pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
+
+			raw, err := ParseECSigningPEM(pemBytes, alg)
+			require.NoError(t, err)
+			assert.Equal(t, pubBytes, raw)
+
+			for _, other := range []string{SigningAlgES256, SigningAlgES384, SigningAlgES512} {
+				if other == alg {
+					continue
+				}
+				_, err = ParseECSigningPEM(pemBytes, other)
+				require.ErrorContains(t, err, "public key must be on", "a %s key must not parse as %s", alg, other)
+			}
+		})
+	}
 }
 
-func TestParseECP256SigningPEMRoundTrip(t *testing.T) {
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	pubBytes := priv.PublicKey().Bytes()
-
-	spki, err := x509.MarshalPKIXPublicKey(priv.PublicKey())
-	require.NoError(t, err)
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
-
-	raw, err := ParseECP256SigningPEM(pemBytes)
-	require.NoError(t, err)
-	assert.Equal(t, pubBytes, raw)
-}
-
-func TestParseECP256SigningPEMRejectsInvalid(t *testing.T) {
-	_, err := ParseECP256SigningPEM([]byte("not a pem"))
+func TestParseECSigningPEMRejectsInvalid(t *testing.T) {
+	_, err := ParseECSigningPEM([]byte("not a pem"), SigningAlgES256)
 	require.Error(t, err)
 
 	// Wrong block type
-	_, err = ParseECP256SigningPEM(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{0}}))
+	_, err = ParseECSigningPEM(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{0}}), SigningAlgES256)
 	require.Error(t, err)
 
 	// Non-EC key (RSA) would round-trip through PKIX but must be rejected
 	// We simulate a malformed PKIX body which is a cheaper check than generating an RSA key
-	_, err = ParseECP256SigningPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x01, 0x02}}))
+	_, err = ParseECSigningPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x01, 0x02}}), SigningAlgES256)
 	require.Error(t, err)
+
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edSPKI, err := x509.MarshalPKIXPublicKey(edPub)
+	require.NoError(t, err)
+	_, err = ParseECSigningPEM(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edSPKI}), SigningAlgES256)
+	require.ErrorContains(t, err, "not an ECDSA key")
 }
 
 func TestParseSigningPEMAllowsOnlyTheKeyBlock(t *testing.T) {
-	ecPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ecSPKI, err := x509.MarshalPKIXPublicKey(ecPriv.PublicKey())
+	ecSPKI, err := x509.MarshalPKIXPublicKey(&ecPriv.PublicKey)
 	require.NoError(t, err)
 	ecPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecSPKI}))
 
@@ -205,7 +296,12 @@ func TestParseSigningPEMAllowsOnlyTheKeyBlock(t *testing.T) {
 		parse func([]byte) ([]byte, error)
 		pem   string
 	}{
-		"ES256":   {parse: ParseECP256SigningPEM, pem: ecPEM},
+		"ES256": {
+			parse: func(b []byte) ([]byte, error) {
+				return ParseECSigningPEM(b, SigningAlgES256)
+			},
+			pem: ecPEM,
+		},
 		"Ed25519": {parse: ParseEd25519SigningPEM, pem: edPEM},
 	}
 	for name, p := range parsers {
@@ -251,15 +347,17 @@ func TestEqualIgnoringWhitespace(t *testing.T) {
 }
 
 func TestEncodeSigningPublicKeyPEM(t *testing.T) {
-	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	wantRaw, err := priv.PublicKey.Bytes()
 	require.NoError(t, err)
 
-	encoded, err := EncodeSigningPublicKeyPEM(priv.PublicKey())
+	encoded, err := EncodeSigningPublicKeyPEM(&priv.PublicKey)
 	require.NoError(t, err)
 
-	raw, err := ParseECP256SigningPEM([]byte(encoded))
+	raw, err := ParseECSigningPEM([]byte(encoded), SigningAlgES256)
 	require.NoError(t, err)
-	require.Equal(t, priv.PublicKey().Bytes(), raw)
+	require.Equal(t, wantRaw, raw)
 }
 
 func TestEd25519SigningJWKFromPublicKeyRoundTrip(t *testing.T) {

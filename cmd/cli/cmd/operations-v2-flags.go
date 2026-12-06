@@ -3,14 +3,11 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"maps"
 	"os"
@@ -70,7 +67,7 @@ type v2OperationFlagsBase struct {
 	// Each operation accepts a different subset of values, validated in its own Validate()
 	// - encrypt: only "json" (default)
 	// - decrypt: "json" (default) or "raw" (write decrypted plaintext as raw bytes)
-	// - sign:    "json" (default: JSON envelope), "jws" (compact JWS string), or "raw" (64-byte r||s signature)
+	// - sign:    "json" (default: JSON envelope), "jws" (compact JWS string), or "raw" (raw signature bytes)
 	Format string
 
 	// Trust store: the CLI pins the server's hybrid anchor (ES384 + ML-DSA-87) on first contact and refuses to proceed on mismatch
@@ -717,10 +714,11 @@ func (f *v2OperationFlagsSign) BindToCommand(cmd *cobra.Command) {
 	// --algorithm and --key-label are required for sign
 	_ = cmd.MarkFlagRequired("algorithm")
 	_ = cmd.MarkFlagRequired("key-label")
+	cmd.Flag("algorithm").Usage = "Signing algorithm: 'ES256', 'ES384', 'ES512', 'Ed25519', 'Ed25519ph', 'ML-DSA-44', 'ML-DSA-65', or 'ML-DSA-87'"
 
 	cmd.Flag("format").Usage = "Output format: 'json' (default: JSON envelope with base64url signature), 'jws' (compact JWS string), or 'raw' (raw signature bytes). 'jws' requires --input and isn't supported for Ed25519ph"
 	cmd.Flags().StringVarP(&f.Input, "input", "i", "", "Path to the message file to sign - use '-' to read from stdin")
-	cmd.Flags().StringVarP(&f.Digest, "digest", "d", "", "Pre-computed digest (hex or base64url): 32-byte SHA-256 for ES256, 64-byte SHA-512 for Ed25519ph - not supported for Ed25519 and ML-DSA")
+	cmd.Flags().StringVarP(&f.Digest, "digest", "d", "", "Pre-computed digest (hex or base64url): SHA-256 for ES256, SHA-384 for ES384, SHA-512 for ES512 and Ed25519ph - not supported for Ed25519 and ML-DSA")
 	cmd.Flags().StringVar(&f.JwsHeader, "jws-header", "", "Optional JSON fragment merged into the default protected header when building a JWS from --input")
 	cmd.MarkFlagsMutuallyExclusive("input", "digest")
 }
@@ -861,7 +859,7 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 	}
 	defer in.Close()
 
-	// ES256 and Ed25519ph send only a digest, so without JWS the input is hashed while it's read, and it can be of any size
+	// ECDSA and Ed25519ph send only a digest, so without JWS the input is hashed while it's read, and it can be of any size
 	if !f.jwsOutput && f.Algorithm != protocolv2.SigningAlgEd25519 {
 		valueB64, hashErr := hashSignInput(f.Algorithm, in)
 		if hashErr != nil {
@@ -879,7 +877,7 @@ func (f *v2OperationFlagsSign) resolveFromInput() error {
 			return fmt.Errorf("failed to read input: %w", err)
 		}
 		if len(data) > maxInputBytes {
-			return fmt.Errorf("input exceeds the maximum allowed size of %d KB for Ed25519 - use ES256 or Ed25519ph to sign larger inputs", maxInputBytes>>10)
+			return fmt.Errorf("input exceeds the maximum allowed size of %d KB for Ed25519 - use ES256, ES384, ES512, or Ed25519ph to sign larger inputs", maxInputBytes>>10)
 		}
 	} else {
 		// A JWS embeds the payload, so it must be read in full
@@ -935,37 +933,22 @@ func (f *v2OperationFlagsSign) buildJWSSigningInput(data []byte) ([]byte, error)
 }
 
 func encodeSignInputValue(algorithm string, data []byte) (string, error) {
-	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		// ECDSA with P-256 uses SHA256
-		return utils.SHA256Base64URL(data), nil
-
-	case protocolv2.SigningAlgEd25519:
-		// With Ed25519, data is hashed during the signing process
+	// With Ed25519, data is hashed during the signing process
+	if algorithm == protocolv2.SigningAlgEd25519 {
 		return base64.RawURLEncoding.EncodeToString(data), nil
-
-	case protocolv2.SigningAlgEd25519ph:
-		// Ed25519 pre-hashed uses SHA-512
-		sum := sha512.Sum512(data)
-		return base64.RawURLEncoding.EncodeToString(sum[:]), nil
-
-	default:
-		return "", fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
+
+	return hashSignInput(algorithm, bytes.NewReader(data))
 }
 
 // hashSignInput returns the digest that the browser signs for algorithms that sign a hash of the message, reading the input as a stream
 func hashSignInput(algorithm string, r io.Reader) (string, error) {
-	var h hash.Hash
-	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		h = sha256.New()
-	case protocolv2.SigningAlgEd25519ph:
-		h = sha512.New()
-	default:
+	digestHash, ok := protocolv2.SigningDigestHash(algorithm)
+	if !ok {
 		return "", fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
 
+	h := digestHash.New()
 	_, err := io.Copy(h, r)
 	if err != nil {
 		return "", fmt.Errorf("failed to read input: %w", err)
@@ -978,9 +961,8 @@ func signJWSProtectedAlg(algorithm string) string {
 	switch algorithm {
 	case protocolv2.SigningAlgEd25519:
 		return "EdDSA"
-	case protocolv2.SigningAlgES256:
-		return protocolv2.SigningAlgES256
-	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512,
+		protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
 		return algorithm
 	default:
 		// Indicates a development-time error
@@ -990,25 +972,29 @@ func signJWSProtectedAlg(algorithm string) string {
 
 // resolveFromDigest decodes a pre-computed digest from hex or base64url
 func (f *v2OperationFlagsSign) resolveFromDigest() error {
+	digestHash, ok := protocolv2.SigningDigestHash(f.Algorithm)
+	if !ok {
+		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
+	}
+
+	trimmed := strings.TrimRight(f.Digest, "=")
 	raw, err := hex.DecodeString(f.Digest)
 	if err != nil {
-		raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(f.Digest, "="))
+		raw, err = utils.DecodeBase64URLCanonical(trimmed)
 		if err != nil {
 			return errors.New("invalid --digest: not valid hex or base64url")
 		}
+	} else if len(raw) != digestHash.Size() && len(raw) != 32 && len(raw) != 48 && len(raw) != 64 {
+		// An 86-character base64url SHA-512 digest whose characters are all hex digits decodes as 43 hex bytes
+		// Keep 32-, 48-, and 64-byte hex digests as hex so passing a SHA-256 hex digest to ES384 still fails
+		b64, b64Err := utils.DecodeBase64URLCanonical(trimmed)
+		if b64Err == nil && len(b64) == digestHash.Size() {
+			raw = b64
+		}
 	}
 
-	switch f.Algorithm {
-	case protocolv2.SigningAlgES256:
-		if len(raw) != sha256.Size {
-			return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", sha256.Size, len(raw))
-		}
-	case protocolv2.SigningAlgEd25519ph:
-		if len(raw) != sha512.Size {
-			return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", sha512.Size, len(raw))
-		}
-	default:
-		return fmt.Errorf("unsupported signing algorithm %q", f.Algorithm)
+	if len(raw) != digestHash.Size() {
+		return fmt.Errorf("invalid --digest length: expected %d bytes, got %d", digestHash.Size(), len(raw))
 	}
 
 	f.resolvedValueB64 = base64.RawURLEncoding.EncodeToString(raw)
@@ -1063,7 +1049,6 @@ func parseAndValidateV2SignResponse(state, keyLabel, algorithm string, plain []b
 		return nil, nil, fmt.Errorf("invalid signature base64url: %w", err)
 	}
 
-	// Signatures have a fixed size for each algorithm: 64 bytes for ES256 and Ed25519, and more for ML-DSA
 	sigSize, err := protocolv2.SigningSignatureSize(algorithm)
 	if err != nil {
 		return nil, nil, err

@@ -5,7 +5,6 @@ package cryptocore
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/hkdf"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -13,7 +12,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"math/big"
 
 	"golang.org/x/crypto/argon2"
 
@@ -31,9 +29,6 @@ const (
 	operationKeySize = 32
 	argon2idKeySize  = 32
 	argon2idSaltSize = 16
-
-	// es256SeedSize is 384 bits, so reducing it modulo the P-256 order has negligible bias, as in FIPS 186-5 A.2.1
-	es256SeedSize = 48
 )
 
 // Canonical names of the AEAD primitives, bound into the HKDF info of operation keys
@@ -205,7 +200,7 @@ type SigningKey struct {
 	mldsaKey   *mldsa.PrivateKey
 }
 
-// DeriveSigningKey derives the signing key for a key label and algorithm (ES256, Ed25519, Ed25519ph, or an ML-DSA parameter set, in canonical form)
+// DeriveSigningKey derives the signing key for a key label and algorithm (ES256, ES384, ES512, Ed25519, Ed25519ph, or an ML-DSA parameter set, in canonical form)
 // Each algorithm gets its own key, domain-separated from the request key and operation keys
 // Mirrors deriveSigningKeyPair in client/web/src/lib/crypto.ts
 func DeriveSigningKey(primaryKey []byte, userID string, keyLabel string, algorithm string) (*SigningKey, error) {
@@ -227,14 +222,15 @@ func DeriveSigningKey(primaryKey []byte, userID string, keyLabel string, algorit
 
 	info := "revaulter/v2/signingKey\nalgorithm=" + algorithm + "\nkeyLabel=" + keyLabel + "\nuserId=" + userID + "\nv=1"
 
-	if algorithm == protocolv2.SigningAlgES256 {
-		seed, err := hkdf.Key(sha256.New, primaryKey, nil, info, es256SeedSize)
+	ecParams, isECDSA := protocolv2.ECDSAParameters(algorithm)
+	if isECDSA {
+		seed, err := hkdf.Key(sha256.New, primaryKey, nil, info, ecParams.SeedSize())
 		if err != nil {
 			return nil, fmt.Errorf("failed to derive the signing key: %w", err)
 		}
 		defer clear(seed)
 
-		key, err := es256KeyFromSeed(seed)
+		key, err := ecParams.KeyFromSeed(seed)
 		if err != nil {
 			return nil, err
 		}
@@ -267,26 +263,6 @@ func DeriveSigningKey(primaryKey []byte, userID string, keyLabel string, algorit
 	defer clear(seed)
 
 	return &SigningKey{Algorithm: algorithm, KeyLabel: keyLabel, ed25519Key: ed25519.NewKeyFromSeed(seed)}, nil
-}
-
-// es256KeyFromSeed maps the seed to a P-256 scalar in [1, n-1] as (seed mod (n-1)) + 1, like noble's mapHashToField
-func es256KeyFromSeed(seed []byte) (*ecdsa.PrivateKey, error) {
-	n := elliptic.P256().Params().N
-	nMinusOne := new(big.Int).Sub(n, big.NewInt(1))
-
-	scalar := new(big.Int).SetBytes(seed)
-	scalar.Mod(scalar, nMinusOne)
-	scalar.Add(scalar, big.NewInt(1))
-
-	scalarBytes := scalar.FillBytes(make([]byte, 32))
-	defer clear(scalarBytes)
-
-	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalarBytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the ES256 key: %w", err)
-	}
-
-	return key, nil
 }
 
 // normalizeAEADAlgorithm maps every accepted spelling of an AEAD algorithm to the primitive name the web client uses

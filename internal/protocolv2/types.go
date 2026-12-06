@@ -39,9 +39,15 @@ const MaxEnvelopeCiphertextSize = 300 << 10
 
 var ErrEnvelopeCiphertextTooLarge = fmt.Errorf("ciphertext cannot be larger than %d KB", MaxEnvelopeCiphertextSize>>10)
 
-// SigningAlgES256 is the JWA identifier for ECDSA using P-256 with SHA-256
 const (
+	// SigningAlgES256 is the JWA identifier for ECDSA using P-256 with SHA-256
 	SigningAlgES256 = "ES256"
+
+	// SigningAlgES384 is the JWA identifier for ECDSA using P-384 with SHA-384
+	SigningAlgES384 = "ES384"
+
+	// SigningAlgES512 is the JWA identifier for ECDSA using P-521 with SHA-512
+	SigningAlgES512 = "ES512"
 
 	// SigningAlgEd25519 is pure Ed25519 (PureEdDSA / RFC 8032)
 	SigningAlgEd25519 = "Ed25519"
@@ -72,6 +78,12 @@ func NormalizeSigningAlgorithm(alg string) (canonical string, ok bool) {
 	switch strings.ToUpper(alg) {
 	case SigningAlgES256:
 		return SigningAlgES256, true
+	case SigningAlgES384:
+		return SigningAlgES384, true
+	case SigningAlgES512:
+		return SigningAlgES512, true
+
+	// Match uppercase forms explicitly because the canonical constants have mixed case
 	case "ED25519":
 		return SigningAlgEd25519, true
 	case "ED25519PH":

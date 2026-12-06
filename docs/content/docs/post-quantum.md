@@ -55,8 +55,8 @@ TLS has two separate parts: key exchange (which encrypts the connection) and the
 ### Signing keys and SSH
 
 - Signing operations (`revaulter-cli sign`): You choose the algorithm for each signing key under _Settings → Signing keys_. Pick `ML-DSA-44`, `ML-DSA-65`, or `ML-DSA-87` whenever the system verifying your signatures supports PQ ML-DSA.  
-  Classical algorithms (`ES256`, `Ed25519`, and `Ed25519ph`) remain available when you sign for tools that only accept classical signatures, such as Git commit verification or standard JWT verifiers.
-- SSH agent (`revaulter-cli ssh-agent`): OpenSSH 10.6 and newer support hybrid `ssh-mldsa44-ed25519` user and host keys, though `revaulter-cli ssh-agent` currently supports only `ES256` and `Ed25519` keys.  
+  Classical algorithms (`ES256`, `ES384`, `ES512`, `Ed25519`, and `Ed25519ph`) remain available when you sign for tools that only accept classical signatures, such as Git commit verification or standard JWT verifiers.
+- SSH agent (`revaulter-cli ssh-agent`): OpenSSH 10.6 and newer support hybrid `ssh-mldsa44-ed25519` user and host keys, though `revaulter-cli ssh-agent` currently supports only ECDSA (`ES256`, `ES384`, `ES512`) and `Ed25519` keys.  
   Additionally, even though this is outside of Revaulter's scope, OpenSSH 9.9 and newer use PQ key exchange to encrypt SSH sessions, so recorded SSH traffic is protected.
 
 ### External integrations

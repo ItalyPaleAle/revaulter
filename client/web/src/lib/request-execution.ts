@@ -4,11 +4,12 @@ import {
     decryptRequestPayload,
     deriveOperationKeyBytes,
     deriveSigningKeyPair,
+    ecdsaDigestSize,
     encryptTransportEnvelope,
     SIGNING_ALGORITHMS,
     type SigningAlgorithm,
+    signDigestEcdsa,
     signDigestEd25519ph,
-    signDigestEs256,
     signingJwkToPem,
     signMessageEd25519,
 } from '$lib/crypto'
@@ -146,12 +147,16 @@ export async function buildResponseEnvelope(params: {
             try {
                 switch (req.algorithm) {
                     case 'ES256':
-                        // For ES256, the value is pre-hashed always
-                        if (value.length !== 32) {
-                            throw new Error('sign: ES256 digest must be exactly 32 bytes')
+                    case 'ES384':
+                    case 'ES512': {
+                        // ECDSA requests always carry a pre-computed SHA-256, SHA-384, or SHA-512 digest
+                        const digestSize = ecdsaDigestSize(req.algorithm)
+                        if (value.length !== digestSize) {
+                            throw new Error(`sign: ${req.algorithm} digest must be exactly ${digestSize} bytes`)
                         }
-                        signature = await signDigestEs256(secretKey, value)
+                        signature = await signDigestEcdsa(req.algorithm, secretKey, value)
                         break
+                    }
 
                     case 'Ed25519':
                         // For Ed25519 the value is not pre-hashed

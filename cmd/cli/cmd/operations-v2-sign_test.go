@@ -39,7 +39,7 @@ func newSignFlagsWithRequired(t *testing.T) *v2OperationFlagsSign {
 
 func TestSignValidateRejectsUnsupportedAlgorithm(t *testing.T) {
 	f := newSignFlagsWithRequired(t)
-	f.Algorithm = "ES384"
+	f.Algorithm = "RS256"
 	f.Digest = strings.Repeat("aa", 32)
 
 	err := f.Validate()
@@ -48,22 +48,25 @@ func TestSignValidateRejectsUnsupportedAlgorithm(t *testing.T) {
 }
 
 func TestSignValidateAlgorithmCaseInsensitive(t *testing.T) {
-	for _, alg := range []string{"es256", "Es256", "ES256", "eS256", "ed25519", "ED25519PH"} {
+	for _, alg := range []string{"es256", "Es256", "ES256", "eS256", "es384", "Es512", "ed25519", "ED25519PH"} {
 		t.Run(alg, func(t *testing.T) {
 			f := newSignFlagsWithRequired(t)
 			f.Algorithm = alg
 			if strings.EqualFold(alg, protocolv2.SigningAlgEd25519) {
 				dir := t.TempDir()
 				path := filepath.Join(dir, "msg.bin")
-				require.NoError(t, os.WriteFile(path, []byte("case-test"), 0o600))
+				err := os.WriteFile(path, []byte("case-test"), 0o600)
+				require.NoError(t, err)
 				f.Input = path
 			} else {
-				f.Digest = strings.Repeat("aa", 64)
-				if strings.EqualFold(alg, protocolv2.SigningAlgES256) {
-					f.Digest = strings.Repeat("aa", 32)
-				}
+				canonical, ok := protocolv2.NormalizeSigningAlgorithm(alg)
+				require.True(t, ok)
+				digestHash, ok := protocolv2.SigningDigestHash(canonical)
+				require.True(t, ok)
+				f.Digest = strings.Repeat("aa", digestHash.Size())
 			}
-			require.NoError(t, f.Validate())
+			err := f.Validate()
+			require.NoError(t, err)
 		})
 	}
 }
@@ -178,6 +181,7 @@ func TestSignValidateInputSizeLimit(t *testing.T) {
 		large[i] = byte(i)
 	}
 	sha256Sum := sha256.Sum256(large)
+	sha384Sum := sha512.Sum384(large)
 	sha512Sum := sha512.Sum512(large)
 
 	tests := []struct {
@@ -189,6 +193,8 @@ func TestSignValidateInputSizeLimit(t *testing.T) {
 		wantErr   string
 	}{
 		{name: "ES256 above the limit", algorithm: protocolv2.SigningAlgES256, size: len(large), wantValue: base64.RawURLEncoding.EncodeToString(sha256Sum[:])},
+		{name: "ES384 above the limit", algorithm: protocolv2.SigningAlgES384, size: len(large), wantValue: base64.RawURLEncoding.EncodeToString(sha384Sum[:])},
+		{name: "ES512 above the limit", algorithm: protocolv2.SigningAlgES512, size: len(large), wantValue: base64.RawURLEncoding.EncodeToString(sha512Sum[:])},
 		{name: "Ed25519ph above the limit", algorithm: protocolv2.SigningAlgEd25519ph, size: len(large), wantValue: base64.RawURLEncoding.EncodeToString(sha512Sum[:])},
 		{name: "ES256 JWS above the limit", algorithm: protocolv2.SigningAlgES256, format: "jws", size: len(large)},
 		{name: "Ed25519 at the limit", algorithm: protocolv2.SigningAlgEd25519, size: maxInputBytes, wantValue: base64.RawURLEncoding.EncodeToString(large[:maxInputBytes])},
@@ -250,6 +256,82 @@ func TestSignValidateFormatJwsWithInputBuildsSegments(t *testing.T) {
 	// Value must be SHA-256 of "<header>.<payload>"
 	expected := sha256.Sum256([]byte(f.jwsHeaderSegment + "." + f.jwsPayloadSegment))
 	require.Equal(t, base64.RawURLEncoding.EncodeToString(expected[:]), f.resolvedValueB64)
+}
+
+func TestSignValidateFormatJwsECDSA(t *testing.T) {
+	msg := []byte("jws-payload")
+	path := filepath.Join(t.TempDir(), "msg.bin")
+	err := os.WriteFile(path, msg, 0o600)
+	require.NoError(t, err)
+
+	for _, alg := range []string{protocolv2.SigningAlgES384, protocolv2.SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			f := newSignFlagsWithRequired(t)
+			f.Algorithm = alg
+			f.Input = path
+			f.Format = "jws"
+			err := f.Validate()
+			require.NoError(t, err)
+
+			// ES384 and ES512 use their canonical name as JOSE alg
+			hdrJSON, err := base64.RawURLEncoding.DecodeString(f.jwsHeaderSegment)
+			require.NoError(t, err)
+			var hdr map[string]any
+			err = json.Unmarshal(hdrJSON, &hdr)
+			require.NoError(t, err)
+			require.Equal(t, alg, hdr["alg"])
+
+			digestHash, ok := protocolv2.SigningDigestHash(alg)
+			require.True(t, ok)
+			h := digestHash.New()
+			_, _ = h.Write([]byte(f.jwsHeaderSegment + "." + f.jwsPayloadSegment))
+			require.Equal(t, base64.RawURLEncoding.EncodeToString(h.Sum(nil)), f.resolvedValueB64)
+		})
+	}
+}
+
+func TestSignValidateDigestLengthECDSA(t *testing.T) {
+	tests := []struct {
+		algorithm string
+		size      int
+	}{
+		{algorithm: protocolv2.SigningAlgES256, size: 32},
+		{algorithm: protocolv2.SigningAlgES384, size: 48},
+		{algorithm: protocolv2.SigningAlgES512, size: 64},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algorithm, func(t *testing.T) {
+			f := newSignFlagsWithRequired(t)
+			f.Algorithm = tt.algorithm
+			f.Digest = strings.Repeat("ab", tt.size)
+			err := f.Validate()
+			require.NoError(t, err)
+
+			// Base64url digests are accepted too, including an 86-char all-hex-digit SHA-512 base64url digest
+			rawDigest := make([]byte, tt.size)
+			if tt.size == 48 {
+				// Include a non-hex byte so the 64-char base64url string is distinct from a 32-byte hex digest
+				rawDigest[0] = 0xfb
+			}
+			b64Flags := newSignFlagsWithRequired(t)
+			b64Flags.Algorithm = tt.algorithm
+			b64Flags.Digest = base64.RawURLEncoding.EncodeToString(rawDigest)
+			err = b64Flags.Validate()
+			require.NoError(t, err)
+			require.Equal(t, base64.RawURLEncoding.EncodeToString(rawDigest), b64Flags.resolvedValueB64)
+
+			for _, size := range []int{32, 48, 64} {
+				if size == tt.size {
+					continue
+				}
+				f := newSignFlagsWithRequired(t)
+				f.Algorithm = tt.algorithm
+				f.Digest = strings.Repeat("ab", size)
+				err := f.Validate()
+				require.ErrorContains(t, err, "invalid --digest length")
+			}
+		})
+	}
 }
 
 func TestSignValidateFormatJwsMergesUserHeader(t *testing.T) {

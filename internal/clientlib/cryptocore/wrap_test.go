@@ -2,12 +2,17 @@ package cryptocore
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"encoding/asn1"
 	"encoding/base64"
+	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
@@ -279,6 +284,57 @@ func TestDeriveSigningKey(t *testing.T) {
 		assert.NotEqual(t, a, b)
 	})
 
+	t.Run("ECDSA keys", func(t *testing.T) {
+		message := []byte("the message to sign")
+		thumbprints := map[string]bool{}
+		for _, alg := range []string{protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512} {
+			t.Run(alg, func(t *testing.T) {
+				params, _ := protocolv2.ECDSAParameters(alg)
+
+				key, err := DeriveSigningKey(primaryKey, "user-1", "default", alg)
+				require.NoError(t, err)
+				require.Equal(t, params.Curve, key.ecdsaKey.Curve)
+
+				again, err := DeriveSigningKey(primaryKey, "user-1", "default", alg)
+				require.NoError(t, err)
+				assert.True(t, key.ecdsaKey.Equal(again.ecdsaKey))
+
+				thumbprint, err := key.Thumbprint()
+				require.NoError(t, err)
+				assert.False(t, thumbprints[thumbprint], "each algorithm must have its own key")
+				thumbprints[thumbprint] = true
+
+				// Signatures are raw r||s of the curve's size, deterministic, and low-S, like noble's
+				h := params.Hash.New()
+				_, _ = h.Write(message)
+				digest := h.Sum(nil)
+				sig, err := key.Sign(digest)
+				require.NoError(t, err)
+				require.Len(t, sig, params.SignatureSize())
+				sigAgain, err := again.Sign(digest)
+				require.NoError(t, err)
+				assert.Equal(t, sig, sigAgain)
+
+				r := new(big.Int).SetBytes(sig[:params.CoordinateSize])
+				s := new(big.Int).SetBytes(sig[params.CoordinateSize:])
+				halfOrder := new(big.Int).Rsh(params.Curve.Params().N, 1)
+				assert.LessOrEqual(t, s.Cmp(halfOrder), 0, "s must be in the lower half of the order")
+				assert.True(t, ecdsa.Verify(&key.ecdsaKey.PublicKey, digest, r, s))
+
+				_, err = key.Sign(make([]byte, params.Hash.Size()+1))
+				require.ErrorContains(t, err, "digest must be exactly")
+
+				sshKey, err := key.SSHPublicKey("comment")
+				require.NoError(t, err)
+				assert.True(t, strings.HasPrefix(sshKey, "ecdsa-sha2-"+params.SSHCurve+" "), sshKey)
+				parsed, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(sshKey))
+				require.NoError(t, err)
+				assert.Equal(t, "comment", comment)
+				assert.Equal(t, "ecdsa-sha2-"+params.SSHCurve, parsed.Type())
+			})
+		}
+	})
+
 	t.Run("destroy zeroes the Ed25519 key", func(t *testing.T) {
 		key, err := DeriveSigningKey(primaryKey, "user-1", "default", protocolv2.SigningAlgEd25519)
 		require.NoError(t, err)
@@ -290,4 +346,40 @@ func TestDeriveSigningKey(t *testing.T) {
 		_, err = key.Sign([]byte("message"))
 		require.Error(t, err)
 	})
+}
+
+func TestECDSADERToRaw(t *testing.T) {
+	type derSig struct {
+		R *big.Int
+		S *big.Int
+	}
+
+	// R = 1 (65 leading zero bytes on P-521) and S with top bit of byte 1 set (0x01ff...)
+	maxP521 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 521), big.NewInt(1))
+	der, err := asn1.Marshal(derSig{R: big.NewInt(1), S: maxP521})
+	require.NoError(t, err)
+
+	raw, err := ecdsaDERToRaw(der, 66)
+	require.NoError(t, err)
+	require.Len(t, raw, 132)
+	assert.Equal(t, append(make([]byte, 65), 1), raw[:66])
+	assert.Equal(t, byte(0x01), raw[66])
+	for _, b := range raw[67:] {
+		assert.Equal(t, byte(0xff), b)
+	}
+
+	// Trailing bytes, non-positive values, and values exceeding CoordinateSize*8 bits are rejected
+	_, err = ecdsaDERToRaw(append(bytes.Clone(der), 0x00), 66)
+	require.Error(t, err)
+
+	zeroDER, err := asn1.Marshal(derSig{R: big.NewInt(0), S: big.NewInt(1)})
+	require.NoError(t, err)
+	_, err = ecdsaDERToRaw(zeroDER, 66)
+	require.Error(t, err)
+
+	tooWide := new(big.Int).Lsh(big.NewInt(1), 66*8)
+	wideDER, err := asn1.Marshal(derSig{R: tooWide, S: big.NewInt(1)})
+	require.NoError(t, err)
+	_, err = ecdsaDERToRaw(wideDER, 66)
+	require.Error(t, err)
 }

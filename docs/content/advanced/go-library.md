@@ -142,7 +142,7 @@ Payloads are limited to `revaulter.MaxPayloadSize` (100 KB), because they're sen
 
 `Sign` sends to the browser:
 
-- `ES256`: the SHA-256 digest of the message
+- `ES256`, `ES384`, `ES512`: the SHA-256, SHA-384, or SHA-512 digest of the message, respectively
 - `Ed25519`: the message itself, up to `revaulter.MaxPayloadSize`
 - `Ed25519ph`: the SHA-512 digest of the message
 - ML-DSA (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`): a 64-byte hash of the message and the public key. The key must first be created in the web UI, under **Settings → Signing keys**
@@ -157,7 +157,7 @@ res, err := client.Sign(ctx, revaulter.SignRequest{
 
 `res.Signature` holds the raw signature:
 
-- `ES256`: 64 bytes, in the IEEE P1363 `r||s` form
+- `ES256`, `ES384`, `ES512`: 64, 96, or 132 bytes, in the IEEE P1363 `r||s` form
 - `Ed25519` and `Ed25519ph`: 64 bytes
 - ML-DSA: the standard FIPS 204 encoding
 

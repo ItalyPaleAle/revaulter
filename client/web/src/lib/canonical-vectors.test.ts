@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { p256 } from '@noble/curves/nist.js'
+import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { describe, expect, it } from 'vitest'
 import {
     computeSigningKeyThumbprint,
@@ -104,17 +104,25 @@ describe('shared canonical vectors', () => {
         it('has a vector for every signing algorithm', () => {
             expect(
                 vectors.signingKeyPossession.map((tc: { payload: { algorithm: string } }) => tc.payload.algorithm)
-            ).toEqual(['ES256', 'Ed25519', 'Ed25519ph'])
+            ).toEqual(['ES256', 'ES384', 'ES512', 'Ed25519', 'Ed25519ph'])
         })
 
         for (const tc of vectors.signingKeyPossession) {
             it(tc.name, async () => {
                 const secretKey = base64UrlToBytes(tc.secretKey)
 
-                if (tc.payload.algorithm === 'ES256') {
-                    const pub = p256.getPublicKey(secretKey, false)
-                    expect(bytesToBase64Url(pub.subarray(1, 33))).toBe(tc.jwk.x)
-                    expect(bytesToBase64Url(pub.subarray(33, 65))).toBe(tc.jwk.y)
+                const ecdsaCurves: Record<string, typeof p256 | typeof p384 | typeof p521> = {
+                    ES256: p256,
+                    ES384: p384,
+                    ES512: p521,
+                }
+                const curve = ecdsaCurves[tc.payload.algorithm]
+                if (curve) {
+                    // The secret key is the raw scalar, and the public point is 0x04 || X || Y
+                    const pub = curve.getPublicKey(secretKey, false)
+                    const coordinateSize = (pub.length - 1) / 2
+                    expect(bytesToBase64Url(pub.subarray(1, 1 + coordinateSize))).toBe(tc.jwk.x)
+                    expect(bytesToBase64Url(pub.subarray(1 + coordinateSize))).toBe(tc.jwk.y)
                 } else {
                     expect(bytesToBase64Url(ed25519.getPublicKey(secretKey))).toBe(tc.jwk.x)
                 }

@@ -283,9 +283,7 @@ func TestVerifySigningKeyPublicResponse(t *testing.T) {
 func TestVerifySigningKeyPossession(t *testing.T) {
 	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ecdhPub, err := ecPriv.PublicKey.ECDH()
-	require.NoError(t, err)
-	ecJWK, err := ECP256SigningJWKFromECDH(ecdhPub)
+	ecJWK, err := ECSigningJWKFromECDSA(&ecPriv.PublicKey)
 	require.NoError(t, err)
 	ecJWKJSON, err := json.Marshal(ecJWK)
 	require.NoError(t, err)
@@ -305,7 +303,7 @@ func TestVerifySigningKeyPossession(t *testing.T) {
 		digest := sha256.Sum256(m)
 		r, s, err := ecdsa.Sign(rand.Reader, ecPriv, digest[:])
 		require.NoError(t, err)
-		sig := make([]byte, SigningKeySignatureSize)
+		sig := make([]byte, 64)
 		r.FillBytes(sig[:32])
 		s.FillBytes(sig[32:])
 		return sig
@@ -379,7 +377,44 @@ func TestVerifySigningKeyPossession(t *testing.T) {
 	})
 
 	t.Run("unsupported algorithm", func(t *testing.T) {
-		err := VerifySigningKeyPossession("ES384", ecJWKJSON, payload, esSig)
+		err := VerifySigningKeyPossession("RS256", ecJWKJSON, payload, esSig)
 		require.ErrorContains(t, err, "unsupported signing algorithm")
+	})
+
+	t.Run("ES384 and ES512 curves and cross-curve rejection", func(t *testing.T) {
+		algs := []string{SigningAlgES256, SigningAlgES384, SigningAlgES512}
+		jwks := map[string][]byte{}
+		sigs := map[string][]byte{}
+		for _, alg := range algs {
+			params, ok := ECDSAParameters(alg)
+			require.True(t, ok)
+			priv, err := params.KeyFromSeed(make([]byte, params.SeedSize()))
+			require.NoError(t, err)
+			jwk, err := ECSigningJWKFromECDSA(&priv.PublicKey)
+			require.NoError(t, err)
+			jwkJSON, err := json.Marshal(jwk)
+			require.NoError(t, err)
+			jwks[alg] = jwkJSON
+
+			h := params.Hash.New()
+			_, _ = h.Write(msg)
+			r, s, err := ecdsa.Sign(rand.Reader, priv, h.Sum(nil))
+			require.NoError(t, err)
+			sig := make([]byte, params.SignatureSize())
+			r.FillBytes(sig[:params.CoordinateSize])
+			s.FillBytes(sig[params.CoordinateSize:])
+			sigs[alg] = sig
+
+			err = VerifySigningKeyPossession(alg, jwkJSON, payload, sig)
+			require.NoError(t, err)
+		}
+
+		// Cross-curve JWK and stripped leading-zero P-521 signature are rejected
+		err := VerifySigningKeyPossession(SigningAlgES384, jwks[SigningAlgES256], payload, sigs[SigningAlgES384])
+		require.ErrorContains(t, err, "invalid jwk")
+		err = VerifySigningKeyPossession(SigningAlgES512, jwks[SigningAlgES384], payload, sigs[SigningAlgES512])
+		require.ErrorContains(t, err, "invalid jwk")
+		err = VerifySigningKeyPossession(SigningAlgES512, jwks[SigningAlgES512], payload, sigs[SigningAlgES512][1:])
+		require.ErrorContains(t, err, "signature must be 132 bytes")
 	})
 }

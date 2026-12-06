@@ -1,8 +1,6 @@
 package revaulter
 
 import (
-	"crypto/sha256"
-	"crypto/sha512"
 	"errors"
 	"fmt"
 
@@ -29,6 +27,10 @@ const DefaultEncryptionAlgorithm = AlgorithmXC20P
 const (
 	// AlgorithmES256 is ECDSA using P-256 and SHA-256
 	AlgorithmES256 = protocolv2.SigningAlgES256
+	// AlgorithmES384 is ECDSA using P-384 and SHA-384
+	AlgorithmES384 = protocolv2.SigningAlgES384
+	// AlgorithmES512 is ECDSA using P-521 and SHA-512
+	AlgorithmES512 = protocolv2.SigningAlgES512
 	// AlgorithmEd25519 is pure Ed25519 (PureEdDSA, RFC 8032)
 	AlgorithmEd25519 = protocolv2.SigningAlgEd25519
 	// AlgorithmEd25519ph is Ed25519ph (HashEdDSA, RFC 8032, with SHA-512 prehash)
@@ -69,7 +71,7 @@ func normalizeSigningAlgorithm(algorithm string) (string, error) {
 }
 
 // resolveSigningInput returns the bytes a signature covers for the given algorithm
-// ES256 and Ed25519ph sign a digest of the message, which the caller can also supply pre-computed
+// ECDSA and Ed25519ph sign a digest of the message, which the caller can also supply pre-computed
 // Ed25519 and ML-DSA sign the message itself
 func resolveSigningInput(algorithm string, message []byte, digest []byte) ([]byte, error) {
 	switch {
@@ -79,43 +81,33 @@ func resolveSigningInput(algorithm string, message []byte, digest []byte) ([]byt
 		return nil, errors.New("one of message or digest is required")
 	}
 
-	if len(digest) > 0 {
-		switch algorithm {
-		case protocolv2.SigningAlgES256:
-			if len(digest) != sha256.Size {
-				return nil, fmt.Errorf("invalid digest length for %s: expected %d bytes, got %d", algorithm, sha256.Size, len(digest))
+	switch algorithm {
+	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
+		// With Ed25519 and ML-DSA, the message is hashed during the signing process, so they can't sign a digest
+		if len(digest) > 0 {
+			if algorithm == protocolv2.SigningAlgEd25519 {
+				return nil, errors.New("digest is not supported for Ed25519: pass the message so the raw bytes can be signed")
 			}
-		case protocolv2.SigningAlgEd25519ph:
-			if len(digest) != sha512.Size {
-				return nil, fmt.Errorf("invalid digest length for %s: expected %d bytes, got %d", algorithm, sha512.Size, len(digest))
-			}
-		case protocolv2.SigningAlgEd25519:
-			return nil, errors.New("digest is not supported for Ed25519: pass the message so the raw bytes can be signed")
-		case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
 			return nil, fmt.Errorf("digest is not supported for %s: pass the message", algorithm)
-		default:
-			return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+		}
+		return message, nil
+	}
+
+	// ECDSA and Ed25519ph sign a SHA-256, SHA-384, or SHA-512 digest
+	digestHash, ok := protocolv2.SigningDigestHash(algorithm)
+	if !ok {
+		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	if len(digest) > 0 {
+		if len(digest) != digestHash.Size() {
+			return nil, fmt.Errorf("invalid digest length for %s: expected %d bytes, got %d", algorithm, digestHash.Size(), len(digest))
 		}
 
 		return digest, nil
 	}
 
-	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		// ECDSA with P-256 uses SHA-256
-		sum := sha256.Sum256(message)
-		return sum[:], nil
-
-	case protocolv2.SigningAlgEd25519, protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
-		// With Ed25519 and ML-DSA, the message is hashed during the signing process
-		return message, nil
-
-	case protocolv2.SigningAlgEd25519ph:
-		// Ed25519 pre-hashed uses SHA-512
-		sum := sha512.Sum512(message)
-		return sum[:], nil
-
-	default:
-		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
-	}
+	h := digestHash.New()
+	_, _ = h.Write(message)
+	return h.Sum(nil), nil
 }

@@ -42,14 +42,14 @@ func DecodeBase64URLCanonical(in string) ([]byte, error) {
 	return out, nil
 }
 
-// DecodeBase64URL256 decodes an unpadded base64url string and enforces a length of 32 bytes
-func DecodeBase64URL256(s string) ([]byte, error) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
+// DecodeBase64URLFixed decodes a canonical unpadded base64url string and enforces a length of size bytes
+func DecodeBase64URLFixed(s string, size int) ([]byte, error) {
+	b, err := DecodeBase64URLCanonical(s)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) != 32 {
-		return nil, fmt.Errorf("expected 32 bytes, got %d", len(b))
+	if len(b) != size {
+		return nil, fmt.Errorf("expected %d bytes, got %d", size, len(b))
 	}
 	return b, nil
 }

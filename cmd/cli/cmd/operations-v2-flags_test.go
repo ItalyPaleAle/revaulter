@@ -120,7 +120,7 @@ func TestSignFormatAcceptsJSON(t *testing.T) {
 func TestSignFormatAlgorithmStillEnforced(t *testing.T) {
 	f := newSignFlagsWithRequired(t)
 	f.Format = "raw"
-	f.Algorithm = "ES384"
+	f.Algorithm = "RS256"
 	f.Digest = "00000000000000000000000000000000000000000000000000000000000000aa"
 	err := f.Validate()
 	require.Error(t, err)

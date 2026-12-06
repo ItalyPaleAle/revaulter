@@ -1,16 +1,23 @@
 import { argon2id, sha512 as awasmSha512 } from '@awasm/noble'
 import { concatBytes } from '@awasm/noble/utils.js'
 import { eddsa } from '@noble/curves/abstract/edwards.js'
-import { mapHashToField } from '@noble/curves/abstract/modular.js'
+import { getMinHashLength, mapHashToField } from '@noble/curves/abstract/modular.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { p256 } from '@noble/curves/nist.js'
+import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
 import { canonicalSigningKeyPossessionMessage } from '$lib/crypto-anchor'
 import { deriveMlDsaKeyPair, isMlDsaSigningAlgorithm, mlDsaSigningJwkToSpki, signMessageMlDsa } from '$lib/crypto-mldsa'
 import { AEAD_NONCE_LENGTH, AEAD_TAG_LENGTH, normalizeAeadAlgorithm, performAeadOperation } from '$lib/crypto-symmetric'
 import { assertCanonicalKeyLabel } from '$lib/key-label'
 import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
-import type { Argon2idCost, V2RequestPayloadInner, V2ResponseEnvelope, V2SigningJwk } from '$lib/v2-types'
+import type {
+    Argon2idCost,
+    V2EcdsaSigningAlgorithm,
+    V2EcSigningJwk,
+    V2RequestPayloadInner,
+    V2ResponseEnvelope,
+    V2SigningJwk,
+} from '$lib/v2-types'
 
 /** Mirrors internal/protocolv2.TransportAlg */
 export const TRANSPORT_ALG = 'mlkem1024p384+a256gcm'
@@ -318,7 +325,8 @@ export async function wrapPrimaryKey(params: {
 /**
  * Parses and validates a wrapped primary key envelope from its base64url-encoded form
  */
-// Cap untrusted server Argon2id params so unlock cannot stall; must match internal/server/wrapped-primary-key.go
+// Cap untrusted server Argon2id params so unlock cannot stall
+// Must match internal/server/wrapped-primary-key.go
 const MAX_ARGON2ID_MEMORY_KIB = 256 << 10 // 256 MiB
 const MAX_ARGON2ID_ITERATIONS = 8
 const MAX_ARGON2ID_PARALLELISM = 4
@@ -511,12 +519,14 @@ class InfoObj {
 
     public serialize(): string {
         // Build a canonical info string that is deterministic across implementations
-        // Fields are sorted alphabetically and separated by newlines; no JSON serialization dependency
+        // Fields are sorted alphabetically and separated by newlines
+        // No JSON serialization dependency
         return `algorithm=${this.algorithm}\nkeyLabel=${this.keyLabel}\nuserId=${this.userId}\nv=${this.v}`
     }
 }
 
-/** Derives the 32-byte MLKEM1024-P384 request-encryption seed from the primary key; caller must zero it */
+/** Derives the 32-byte MLKEM1024-P384 request-encryption seed from the primary key
+ * Caller must zero it */
 async function deriveRequestEncSeed(params: { userId: string; primaryKey: Uint8Array }): Promise<Uint8Array> {
     const ikm = await crypto.subtle.importKey('raw', asBuf(params.primaryKey), 'HKDF', false, ['deriveBits'])
     const info = new TextEncoder().encode(
@@ -647,8 +657,8 @@ export async function deriveSigningKeyPair(params: {
         `revaulter/v2/signingKey\nalgorithm=${params.algorithm}\nkeyLabel=${params.keyLabel}\nuserId=${params.userId}\nv=1`
     )
 
-    if (params.algorithm === 'ES256') {
-        return deriveEs256KeyPair(ikm, info)
+    if (isEcdsaSigningAlgorithm(params.algorithm)) {
+        return deriveEcdsaKeyPair(ikm, info, params.algorithm)
     }
 
     if (isMlDsaSigningAlgorithm(params.algorithm)) {
@@ -669,22 +679,81 @@ async function hkdfDeriveBits(ikm: CryptoKey, info: Uint8Array, bits: number): P
     return new Uint8Array(rawBits)
 }
 
-async function deriveEs256KeyPair(ikm: CryptoKey, info: Uint8Array): Promise<DerivedSigningKeyPair> {
-    // Derive 384 bits so the FIPS 186-5 candidate-reduction in mapHashToField has enough input to keep modular bias negligible
-    const rawBits = await hkdfDeriveBits(ikm, info, 384)
-    const secretKey = mapHashToField(rawBits, p256.Point.Fn.ORDER)
-
-    // Derive the uncompressed public point (0x04 || X(32) || Y(32)) from the scalar and split into JWK x/y
-    const pubBytes = p256.getPublicKey(secretKey, false)
-    if (pubBytes.length !== 65 || pubBytes[0] !== 0x04) {
-        throw new Error('Failed to derive uncompressed P-256 public key')
+/**
+ * Curve, hash, and encodings of each ECDSA signing algorithm, mirroring internal/protocolv2.ECDSAParameters
+ * coordinateSize is the size of a coordinate and of a secret scalar: P-521's 521 bits round up to 66 bytes
+ */
+const ECDSA_PARAMETERS = {
+    ES256: { curve: p256, crv: 'P-256', sshCurve: 'nistp256', hash: 'SHA-256', digestSize: 32, coordinateSize: 32 },
+    ES384: { curve: p384, crv: 'P-384', sshCurve: 'nistp384', hash: 'SHA-384', digestSize: 48, coordinateSize: 48 },
+    ES512: { curve: p521, crv: 'P-521', sshCurve: 'nistp521', hash: 'SHA-512', digestSize: 64, coordinateSize: 66 },
+} as const satisfies Record<
+    V2EcdsaSigningAlgorithm,
+    {
+        curve: typeof p256
+        crv: V2EcSigningJwk['crv']
+        sshCurve: string
+        hash: string
+        digestSize: number
+        coordinateSize: number
     }
-    const x = bytesToBase64Url(pubBytes.subarray(1, 33))
-    const y = bytesToBase64Url(pubBytes.subarray(33, 65))
+>
 
-    return {
-        secretKey,
-        publicJwk: { kty: 'EC', crv: 'P-256', x, y },
+/** Reports whether a signing algorithm is one of the ECDSA algorithms */
+export function isEcdsaSigningAlgorithm(algorithm: string): algorithm is V2EcdsaSigningAlgorithm {
+    return Object.hasOwn(ECDSA_PARAMETERS, algorithm)
+}
+
+/** Returns the size of the digest an ECDSA algorithm signs, in bytes */
+export function ecdsaDigestSize(algorithm: V2EcdsaSigningAlgorithm): number {
+    return ECDSA_PARAMETERS[algorithm].digestSize
+}
+
+/** Returns the ECDSA parameters for a JWK curve, as each curve is used by exactly one algorithm */
+function ecdsaParametersForCurve(crv: string) {
+    for (const params of Object.values(ECDSA_PARAMETERS)) {
+        if (params.crv === crv) {
+            return params
+        }
+    }
+
+    throw new Error(`Unsupported EC curve: ${crv}`)
+}
+
+async function deriveEcdsaKeyPair(
+    ikm: CryptoKey,
+    info: Uint8Array,
+    algorithm: V2EcdsaSigningAlgorithm
+): Promise<DerivedSigningKeyPair> {
+    const { curve, crv, coordinateSize } = ECDSA_PARAMETERS[algorithm]
+
+    // Derive 1.5x the byte length of the scalar (48, 72, or 99 bytes), matching mapHashToField's minimum
+    // The extra bits make modular bias negligible when reducing mod (n - 1) per FIPS 186-5 A.2.1
+    const order = curve.Point.Fn.ORDER
+    const rawBits = await hkdfDeriveBits(ikm, info, getMinHashLength(order) * 8)
+    let secretKey: Uint8Array
+    try {
+        secretKey = mapHashToField(rawBits, order)
+    } finally {
+        rawBits.fill(0)
+    }
+
+    try {
+        // Derive the uncompressed public point (0x04 || X || Y) from the scalar and split into JWK x/y
+        const pubBytes = curve.getPublicKey(secretKey, false)
+        if (pubBytes.length !== 1 + 2 * coordinateSize || pubBytes[0] !== 0x04) {
+            throw new Error(`Failed to derive uncompressed ${crv} public key`)
+        }
+        const x = bytesToBase64Url(pubBytes.subarray(1, 1 + coordinateSize))
+        const y = bytesToBase64Url(pubBytes.subarray(1 + coordinateSize))
+
+        return {
+            secretKey,
+            publicJwk: { kty: 'EC', crv, x, y },
+        }
+    } catch (err) {
+        secretKey.fill(0)
+        throw err
     }
 }
 
@@ -704,27 +773,40 @@ async function deriveEd25519KeyPair(ikm: CryptoKey, info: Uint8Array): Promise<D
 }
 
 /** Signing algorithms the sign operation supports, mirroring internal/protocolv2.NormalizeSigningAlgorithm */
-export const SIGNING_ALGORITHMS = ['ES256', 'Ed25519', 'Ed25519ph', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'] as const
+export const SIGNING_ALGORITHMS = [
+    'ES256',
+    'ES384',
+    'ES512',
+    'Ed25519',
+    'Ed25519ph',
+    'ML-DSA-44',
+    'ML-DSA-65',
+    'ML-DSA-87',
+] as const
 
 export type SigningAlgorithm = (typeof SIGNING_ALGORITHMS)[number]
 
 /** Reports whether keys for a signing algorithm have an OpenSSH public key form */
 export function signingAlgorithmHasSshKey(algorithm: string): boolean {
-    return algorithm === 'ES256' || algorithm === 'Ed25519'
+    return isEcdsaSigningAlgorithm(algorithm) || algorithm === 'Ed25519'
 }
 
 /**
- * Signs a 32-byte digest using an ECDSA P-256 raw private scalar
- * Uses `@noble/curves` with `prehash: false` so the signature is over the supplied digest directly, matching standard ES256 verification semantics
- * Returns the raw r||s concatenation (64 bytes)
+ * Signs a pre-computed digest (SHA-256/384/512) with an ECDSA raw private scalar without re-hashing
+ * Returns a deterministic (RFC 6979), low-S raw r||s signature (64, 96, or 132 bytes)
  */
-export async function signDigestEs256(scalar: Uint8Array, digest: Uint8Array): Promise<Uint8Array> {
-    if (digest.length !== 32) {
-        throw new Error(`Expected 32-byte digest, got ${digest.length}`)
+export async function signDigestEcdsa(
+    algorithm: V2EcdsaSigningAlgorithm,
+    scalar: Uint8Array,
+    digest: Uint8Array
+): Promise<Uint8Array> {
+    const { curve, digestSize, coordinateSize } = ECDSA_PARAMETERS[algorithm]
+    if (digest.length !== digestSize) {
+        throw new Error(`Expected ${digestSize}-byte digest, got ${digest.length}`)
     }
-    const sig = p256.sign(digest, scalar, { prehash: false, format: 'compact' })
-    if (sig.length !== 64) {
-        throw new Error(`Expected 64-byte compact signature, got ${sig.length}`)
+    const sig = curve.sign(digest, scalar, { prehash: false, format: 'compact' })
+    if (sig.length !== 2 * coordinateSize) {
+        throw new Error(`Expected ${2 * coordinateSize}-byte compact signature, got ${sig.length}`)
     }
     return sig
 }
@@ -798,9 +880,13 @@ export async function signSigningKeyPossession(params: {
 
     let signature: Uint8Array
     switch (params.algorithm) {
-        case 'ES256': {
-            const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', asBuf(message)))
-            signature = await signDigestEs256(params.secretKey, digest)
+        case 'ES256':
+        case 'ES384':
+        case 'ES512': {
+            const digest = new Uint8Array(
+                await crypto.subtle.digest(ECDSA_PARAMETERS[params.algorithm].hash, asBuf(message))
+            )
+            signature = await signDigestEcdsa(params.algorithm, params.secretKey, digest)
             break
         }
         case 'Ed25519':
@@ -852,11 +938,12 @@ export async function computeSigningKeyThumbprint(jwk: V2SigningJwk): Promise<st
 export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
     let spki: Uint8Array
     if (jwk.kty === 'EC') {
-        // Import into a CryptoKey and export for simplicy and correctness
+        // Reject curves outside ECDSA_PARAMETERS before encoding SPKI via WebCrypto
+        const { crv } = ecdsaParametersForCurve(jwk.crv)
         const pub = await crypto.subtle.importKey(
             'jwk',
-            { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true } as JsonWebKey,
-            { name: 'ECDSA', namedCurve: 'P-256' },
+            { kty: jwk.kty, crv, x: jwk.x, y: jwk.y, ext: true } as JsonWebKey,
+            { name: 'ECDSA', namedCurve: crv },
             true,
             ['verify']
         )
@@ -890,27 +977,50 @@ export async function signingJwkToPem(jwk: V2SigningJwk): Promise<string> {
 
 /** Converts a signing public JWK to the OpenSSH authorized_keys public-key format */
 export function signingJwkToSshPublicKey(jwk: V2SigningJwk, comment?: string): string {
+    if (comment && /[\r\n]/.test(comment)) {
+        throw new Error('SSH public key comment must not contain line breaks')
+    }
+
     let keyType: string
     let blob: Uint8Array
     if (jwk.kty === 'AKP') {
         throw new Error(`${jwk.alg} keys have no SSH public key form`)
     } else if (jwk.kty === 'EC') {
-        const x = base64UrlToBytes(jwk.x)
-        const y = base64UrlToBytes(jwk.y)
-        if (jwk.crv !== 'P-256' || x.length !== 32 || y.length !== 32) {
-            throw new Error('Invalid P-256 public JWK')
+        const { curve, crv, sshCurve, coordinateSize } = ecdsaParametersForCurve(jwk.crv)
+        let x: Uint8Array
+        let y: Uint8Array
+        try {
+            x = canonicalBase64UrlToBytes(jwk.x)
+            y = canonicalBase64UrlToBytes(jwk.y)
+        } catch {
+            throw new Error(`Invalid ${crv} public JWK`)
+        }
+        if (x.length !== coordinateSize || y.length !== coordinateSize) {
+            throw new Error(`Invalid ${crv} public JWK`)
         }
 
-        keyType = 'ecdsa-sha2-nistp256'
-        const curve = 'nistp256'
-        const point = new Uint8Array(65)
+        keyType = `ecdsa-sha2-${sshCurve}`
+        const point = new Uint8Array(1 + 2 * coordinateSize)
         point[0] = 0x04
         point.set(x, 1)
-        point.set(y, 33)
-        blob = sshWireStrings([new TextEncoder().encode(keyType), new TextEncoder().encode(curve), point])
+        point.set(y, 1 + coordinateSize)
+        try {
+            curve.Point.fromBytes(point)
+        } catch {
+            throw new Error(`Invalid ${crv} public JWK`)
+        }
+        blob = sshWireStrings([new TextEncoder().encode(keyType), new TextEncoder().encode(sshCurve), point])
     } else {
-        const x = base64UrlToBytes(jwk.x)
-        if (jwk.crv !== 'Ed25519' || x.length !== 32) {
+        if (jwk.crv !== 'Ed25519') {
+            throw new Error('Invalid Ed25519 public JWK')
+        }
+        let x: Uint8Array
+        try {
+            x = canonicalBase64UrlToBytes(jwk.x)
+        } catch {
+            throw new Error('Invalid Ed25519 public JWK')
+        }
+        if (x.length !== 32) {
             throw new Error('Invalid Ed25519 public JWK')
         }
 

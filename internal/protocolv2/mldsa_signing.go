@@ -36,21 +36,6 @@ func IsMLDSASigningAlgorithm(algorithm string) bool {
 	return ok
 }
 
-// SigningSignatureSize returns the size of the signatures a canonical signing algorithm produces, in bytes
-func SigningSignatureSize(algorithm string) (int, error) {
-	switch algorithm {
-	case SigningAlgES256, SigningAlgEd25519, SigningAlgEd25519ph:
-		return SigningKeySignatureSize, nil
-	}
-
-	params, ok := MLDSAParameters(algorithm)
-	if !ok {
-		return 0, fmt.Errorf("unsupported signing algorithm %q", algorithm)
-	}
-
-	return params.SignatureSize(), nil
-}
-
 // MLDSAMuHasher computes μ for pure ML-DSA with an empty context, reading the message as a stream
 // μ = SHAKE256(tr || 0x00 || 0x00 || message, 64), where tr = SHAKE256(publicKey, 64), as in FIPS 204 Algorithms 2 and 7
 type MLDSAMuHasher struct {

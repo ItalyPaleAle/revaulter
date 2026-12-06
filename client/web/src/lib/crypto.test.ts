@@ -1,6 +1,6 @@
 import { argon2id } from '@awasm/noble'
 import { ed25519, ed25519ph } from '@noble/curves/ed25519.js'
-import { p256 } from '@noble/curves/nist.js'
+import { p256, p384, p521 } from '@noble/curves/nist.js'
 import { bytesToHex } from '@noble/curves/utils.js'
 
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js'
@@ -21,8 +21,8 @@ import {
     MLKEM1024_P384_CIPHERTEXT_SIZE,
     MLKEM1024_P384_PUBLIC_KEY_SIZE,
     parseWrappedPrimaryKeyEnvelope,
+    signDigestEcdsa,
     signDigestEd25519ph,
-    signDigestEs256,
     signingJwkToPem,
     signingJwkToSshPublicKey,
     signMessageEd25519,
@@ -31,7 +31,7 @@ import {
     wrapPrimaryKey,
 } from '$lib/crypto'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
-import type { V2EcP256SigningJwk, V2Ed25519SigningJwk } from '$lib/v2-types'
+import type { V2EcdsaSigningAlgorithm, V2EcSigningJwk, V2Ed25519SigningJwk } from '$lib/v2-types'
 
 // Shared test primary key: 32 bytes of 0xAA (used as IKM for HKDF derivation tests)
 const TEST_PRIMARY_KEY = new Uint8Array(32).fill(0xaa)
@@ -830,7 +830,7 @@ describe('deriveSigningKeyPair', () => {
             deriveSigningKeyPair({
                 userId: 'u',
                 keyLabel: 'k',
-                algorithm: 'ES384',
+                algorithm: 'RS256',
                 primaryKey: TEST_PRIMARY_KEY,
             })
         ).rejects.toThrow(/Unsupported signing algorithm/)
@@ -856,7 +856,7 @@ describe('deriveSigningKeyPair', () => {
             primaryKey: TEST_PRIMARY_KEY,
         })
         expect(es256.publicJwk.kty).toBe('EC')
-        expect((es256.publicJwk as V2EcP256SigningJwk).crv).toBe('P-256')
+        expect((es256.publicJwk as V2EcSigningJwk).crv).toBe('P-256')
         expect((es256.publicJwk as Record<string, unknown>).d).toBeUndefined()
 
         const ed25519Key = await deriveSigningKeyPair({
@@ -871,7 +871,7 @@ describe('deriveSigningKeyPair', () => {
     })
 })
 
-describe('signDigestEs256', () => {
+describe('signDigestEcdsa', () => {
     /** Reconstructs the uncompressed P-256 public key bytes (0x04 || X || Y) from the public JWK */
     function publicKeyBytesFromJwk(jwk: { x: string; y: string }): Uint8Array {
         const x = base64UrlToBytes(jwk.x)
@@ -892,7 +892,7 @@ describe('signDigestEs256', () => {
         })
         const digest = new Uint8Array(32)
         crypto.getRandomValues(digest)
-        const sig = await signDigestEs256(secretKey, digest)
+        const sig = await signDigestEcdsa('ES256', secretKey, digest)
         expect(sig).toBeInstanceOf(Uint8Array)
         expect(sig.length).toBe(64)
         expect(publicJwk.kty).toBe('EC')
@@ -915,7 +915,7 @@ describe('signDigestEs256', () => {
         })
         const digest = new Uint8Array(32)
         crypto.getRandomValues(digest)
-        const sig = await signDigestEs256(secretKey, digest)
+        const sig = await signDigestEcdsa('ES256', secretKey, digest)
         expect(publicJwk.kty).toBe('EC')
         if (publicJwk.kty !== 'EC') {
             throw new Error('expected EC signing key')
@@ -936,8 +936,84 @@ describe('signDigestEs256', () => {
             algorithm: 'ES256',
             primaryKey: TEST_PRIMARY_KEY,
         })
-        await expect(signDigestEs256(secretKey, new Uint8Array(31))).rejects.toThrow(/32-byte digest/)
-        await expect(signDigestEs256(secretKey, new Uint8Array(33))).rejects.toThrow(/32-byte digest/)
+        await expect(signDigestEcdsa('ES256', secretKey, new Uint8Array(31))).rejects.toThrow(/32-byte digest/)
+        await expect(signDigestEcdsa('ES256', secretKey, new Uint8Array(33))).rejects.toThrow(/32-byte digest/)
+    })
+
+    const ecdsaCases: {
+        algorithm: V2EcdsaSigningAlgorithm
+        curve: typeof p384 | typeof p521
+        crv: string
+        hash: string
+        digestSize: number
+        coordinateSize: number
+    }[] = [
+        { algorithm: 'ES384', curve: p384, crv: 'P-384', hash: 'SHA-384', digestSize: 48, coordinateSize: 48 },
+        { algorithm: 'ES512', curve: p521, crv: 'P-521', hash: 'SHA-512', digestSize: 64, coordinateSize: 66 },
+    ]
+
+    it.each(ecdsaCases)(
+        '$algorithm signs a $digestSize-byte digest with a deterministic, low-S signature on $crv',
+        async ({ algorithm, curve, crv, hash, digestSize, coordinateSize }) => {
+            const { secretKey, publicJwk } = await deriveSigningKeyPair({
+                userId: 'u',
+                keyLabel: 'k',
+                algorithm,
+                primaryKey: TEST_PRIMARY_KEY,
+            })
+            expect(secretKey.length).toBe(coordinateSize)
+            if (publicJwk.kty !== 'EC') {
+                throw new Error('expected EC signing key')
+            }
+            expect(publicJwk.crv).toBe(crv)
+            expect(base64UrlToBytes(publicJwk.x).length).toBe(coordinateSize)
+            expect(base64UrlToBytes(publicJwk.y).length).toBe(coordinateSize)
+
+            const message = new TextEncoder().encode('the message to sign')
+            const digest = new Uint8Array(await crypto.subtle.digest(hash, message as BufferSource))
+            expect(digest.length).toBe(digestSize)
+
+            const sig = await signDigestEcdsa(algorithm, secretKey, digest)
+            expect(sig.length).toBe(2 * coordinateSize)
+            expect(await signDigestEcdsa(algorithm, secretKey, digest)).toEqual(sig)
+
+            // noble's verify rejects high-S signatures by default, so this also checks the signature is low-S
+            const pubBytes = new Uint8Array(1 + 2 * coordinateSize)
+            pubBytes[0] = 0x04
+            pubBytes.set(base64UrlToBytes(publicJwk.x), 1)
+            pubBytes.set(base64UrlToBytes(publicJwk.y), 1 + coordinateSize)
+            expect(curve.verify(sig, digest, pubBytes, { prehash: false, format: 'compact' })).toBe(true)
+
+            // WebCrypto verifies the same signature over the message, as a JWS verifier would
+            const pub = await crypto.subtle.importKey(
+                'jwk',
+                { ...publicJwk, ext: true } as JsonWebKey,
+                { name: 'ECDSA', namedCurve: crv },
+                false,
+                ['verify']
+            )
+            expect(
+                await crypto.subtle.verify({ name: 'ECDSA', hash }, pub, sig as BufferSource, message as BufferSource)
+            ).toBe(true)
+
+            await expect(signDigestEcdsa(algorithm, secretKey, new Uint8Array(32))).rejects.toThrow(
+                new RegExp(`${digestSize}-byte digest`)
+            )
+        }
+    )
+
+    it('derives a different key for each ECDSA algorithm', async () => {
+        const thumbprints = new Set<string>()
+        for (const algorithm of ['ES256', 'ES384', 'ES512']) {
+            const { publicJwk } = await deriveSigningKeyPair({
+                userId: 'u',
+                keyLabel: 'k',
+                algorithm,
+                primaryKey: TEST_PRIMARY_KEY,
+            })
+            thumbprints.add(await computeSigningKeyThumbprint(publicJwk))
+        }
+        expect(thumbprints.size).toBe(3)
     })
 })
 
@@ -1073,6 +1149,42 @@ describe('signingJwkToPem', () => {
         expect(reJwk.y).toBe(publicJwk.y)
     })
 
+    it.each([
+        { algorithm: 'ES384', crv: 'P-384' },
+        { algorithm: 'ES512', crv: 'P-521' },
+    ])('round-trips an $algorithm key through SPKI', async ({ algorithm, crv }) => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm,
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+        const pem = await signingJwkToPem(publicJwk)
+
+        const body = pem.replace('-----BEGIN PUBLIC KEY-----\n', '').replace('-----END PUBLIC KEY-----\n', '')
+        const der = Uint8Array.from(atob(body.replaceAll('\n', '')), (c) => c.charCodeAt(0))
+        const pub = await crypto.subtle.importKey(
+            'spki',
+            der as BufferSource,
+            { name: 'ECDSA', namedCurve: crv },
+            true,
+            ['verify']
+        )
+        const reJwk = (await crypto.subtle.exportKey('jwk', pub)) as JsonWebKey
+        expect(reJwk.crv).toBe(crv)
+        expect(reJwk.x).toBe(publicJwk.x)
+        expect(reJwk.y).toBe(publicJwk.y)
+    })
+
+    it('rejects an EC JWK on a curve no signing algorithm uses', async () => {
+        await expect(
+            signingJwkToPem({ kty: 'EC', crv: 'P-192', x: 'AA', y: 'AA' } as unknown as V2EcSigningJwk)
+        ).rejects.toThrow(/Unsupported EC curve/)
+    })
+
     it('serializes an Ed25519 public JWK as PKIX PEM', async () => {
         const { publicJwk } = await deriveSigningKeyPair({
             userId: 'u',
@@ -1123,6 +1235,44 @@ describe('signingJwkToSshPublicKey', () => {
         expect(offset).toBe(blob.length)
     })
 
+    it.each([
+        { algorithm: 'ES384', keyType: 'ecdsa-sha2-nistp384', curve: 'nistp384', coordinateSize: 48 },
+        { algorithm: 'ES512', keyType: 'ecdsa-sha2-nistp521', curve: 'nistp521', coordinateSize: 66 },
+    ])('serializes an $algorithm JWK as $keyType', async ({ algorithm, keyType, curve, coordinateSize }) => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm,
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+        const ssh = signingJwkToSshPublicKey(publicJwk, `k-${algorithm}`)
+        const parts = ssh.trim().split(' ')
+        expect(parts).toHaveLength(3)
+        expect(parts[0]).toBe(keyType)
+
+        const blob = Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0))
+        let offset = 0
+        const readString = () => {
+            const len = (blob[offset] << 24) | (blob[offset + 1] << 16) | (blob[offset + 2] << 8) | blob[offset + 3]
+            offset += 4
+            const out = blob.slice(offset, offset + len)
+            offset += len
+            return out
+        }
+
+        expect(new TextDecoder().decode(readString())).toBe(keyType)
+        expect(new TextDecoder().decode(readString())).toBe(curve)
+        const point = readString()
+        expect(point.length).toBe(1 + 2 * coordinateSize)
+        expect(point[0]).toBe(0x04)
+        expect(bytesToBase64Url(point.slice(1, 1 + coordinateSize))).toBe(publicJwk.x)
+        expect(bytesToBase64Url(point.slice(1 + coordinateSize))).toBe(publicJwk.y)
+        expect(offset).toBe(blob.length)
+    })
+
     it('serializes an Ed25519 JWK as an OpenSSH authorized_keys line', async () => {
         const { publicJwk } = await deriveSigningKeyPair({
             userId: 'u',
@@ -1135,5 +1285,28 @@ describe('signingJwkToSshPublicKey', () => {
         expect(parts).toHaveLength(3)
         expect(parts[0]).toBe('ssh-ed25519')
         expect(parts[2]).toBe('k-Ed25519')
+    })
+
+    it('rejects off-curve or unpadded EC JWKs and line breaks in SSH comments', async () => {
+        const { publicJwk } = await deriveSigningKeyPair({
+            userId: 'u',
+            keyLabel: 'k',
+            algorithm: 'ES512',
+            primaryKey: TEST_PRIMARY_KEY,
+        })
+        if (publicJwk.kty !== 'EC') {
+            throw new Error('expected EC signing key')
+        }
+
+        expect(() => signingJwkToSshPublicKey(publicJwk, 'bad\ncomment')).toThrow(/line breaks/)
+        expect(() => signingJwkToSshPublicKey(publicJwk, 'bad\rcomment')).toThrow(/line breaks/)
+
+        // 65-byte unpadded P-521 coordinate must be rejected
+        const shortX = bytesToBase64Url(new Uint8Array(65))
+        expect(() => signingJwkToSshPublicKey({ ...publicJwk, x: shortX })).toThrow(/Invalid P-521 public JWK/)
+
+        // 66-byte coordinate >= field prime (top byte 0xff) or off-curve point must be rejected
+        const outOfRangeX = bytesToBase64Url(new Uint8Array(66).fill(0xff))
+        expect(() => signingJwkToSshPublicKey({ ...publicJwk, x: outOfRangeX })).toThrow(/Invalid P-521 public JWK/)
     })
 })

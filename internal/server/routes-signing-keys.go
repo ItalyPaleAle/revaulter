@@ -690,28 +690,30 @@ func validateSigningJWKAndPEM(algorithm string, jwkBytes json.RawMessage, pemStr
 		pub        any
 	)
 	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		// Parse the key as JWK
-		jwk, err := protocolv2.ParseECP256SigningJWK(jwkBytes)
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512:
+		jwk, err := protocolv2.ParseECSigningJWK(jwkBytes, algorithm)
 		if err != nil {
 			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Parse the key as PEM
-		pemRaw, err := protocolv2.ParseECP256SigningPEM([]byte(pemStr))
+		pemRaw, err := protocolv2.ParseECSigningPEM([]byte(pemStr), algorithm)
 		if err != nil {
 			return validatedSigningKey{}, fmt.Errorf("invalid pem: %w", err)
 		}
 
-		// Get the public key
-		// This also performs additional validations to ensure the JWK represents a valid ECDH key, on-curve
-		jwkPub, err := jwk.ToECDHPublicKey()
+		// Check that the JWK represents a valid on-curve ECDSA public key
+		jwkPub, err := jwk.ToECDSAPublicKey()
+		if err != nil {
+			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
+		}
+		jwkRaw, err := jwkPub.Bytes()
 		if err != nil {
 			return validatedSigningKey{}, fmt.Errorf("invalid jwk: %w", err)
 		}
 
 		// Ensure the two keys are equal
-		if !bytes.Equal(jwkPub.Bytes(), pemRaw) {
+		if !bytes.Equal(jwkRaw, pemRaw) {
 			return validatedSigningKey{}, errors.New("jwk and pem do not match")
 		}
 

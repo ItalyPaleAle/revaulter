@@ -92,6 +92,50 @@
             "signature": "nbxMELL5urlSAAOu18F_mgDWG1QHaxSP3CEvO99acdN_QWFPMV-U0LUefM8wNusYf4b1CoOhcsX6untNNb-32Q"
         },
         {
+            "name": "ES384 proof of possession",
+            "secretKey": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHiImKi4yNjo-Q",
+            "jwk": {
+                "kty": "EC",
+                "crv": "P-384",
+                "x": "9bo9TW3lPEuMEf4vInboCBvKllJ10krB4FT5XPWs5L7gAzStL0EfLUR10EVi494l",
+                "y": "qL4kDxKOT7FJLp1JlJ5RefrpU33KdkUCPOfEpY9Z2W0elc7l-wV9uGvCRUOJFKTY"
+            },
+            "payload": {
+                "userId": "user-vec-1",
+                "algorithm": "ES384",
+                "keyLabel": "vectors+label",
+                "keyId": "9vCvwcldhhECjgSjoO9lJlnLZI_YP0D1c7jm7QaEVuI",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\nalgorithm=ES384\nkeyLabel=vectors+label\nkeyId=9vCvwcldhhECjgSjoO9lJlnLZI_YP0D1c7jm7QaEVuI\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "message": "revaulter/v2/signing-key-possession\nuserId=user-vec-1\nalgorithm=ES384\nkeyLabel=vectors+label\nkeyId=9vCvwcldhhECjgSjoO9lJlnLZI_YP0D1c7jm7QaEVuI\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "signature": "0ROYrBRa5JHvsayNZwxX7HE1m_yH_Fs2YmlrQSOTIHmA33KDIOV3bGB0ForIKLlvVO54iuhsYQBwXyG740Xqm8MRhKbc7XIbuWueY8PYxmeBKEmbgy9omXXcfz2cg-U7"
+        },
+        {
+            "name": "ES512 proof of possession",
+            "secretKey": "AaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8DBwsPExcbHyMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi",
+            "jwk": {
+                "kty": "EC",
+                "crv": "P-521",
+                "x": "ACTuFkmoRyoA5ZKIeNAoOUn4Pj7p3oFbfvKR8xCgigbqTdWBeDTxPdhQasD2Owo4zoHq1Bci2rrLvm107ZJgG29x",
+                "y": "AW-87LFY59y_qlorpE7hBzmgjI75oNfc4xRS2wp9HhDKnFfzsR608c0YNELhCe1zXrsmPOAwx-fUMJf0xUCgAmx-"
+            },
+            "payload": {
+                "userId": "user-vec-1",
+                "algorithm": "ES512",
+                "keyLabel": "vectors+label",
+                "keyId": "APj66DnnnC53yVQsQR3F5T_ccLtLTjVe5oQ8r2jOrrs",
+                "wrappedKeyEpoch": 7,
+                "createdAt": 1730000000,
+                "v": 1
+            },
+            "canonicalBody": "userId=user-vec-1\nalgorithm=ES512\nkeyLabel=vectors+label\nkeyId=APj66DnnnC53yVQsQR3F5T_ccLtLTjVe5oQ8r2jOrrs\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "message": "revaulter/v2/signing-key-possession\nuserId=user-vec-1\nalgorithm=ES512\nkeyLabel=vectors+label\nkeyId=APj66DnnnC53yVQsQR3F5T_ccLtLTjVe5oQ8r2jOrrs\nwrappedKeyEpoch=7\ncreatedAt=1730000000\nv=1",
+            "signature": "AWIQ2b6Nj_U4Q5Va5ANrUcKLCBJriQ5JNOwWDsPm8jzEI-Nre3TwEh__FvSTNC2YR9rSex58oaeqoO0HU4ws3wOlABJa0FvqO0IhHwhG7A9UYtImC3-rLHWlnCgrazjRF7e0fYAdYXBqHsQSpIIQO68lU2B7l9tRr3-eQ24GZfwS6qvC"
+        },
+        {
             "name": "Ed25519 proof of possession",
             "secretKey": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A",
             "jwk": {
@@ -685,6 +729,30 @@
                 },
                 {
                     "keyLabel": "default",
+                    "algorithm": "ES384",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-384",
+                        "x": "7E2g0mcL24s8dKyHTsX5NVw1PUJYvrv-2x6smceUxvkZb5fbUGyAaDniof2zWWbi",
+                        "y": "USIo2W8Sb8pV87g_eNxMqK5rNc19141cStOdXwzjwsnCwplUcr1daVCX5esMts2o"
+                    },
+                    "thumbprint": "gQcLlwTAJVN3GTvPKVLrsilSP5CKaSsL86i_Yj58Emc",
+                    "pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE7E2g0mcL24s8dKyHTsX5NVw1PUJYvrv+\n2x6smceUxvkZb5fbUGyAaDniof2zWWbiUSIo2W8Sb8pV87g/eNxMqK5rNc19141c\nStOdXwzjwsnCwplUcr1daVCX5esMts2o\n-----END PUBLIC KEY-----\n"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "ES512",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-521",
+                        "x": "AHALH1dxBWk-0SRKy3BBAqXo6VW1rEYDOs6D9B-PZSybIvjqlmJ5Z81e0LUjjzqi-ZceDhyW0Fm0cYPz3QT1KhgW",
+                        "y": "ASmvUGtt_ySGXBGz8F5gF3x0wo0gV3OCUXvafPSldWT1gXXOUet47dEeAeZIRQcAFeIhPPlS56P1VU-Pb-rkDI2s"
+                    },
+                    "thumbprint": "C-YEFtgZ878gSmrN69Db9_6lEvshEk0VVVYLvuIh790",
+                    "pem": "-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQAcAsfV3EFaT7RJErLcEECpejpVbWs\nRgM6zoP0H49lLJsi+OqWYnlnzV7QtSOPOqL5lx4OHJbQWbRxg/PdBPUqGBYBKa9Q\na23/JIZcEbPwXmAXfHTCjSBXc4JRe9p89KV1ZPWBdc5R63jt0R4B5khFBwAV4iE8\n+VLno/VVT49v6uQMjaw=\n-----END PUBLIC KEY-----\n"
+                },
+                {
+                    "keyLabel": "default",
                     "algorithm": "ML-DSA-44",
                     "jwk": {
                         "kty": "AKP",
@@ -806,6 +874,30 @@
                     },
                     "thumbprint": "D3pbSb8X1cETUU9vxMBjCB1aslbXtk5yLCwVD-A2PXw",
                     "pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQiTC7+lA02z9425EZ8q4PIGZMho/\n1hJedAsmglit0e2dXOoQqia4nUk0u40BCdaqz2RQQREFGv95Qyjlcx/8jA==\n-----END PUBLIC KEY-----\n"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "ES384",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-384",
+                        "x": "VpgvYvFCMW9o2JWnK3jros0EBsXxAzgna0Lz6u-iUFDt-R9NZqFTDp5ilm6i0bs3",
+                        "y": "dCudwArsIRVesXdtcJllAz245gyjZqZtMWeNMU6PHC7D8AK19zmJ6Ub-iPewotfX"
+                    },
+                    "thumbprint": "wPBrCw4z7nY_qxtNvqq5wIWrD_u7kHY59leAfpgrZo4",
+                    "pem": "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEVpgvYvFCMW9o2JWnK3jros0EBsXxAzgn\na0Lz6u+iUFDt+R9NZqFTDp5ilm6i0bs3dCudwArsIRVesXdtcJllAz245gyjZqZt\nMWeNMU6PHC7D8AK19zmJ6Ub+iPewotfX\n-----END PUBLIC KEY-----\n"
+                },
+                {
+                    "keyLabel": "default",
+                    "algorithm": "ES512",
+                    "jwk": {
+                        "kty": "EC",
+                        "crv": "P-521",
+                        "x": "AeCmOBDXT1kNBQuEDSdUgNeBv7gboDRod-Aeoe7Pn_PLZ4h-zGwqyqLWM_U-N4_dvoDIlbuHPoT7iOWL9zXVkQ7p",
+                        "y": "AVifnZ0dGD5qrOMIHnBih2olXC5cTO9DXMiHZlQYHv2AgokuHC3Q4sEMbXy3muog4fgKzLi4tBkRotHRYeII8NIP"
+                    },
+                    "thumbprint": "mwIKn-HdWqpWqYtSVtiwL4WWTFGp8OjDfxiRKNslwpI",
+                    "pem": "-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQB4KY4ENdPWQ0FC4QNJ1SA14G/uBug\nNGh34B6h7s+f88tniH7MbCrKotYz9T43j92+gMiVu4c+hPuI5Yv3NdWRDukBWJ+d\nnR0YPmqs4wgecGKHaiVcLlxM70NcyIdmVBge/YCCiS4cLdDiwQxtfLea6iDh+ArM\nuLi0GRGi0dFh4gjw0g8=\n-----END PUBLIC KEY-----\n"
                 },
                 {
                     "keyLabel": "default",

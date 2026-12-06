@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -26,27 +24,36 @@ import (
 )
 
 type testSigningKeyMaterial struct {
-	Priv    *ecdsa.PrivateKey
-	JWK     protocolv2.ECP256SigningJWK
-	JWKJSON json.RawMessage
-	PEM     string
-	ID      string
+	Algorithm string
+	Priv      *ecdsa.PrivateKey
+	JWK       protocolv2.ECSigningJWK
+	JWKJSON   json.RawMessage
+	PEM       string
+	ID        string
 }
 
+// newSigningKeyMaterial returns an ES256 signing key with the JWK and PEM the web client sends for it
 func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 	t.Helper()
 
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	pub, err := priv.PublicKey.ECDH()
+	return newECSigningKeyMaterial(t, protocolv2.SigningAlgES256)
+}
+
+// newECSigningKeyMaterial returns a signing key for an ECDSA algorithm, with the JWK and PEM the web client sends for it
+func newECSigningKeyMaterial(t *testing.T, algorithm string) testSigningKeyMaterial {
+	t.Helper()
+
+	params, ok := protocolv2.ECDSAParameters(algorithm)
+	require.True(t, ok)
+	priv, err := ecdsa.GenerateKey(params.Curve, rand.Reader)
 	require.NoError(t, err)
 
-	jwk, err := protocolv2.ECP256SigningJWKFromECDH(pub)
+	jwk, err := protocolv2.ECSigningJWKFromECDSA(&priv.PublicKey)
 	require.NoError(t, err)
 	jwkJSON, err := json.Marshal(jwk)
 	require.NoError(t, err)
 
-	spki, err := x509.MarshalPKIXPublicKey(pub)
+	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	require.NoError(t, err)
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki})
 
@@ -54,11 +61,12 @@ func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 	require.NoError(t, err)
 
 	return testSigningKeyMaterial{
-		Priv:    priv,
-		JWK:     jwk,
-		JWKJSON: jwkJSON,
-		PEM:     string(pemBytes),
-		ID:      id,
+		Algorithm: algorithm,
+		Priv:      priv,
+		JWK:       jwk,
+		JWKJSON:   jwkJSON,
+		PEM:       string(pemBytes),
+		ID:        id,
 	}
 }
 
@@ -66,15 +74,18 @@ func newSigningKeyMaterial(t *testing.T) testSigningKeyMaterial {
 func (km testSigningKeyMaterial) possession(t *testing.T, canonicalBody string) string {
 	t.Helper()
 
+	params, ok := protocolv2.ECDSAParameters(km.Algorithm)
+	require.True(t, ok)
 	payload, err := protocolv2.ParseSigningKeyPublicationPayload(canonicalBody)
 	require.NoError(t, err)
-	digest := sha256.Sum256(protocolv2.CanonicalSigningKeyPossessionMessage(&payload))
-	r, s, err := ecdsa.Sign(rand.Reader, km.Priv, digest[:])
+	h := params.Hash.New()
+	_, _ = h.Write(protocolv2.CanonicalSigningKeyPossessionMessage(&payload))
+	r, s, err := ecdsa.Sign(rand.Reader, km.Priv, h.Sum(nil))
 	require.NoError(t, err)
 
-	sig := make([]byte, protocolv2.SigningKeySignatureSize)
-	r.FillBytes(sig[:32])
-	s.FillBytes(sig[32:])
+	sig := make([]byte, params.SignatureSize())
+	r.FillBytes(sig[:params.CoordinateSize])
+	s.FillBytes(sig[params.CoordinateSize:])
 	return base64.RawURLEncoding.EncodeToString(sig)
 }
 
@@ -406,8 +417,12 @@ func TestServerV2SigningKeyPublishValidatesInputs(t *testing.T) {
 
 	km := newSigningKeyMaterial(t)
 
-	// Unsupported algorithm rejected (only ES256 is valid in v1)
-	status := doPost(t, map[string]any{"algorithm": "ES384", "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
+	// Unsupported algorithm rejected
+	status := doPost(t, map[string]any{"algorithm": "RS256", "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
+	require.Equal(t, http.StatusBadRequest, status)
+
+	// A P-256 key can't be stored for another ECDSA algorithm
+	status = doPost(t, map[string]any{"algorithm": protocolv2.SigningAlgES384, "keyLabel": "k", "jwk": km.JWKJSON, "pem": km.PEM})
 	require.Equal(t, http.StatusBadRequest, status)
 
 	// Missing keyLabel
@@ -1671,7 +1686,7 @@ func TestServerV2SigningKeyPublishMLDSA(t *testing.T) {
 	}
 
 	// A possession signature of the wrong size, like a 64-byte classical signature, is rejected
-	createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.SigningKeySignatureSize))
+	createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
 	status, body := doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
 	require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
 
@@ -1712,4 +1727,133 @@ func TestServerV2SigningKeyPublishMLDSA(t *testing.T) {
 	status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".pem", nil)
 	require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
 	require.Equal(t, km.PEM, string(body))
+}
+
+func TestValidateSigningJWKAndPEMECDSA(t *testing.T) {
+	algorithms := []string{protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512}
+	for _, alg := range algorithms {
+		t.Run(alg, func(t *testing.T) {
+			km := newECSigningKeyMaterial(t, alg)
+
+			key, err := validateSigningJWKAndPEM(alg, km.JWKJSON, strings.ReplaceAll(km.PEM, "\n", "\r\n"))
+			require.NoError(t, err)
+			require.Equal(t, km.ID, key.ID)
+			require.Equal(t, km.PEM, key.PEM)
+			require.JSONEq(t, string(km.JWKJSON), string(key.JWK))
+
+			// The PEM of another key on the same curve doesn't match the JWK
+			other := newECSigningKeyMaterial(t, alg)
+			_, err = validateSigningJWKAndPEM(alg, km.JWKJSON, other.PEM)
+			require.ErrorContains(t, err, "jwk and pem do not match")
+
+			// Each algorithm accepts only keys on its own curve
+			for _, otherAlg := range algorithms {
+				if otherAlg == alg {
+					continue
+				}
+				otherCurve := newECSigningKeyMaterial(t, otherAlg)
+
+				_, err = validateSigningJWKAndPEM(otherAlg, km.JWKJSON, otherCurve.PEM)
+				require.ErrorContains(t, err, "invalid jwk")
+
+				_, err = validateSigningJWKAndPEM(alg, km.JWKJSON, otherCurve.PEM)
+				require.ErrorContains(t, err, "invalid pem")
+			}
+		})
+	}
+}
+
+func TestServerV2SigningKeyPublishECDSA(t *testing.T) {
+	setTestConfig(t, "v2-signing-keys-ecdsa.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	aliceCookie, aliceUser := seedV2SessionCookie(t, srv, "user-sign-ecdsa", "Alice")
+	aliceAnchor := seedV2AnchorForUser(t, srv, aliceUser.ID)
+
+	doRequest := func(t *testing.T, method string, path string, body any) (int, []byte) {
+		t.Helper()
+
+		var reqBody io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			reqBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, fmt.Sprintf("https://localhost:%d%s", testServerPort, path), reqBody)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(aliceCookie)
+
+		res, err := client.Do(req)
+		require.NoError(t, err)
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		require.NoError(t, err)
+		return res.StatusCode, raw
+	}
+
+	for _, alg := range []string{protocolv2.SigningAlgES384, protocolv2.SigningAlgES512} {
+		t.Run(alg, func(t *testing.T) {
+			km := newECSigningKeyMaterial(t, alg)
+			keyLabel := "release-" + strings.ToLower(alg)
+			payload, sigEs, sigMl := buildSigningKeyPublicationProof(t, aliceAnchor, aliceUser.ID, km.Algorithm, keyLabel, km.ID, aliceUser.WrappedKeyEpoch)
+			createBody := map[string]any{
+				"algorithm":                   km.Algorithm,
+				"keyLabel":                    keyLabel,
+				"jwk":                         km.JWKJSON,
+				"pem":                         km.PEM,
+				"published":                   true,
+				"publicationPayload":          payload,
+				"publicationSignatureEs384":   sigEs,
+				"publicationSignatureMldsa87": sigMl,
+			}
+
+			// Reject a 64-byte (ES256-sized) possession signature for ES384/ES512
+			createBody["possessionSignature"] = base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+			status, body := doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+			createBody["possessionSignature"] = newECSigningKeyMaterial(t, km.Algorithm).possession(t, payload)
+			status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusBadRequest, status, "unexpected body: %s", body)
+
+			createBody["possessionSignature"] = km.possession(t, payload)
+			status, body = doRequest(t, http.MethodPost, "/v2/api/signing-keys", createBody)
+			require.Equal(t, http.StatusCreated, status, "unexpected body: %s", body)
+
+			// Verify the public JWK, anchor publication proof, and PEM endpoints
+			status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".jwk", nil)
+			require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+			var jwkResp struct {
+				Algorithm                   string          `json:"algorithm"`
+				JWK                         json.RawMessage `json:"jwk"`
+				PublicationPayload          string          `json:"publicationPayload"`
+				PublicationSignatureEs384   string          `json:"publicationSignatureEs384"`
+				PublicationSignatureMldsa87 string          `json:"publicationSignatureMldsa87"`
+			}
+			err := json.Unmarshal(body, &jwkResp)
+			require.NoError(t, err)
+			require.Equal(t, km.Algorithm, jwkResp.Algorithm)
+			require.JSONEq(t, string(km.JWKJSON), string(jwkResp.JWK))
+
+			_, err = protocolv2.VerifySigningKeyPublicResponse(jwkResp.PublicationPayload, jwkResp.PublicationSignatureEs384, jwkResp.PublicationSignatureMldsa87, protocolv2.SigningKeyPublicResponseVerifyOptions{
+				Es384Pub:          &aliceAnchor.Es384Priv.PublicKey,
+				Mldsa87PubBytes:   aliceAnchor.Mldsa87PubBytes,
+				ExpectedUserID:    aliceUser.ID,
+				ExpectedAlgorithm: km.Algorithm,
+				ExpectedKeyLabel:  keyLabel,
+				ExpectedKeyID:     km.ID,
+			})
+			require.NoError(t, err)
+
+			status, body = doRequest(t, http.MethodGet, "/v2/signing-keys/"+km.ID+".pem", nil)
+			require.Equal(t, http.StatusOK, status, "unexpected body: %s", body)
+			require.Equal(t, km.PEM, string(body))
+		})
+	}
 }

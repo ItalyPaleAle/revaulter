@@ -2,6 +2,7 @@ package revaulter
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/mldsa"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/clienttest"
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
 // newTestClient starts a simulated Revaulter server and returns a client for it
@@ -323,7 +325,7 @@ func TestSignAndVerifyES256(t *testing.T) {
 
 	// The signature covers the SHA-256 digest of the message
 	digest := sha256.Sum256(message)
-	require.True(t, ecdsa.Verify(srv.ES256PublicKey(), digest[:], bigFromBytes(res.Signature[:32]), bigFromBytes(res.Signature[32:])))
+	require.True(t, ecdsa.Verify(srv.ECDSAPublicKey(protocolv2.SigningAlgES256), digest[:], bigFromBytes(res.Signature[:32]), bigFromBytes(res.Signature[32:])))
 
 	// Verify via the server-published public key
 	err = client.Verify(ctx, VerifyRequest{
@@ -474,6 +476,102 @@ func TestSignValidatesRequest(t *testing.T) {
 	})
 }
 
+func TestSignAndVerifyES384AndES512(t *testing.T) {
+	tests := []struct {
+		algorithm string
+		hash      crypto.Hash
+		sigSize   int
+	}{
+		{algorithm: AlgorithmES384, hash: crypto.SHA384, sigSize: 96},
+		{algorithm: AlgorithmES512, hash: crypto.SHA512, sigSize: 132},
+	}
+	for _, tc := range tests {
+		t.Run(tc.algorithm, func(t *testing.T) {
+			srv, client := newTestClient(t)
+			ctx := t.Context()
+
+			// Only the digest is sent, so the message can be larger than MaxPayloadSize
+			message := []byte(strings.Repeat("a large message to sign with ECDSA ", 4000))
+			require.Greater(t, len(message), MaxPayloadSize)
+
+			res, err := client.Sign(ctx, SignRequest{
+				KeyLabel:  "my-key",
+				Algorithm: tc.algorithm,
+				Message:   message,
+			})
+			require.NoError(t, err)
+			require.Len(t, res.Signature, tc.sigSize)
+			require.NotEmpty(t, res.SigningKeyID)
+
+			// The signature covers the digest of the message, made with the curve's hash
+			h := tc.hash.New()
+			_, _ = h.Write(message)
+			digest := h.Sum(nil)
+			half := tc.sigSize / 2
+			require.True(t, ecdsa.Verify(srv.ECDSAPublicKey(tc.algorithm), digest, bigFromBytes(res.Signature[:half]), bigFromBytes(res.Signature[half:])))
+
+			// Verify via the server-published public key, from the message or from the digest
+			err = client.Verify(ctx, VerifyRequest{
+				KeyLabel:  "my-key",
+				Algorithm: tc.algorithm,
+				Message:   message,
+				Signature: res.Signature,
+			})
+			require.NoError(t, err)
+			err = client.Verify(ctx, VerifyRequest{
+				KeyLabel:  "my-key",
+				Algorithm: tc.algorithm,
+				Digest:    digest,
+				Signature: res.Signature,
+			})
+			require.NoError(t, err)
+
+			err = client.Verify(ctx, VerifyRequest{
+				KeyLabel:  "my-key",
+				Algorithm: tc.algorithm,
+				Message:   message[1:],
+				Signature: res.Signature,
+			})
+			require.ErrorIs(t, err, ErrInvalidSignature)
+
+			t.Run("signs a pre-computed digest", func(t *testing.T) {
+				res, err := client.Sign(ctx, SignRequest{KeyLabel: "my-key", Algorithm: tc.algorithm, Digest: digest})
+				require.NoError(t, err)
+				require.Len(t, res.Signature, tc.sigSize)
+			})
+
+			t.Run("rejects a digest of the wrong size", func(t *testing.T) {
+				sum := sha256.Sum256(message)
+				_, err := client.Sign(ctx, SignRequest{KeyLabel: "my-key", Algorithm: tc.algorithm, Digest: sum[:]})
+				require.ErrorContains(t, err, "invalid digest length")
+			})
+
+			t.Run("rejects a key on another curve", func(t *testing.T) {
+				key, err := client.SigningPublicKey(ctx, "my-key", AlgorithmES256)
+				require.NoError(t, err)
+
+				// Without an algorithm on the key, the request's algorithm is checked against the key's curve
+				key.Algorithm = ""
+				err = key.Verify(VerifyRequest{Algorithm: tc.algorithm, Message: message, Signature: res.Signature})
+				require.ErrorContains(t, err, "public key is not on")
+
+				err = key.Verify(VerifyRequest{Message: message, Signature: res.Signature})
+				require.ErrorContains(t, err, "algorithm is required")
+			})
+
+			t.Run("normalizes lowercase algorithm and keyLabel on SigningKey", func(t *testing.T) {
+				key, err := client.SigningPublicKey(ctx, "my-key", tc.algorithm)
+				require.NoError(t, err)
+				key.Algorithm = strings.ToLower(tc.algorithm)
+				key.KeyLabel = "MY-KEY"
+
+				err = key.Verify(VerifyRequest{Algorithm: tc.algorithm, KeyLabel: "my-key", Message: message, Signature: res.Signature})
+				require.NoError(t, err)
+			})
+		})
+	}
+}
+
 func TestSigningPublicKey(t *testing.T) {
 	srv, client := newTestClient(t)
 	ctx := t.Context()
@@ -486,7 +584,7 @@ func TestSigningPublicKey(t *testing.T) {
 
 	pub, ok := key.PublicKey.(*ecdsa.PublicKey)
 	require.True(t, ok)
-	require.True(t, pub.Equal(srv.ES256PublicKey()))
+	require.True(t, pub.Equal(srv.ECDSAPublicKey(protocolv2.SigningAlgES256)))
 
 	// A key fetched once can verify signatures without contacting the server again
 	message := []byte("offline verification")

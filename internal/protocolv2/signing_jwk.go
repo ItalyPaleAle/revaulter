@@ -1,8 +1,9 @@
 package protocolv2
 
 import (
-	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,9 +15,9 @@ import (
 	"github.com/italypaleale/revaulter/internal/utils"
 )
 
-// ECP256SigningJWK is the public JWK format for a published ES256 signing key
+// ECSigningJWK is the public JWK format for a published ECDSA signing key: ES256 (P-256), ES384 (P-384), or ES512 (P-521)
 // It permits optional JWA metadata fields since published keys are long-lived and clients may legitimately set them
-type ECP256SigningJWK struct {
+type ECSigningJWK struct {
 	Kty string `json:"kty"`
 	Crv string `json:"crv"`
 	X   string `json:"x"`
@@ -30,62 +31,73 @@ type ECP256SigningJWK struct {
 	D string `json:"d,omitempty"`
 }
 
-// ValidateSigningKey enforces the structural and algorithmic constraints for a published ES256 signing JWK
-func (j *ECP256SigningJWK) ValidateSigningKey() error {
-	if j.Kty != "EC" {
-		return fmt.Errorf("invalid JWK 'kty': %q", j.Kty)
-	}
-	if j.Crv != "P-256" {
-		return fmt.Errorf("invalid JWK 'crv': %q", j.Crv)
-	}
-	if j.X == "" || j.Y == "" {
-		return errors.New("JWK is missing 'x' or 'y'")
-	}
-	if j.D != "" {
-		return errors.New("JWK must not include private member 'd'")
-	}
-	if j.Alg != "" && j.Alg != SigningAlgES256 {
-		return fmt.Errorf("invalid JWK 'alg': %q", j.Alg)
-	}
-	if j.Use != "" && j.Use != "sig" {
-		return fmt.Errorf("invalid JWK 'use': %q", j.Use)
-	}
-
-	// Decode and length-check the coordinates here rather than relying on the caller having invoked ToECDHPublicKey first
-	// Thumbprint() builds its canonical JSON by string concatenation, so it must never see a value containing JSON-significant characters
-	_, err := utils.DecodeBase64URL256(j.X)
-	if err != nil {
-		return fmt.Errorf("invalid JWK 'x': %w", err)
-	}
-
-	_, err = utils.DecodeBase64URL256(j.Y)
-	if err != nil {
-		return fmt.Errorf("invalid JWK 'y': %w", err)
-	}
-
-	return nil
+// ValidateSigningKey enforces the structural and algorithmic constraints for a published ECDSA signing JWK
+func (j *ECSigningJWK) ValidateSigningKey() error {
+	_, _, _, err := j.validateAndDecode()
+	return err
 }
 
-// ToECDHPublicKey converts the signing JWK into a *ecdh.PublicKey (P-256)
-// This also serves as the canonical on-curve check
-func (j *ECP256SigningJWK) ToECDHPublicKey() (*ecdh.PublicKey, error) {
-	x, err := utils.DecodeBase64URL256(j.X)
-	if err != nil {
-		return nil, fmt.Errorf("invalid JWK 'x': %w", err)
+func (j *ECSigningJWK) validateAndDecode() (ECDSAParams, []byte, []byte, error) {
+	if j.Kty != "EC" {
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'kty': %q", j.Kty)
+	}
+	params, ok := ecdsaParametersForJWKCurve(j.Crv)
+	if !ok {
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'crv': %q", j.Crv)
+	}
+	if j.X == "" || j.Y == "" {
+		return ECDSAParams{}, nil, nil, errors.New("JWK is missing 'x' or 'y'")
+	}
+	if j.D != "" {
+		return ECDSAParams{}, nil, nil, errors.New("JWK must not include private member 'd'")
+	}
+	if j.Alg != "" && j.Alg != params.Algorithm {
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'alg': %q", j.Alg)
+	}
+	if j.Use != "" && j.Use != "sig" {
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'use': %q", j.Use)
 	}
 
-	y, err := utils.DecodeBase64URL256(j.Y)
+	// Decode and length-check the coordinates as canonical base64url here rather than relying on ToECDSAPublicKey
+	// Thumbprint() builds its canonical JSON by string concatenation, so X and Y must never contain non-canonical characters
+	x, err := utils.DecodeBase64URLFixed(j.X, params.CoordinateSize)
 	if err != nil {
-		return nil, fmt.Errorf("invalid JWK 'y': %w", err)
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'x': %w", err)
 	}
 
-	buf := make([]byte, 1+32+32)
-	buf[0] = 0x04
-	copy(buf[1:33], x)
-	copy(buf[33:], y)
-	pk, err := ecdh.P256().NewPublicKey(buf)
+	y, err := utils.DecodeBase64URLFixed(j.Y, params.CoordinateSize)
 	if err != nil {
-		return nil, fmt.Errorf("invalid P-256 public point: %w", err)
+		return ECDSAParams{}, nil, nil, fmt.Errorf("invalid JWK 'y': %w", err)
+	}
+
+	return params, x, y, nil
+}
+
+// Algorithm returns the signing algorithm of the key's curve
+func (j *ECSigningJWK) Algorithm() (string, error) {
+	params, _, _, err := j.validateAndDecode()
+	if err != nil {
+		return "", err
+	}
+
+	return params.Algorithm, nil
+}
+
+// ToECDSAPublicKey converts the signing JWK into a *ecdsa.PublicKey on the key's curve, checking that the point is on the curve
+func (j *ECSigningJWK) ToECDSAPublicKey() (*ecdsa.PublicKey, error) {
+	params, x, y, err := j.validateAndDecode()
+	if err != nil {
+		return nil, err
+	}
+
+	point := make([]byte, 1+2*params.CoordinateSize)
+	point[0] = 0x04
+	copy(point[1:1+params.CoordinateSize], x)
+	copy(point[1+params.CoordinateSize:], y)
+
+	pk, err := ecdsa.ParseUncompressedPublicKey(params.Curve, point)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s public point: %w", params.JWKCurve, err)
 	}
 
 	return pk, nil
@@ -93,7 +105,7 @@ func (j *ECP256SigningJWK) ToECDHPublicKey() (*ecdh.PublicKey, error) {
 
 // Thumbprint returns the RFC 7638 JWK thumbprint of the signing key as a base64url-encoded SHA-256 digest
 // The thumbprint is computed only over the required members (crv, kty, x, y) in lexicographic order
-func (j *ECP256SigningJWK) Thumbprint() (string, error) {
+func (j *ECSigningJWK) Thumbprint() (string, error) {
 	err := j.ValidateSigningKey()
 	if err != nil {
 		return "", err
@@ -104,65 +116,92 @@ func (j *ECP256SigningJWK) Thumbprint() (string, error) {
 	return utils.SHA256Base64URL([]byte(canonical)), nil
 }
 
-// ECP256SigningJWKFromECDH converts a *ecdh.PublicKey on P-256 to a JWK
-func ECP256SigningJWKFromECDH(pk *ecdh.PublicKey) (ECP256SigningJWK, error) {
-	if pk == nil {
-		return ECP256SigningJWK{}, errors.New("public key is nil")
+// ECSigningJWKFromECDSA converts a *ecdsa.PublicKey on P-256, P-384, or P-521 to a JWK
+func ECSigningJWKFromECDSA(pk *ecdsa.PublicKey) (ECSigningJWK, error) {
+	if pk == nil || pk.Curve == nil {
+		return ECSigningJWK{}, errors.New("public key is nil")
 	}
-	raw := pk.Bytes()
-	if len(raw) != 65 || raw[0] != 0x04 {
-		return ECP256SigningJWK{}, fmt.Errorf("unexpected P-256 key encoding length: %d", len(raw))
+
+	var params ECDSAParams
+	switch pk.Curve {
+	case elliptic.P256():
+		params, _ = ECDSAParameters(SigningAlgES256)
+	case elliptic.P384():
+		params, _ = ECDSAParameters(SigningAlgES384)
+	case elliptic.P521():
+		params, _ = ECDSAParameters(SigningAlgES512)
+	default:
+		return ECSigningJWK{}, errors.New("public key is not on P-256, P-384, or P-521")
 	}
-	return ECP256SigningJWK{
+
+	raw, err := pk.Bytes()
+	if err != nil {
+		return ECSigningJWK{}, fmt.Errorf("encode %s public key: %w", params.JWKCurve, err)
+	}
+
+	if len(raw) != 1+2*params.CoordinateSize || raw[0] != 0x04 {
+		return ECSigningJWK{}, fmt.Errorf("unexpected %s key encoding length: %d", params.JWKCurve, len(raw))
+	}
+
+	return ECSigningJWK{
 		Kty: "EC",
-		Crv: "P-256",
-		X:   base64.RawURLEncoding.EncodeToString(raw[1:33]),
-		Y:   base64.RawURLEncoding.EncodeToString(raw[33:65]),
+		Crv: params.JWKCurve,
+		X:   base64.RawURLEncoding.EncodeToString(raw[1 : 1+params.CoordinateSize]),
+		Y:   base64.RawURLEncoding.EncodeToString(raw[1+params.CoordinateSize:]),
 	}, nil
 }
 
-// ParseECP256SigningJWK parses and validates a JWK from JSON bytes
-func ParseECP256SigningJWK(raw []byte) (ECP256SigningJWK, error) {
-	var j ECP256SigningJWK
+// ParseECSigningJWK parses and validates an EC public JWK and checks that its curve matches algorithm
+func ParseECSigningJWK(raw []byte, algorithm string) (ECSigningJWK, error) {
+	params, ok := ECDSAParameters(algorithm)
+	if !ok {
+		return ECSigningJWK{}, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
+	var j ECSigningJWK
 	err := json.Unmarshal(raw, &j)
 	if err != nil {
-		return ECP256SigningJWK{}, fmt.Errorf("invalid JWK JSON: %w", err)
+		return ECSigningJWK{}, fmt.Errorf("invalid JWK JSON: %w", err)
 	}
 
 	err = j.ValidateSigningKey()
 	if err != nil {
-		return ECP256SigningJWK{}, err
+		return ECSigningJWK{}, err
+	}
+
+	if j.Crv != params.JWKCurve {
+		return ECSigningJWK{}, fmt.Errorf("JWK is on %q, but %s requires %q", j.Crv, algorithm, params.JWKCurve)
 	}
 
 	return j, nil
 }
 
-// ParseECP256SigningPEM parses a PEM-encoded PKIX public key and returns the raw uncompressed SEC1 encoding (0x04 || X || Y) if the key is on P-256
-// This encoding is what ecdh.P256().NewPublicKey consumes and is equivalent to the underlying bytes of an ecdh.PublicKey
-func ParseECP256SigningPEM(pemBytes []byte) ([]byte, error) {
+// ParseECSigningPEM parses a PEM-encoded PKIX public key on algorithm's curve and returns its uncompressed SEC1 bytes (0x04 || X || Y)
+func ParseECSigningPEM(pemBytes []byte, algorithm string) ([]byte, error) {
+	params, ok := ECDSAParameters(algorithm)
+	if !ok {
+		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
+	}
+
 	pk, err := decodePublicKeyPEM(pemBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	// Accept only ECDSA/ECDH P-256 keys
-	// Convert via ecdh if possible so we avoid reading deprecated ecdsa.PublicKey fields
-	ek, ok := pk.(interface {
-		ECDH() (*ecdh.PublicKey, error)
-	})
-	if ok {
-		edh, convErr := ek.ECDH()
-		if convErr != nil {
-			return nil, fmt.Errorf("public key is not on P-256: %w", convErr)
-		}
-		if edh.Curve() != ecdh.P256() {
-			return nil, errors.New("public key must be on P-256")
-		}
-
-		return edh.Bytes(), nil
+	ecPub, ok := pk.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, errors.New("PEM public key is not an ECDSA key")
+	}
+	if ecPub.Curve != params.Curve {
+		return nil, fmt.Errorf("public key must be on %s", params.JWKCurve)
 	}
 
-	return nil, errors.New("PEM public key is not an ECDSA key")
+	raw, err := ecPub.Bytes()
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s public key: %w", params.JWKCurve, err)
+	}
+
+	return raw, nil
 }
 
 // Ed25519SigningJWK is the public JWK format for a published Ed25519 signing key
@@ -200,7 +239,7 @@ func (j *Ed25519SigningJWK) ValidateSigningKey() error {
 		return fmt.Errorf("invalid JWK 'use': %q", j.Use)
 	}
 
-	_, err := decodeB64URLFixed(j.X, ed25519.PublicKeySize)
+	_, err := utils.DecodeBase64URLFixed(j.X, ed25519.PublicKeySize)
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'x': %w", err)
 	}
@@ -215,7 +254,7 @@ func (j *Ed25519SigningJWK) ToPublicKey() (ed25519.PublicKey, error) {
 		return nil, err
 	}
 
-	x, err := decodeB64URLFixed(j.X, ed25519.PublicKeySize)
+	x, err := utils.DecodeBase64URLFixed(j.X, ed25519.PublicKeySize)
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWK 'x': %w", err)
 	}
@@ -318,7 +357,7 @@ func (j *AKPSigningJWK) ValidateSigningKey() error {
 	}
 
 	// Thumbprint() builds its canonical JSON by string concatenation, so it must never see a value containing JSON-significant characters
-	_, err := decodeB64URLFixed(j.Pub, params.PublicKeySize())
+	_, err := utils.DecodeBase64URLFixed(j.Pub, params.PublicKeySize())
 	if err != nil {
 		return fmt.Errorf("invalid JWK 'pub': %w", err)
 	}
@@ -334,7 +373,7 @@ func (j *AKPSigningJWK) ToPublicKey() (*mldsa.PublicKey, error) {
 	}
 
 	params, _ := MLDSAParameters(j.Alg)
-	pub, err := decodeB64URLFixed(j.Pub, params.PublicKeySize())
+	pub, err := utils.DecodeBase64URLFixed(j.Pub, params.PublicKeySize())
 	if err != nil {
 		return nil, fmt.Errorf("invalid JWK 'pub': %w", err)
 	}

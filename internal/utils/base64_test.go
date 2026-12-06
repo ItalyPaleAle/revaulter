@@ -75,7 +75,7 @@ func TestDecodeBase64URLCanonical(t *testing.T) {
 	}
 }
 
-func TestDecodeBase64URL256(t *testing.T) {
+func TestDecodeBase64URLFixed(t *testing.T) {
 	// Include bytes that encode to '-' and '_' in base64url
 	validData := make([]byte, 32)
 	for i := range validData {
@@ -84,7 +84,7 @@ func TestDecodeBase64URL256(t *testing.T) {
 	validEncoded := base64.RawURLEncoding.EncodeToString(validData)
 
 	t.Run("valid 32 bytes", func(t *testing.T) {
-		out, err := DecodeBase64URL256(validEncoded)
+		out, err := DecodeBase64URLFixed(validEncoded, 32)
 		require.NoError(t, err)
 		assert.Equal(t, validData, out)
 	})
@@ -112,21 +112,25 @@ func TestDecodeBase64URL256(t *testing.T) {
 	}
 	for _, tt := range lengthErrors {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := DecodeBase64URL256(tt.in)
+			out, err := DecodeBase64URLFixed(tt.in, 32)
 			require.ErrorContains(t, err, tt.wantMsg)
 			assert.Nil(t, out)
 		})
 	}
 
 	decodeErrors := map[string]string{
-		"padding":           base64.URLEncoding.EncodeToString(validData),
-		"standard alphabet": base64.RawStdEncoding.EncodeToString(validData),
-		"invalid character": validEncoded[:10] + "!" + validEncoded[11:],
-		"invalid length":    validEncoded[:5],
+		"padding":                base64.URLEncoding.EncodeToString(validData),
+		"standard alphabet":      base64.RawStdEncoding.EncodeToString(validData),
+		"invalid character":      validEncoded[:10] + "!" + validEncoded[11:],
+		"invalid length":         validEncoded[:5],
+		"newline":                validEncoded[:10] + "\n" + validEncoded[10:],
+		"carriage return":        validEncoded[:10] + "\r" + validEncoded[10:],
+		"trailing newline":       validEncoded + "\n",
+		"non-zero trailing bits": validEncoded[:42] + "B",
 	}
 	for name, in := range decodeErrors {
 		t.Run(name, func(t *testing.T) {
-			out, err := DecodeBase64URL256(in)
+			out, err := DecodeBase64URLFixed(in, 32)
 			require.Error(t, err)
 			assert.Nil(t, out)
 		})

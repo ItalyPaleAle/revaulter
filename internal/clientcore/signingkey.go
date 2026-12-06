@@ -3,9 +3,7 @@ package clientcore
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/mldsa"
 	"encoding/json"
 	"errors"
@@ -39,7 +37,7 @@ type SigningKey struct {
 	Algorithm string
 	// KeyID is the RFC 7638 JWK thumbprint, which is the same identifier the browser echoes in sign responses
 	KeyID string
-	// PublicKey is the parsed public key: *ecdsa.PublicKey for ES256, ed25519.PublicKey for Ed25519 and Ed25519ph, and *mldsa.PublicKey for ML-DSA
+	// PublicKey is the parsed public key: *ecdsa.PublicKey for ES256, ES384, and ES512, ed25519.PublicKey for Ed25519 and Ed25519ph, and *mldsa.PublicKey for ML-DSA
 	PublicKey crypto.PublicKey
 	// JWK is the raw JWK returned by the server
 	JWK json.RawMessage
@@ -170,13 +168,13 @@ func parseSigningPubkeyResponse(resp *SigningPubkeyResponse) (*SigningKey, error
 	}
 
 	switch resp.Algorithm {
-	case protocolv2.SigningAlgES256:
-		jwk, err := protocolv2.ParseECP256SigningJWK(resp.JWK)
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512:
+		jwk, err := protocolv2.ParseECSigningJWK(resp.JWK, resp.Algorithm)
 		if err != nil {
 			return nil, fmt.Errorf("parse signing key JWK: %w", err)
 		}
 
-		ecdhPub, err := jwk.ToECDHPublicKey()
+		ecdsaPub, err := jwk.ToECDSAPublicKey()
 		if err != nil {
 			return nil, fmt.Errorf("invalid signing public key: %w", err)
 		}
@@ -184,12 +182,6 @@ func parseSigningPubkeyResponse(resp *SigningPubkeyResponse) (*SigningKey, error
 		key.KeyID, err = jwk.Thumbprint()
 		if err != nil {
 			return nil, fmt.Errorf("compute signing key thumbprint: %w", err)
-		}
-
-		// Convert raw uncompressed point (04 || x || y) to *ecdsa.PublicKey
-		ecdsaPub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), ecdhPub.Bytes())
-		if err != nil {
-			return nil, fmt.Errorf("parse ES256 public key: %w", err)
 		}
 
 		key.PublicKey = ecdsaPub

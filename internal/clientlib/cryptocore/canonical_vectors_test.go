@@ -3,7 +3,6 @@ package cryptocore
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"testing"
@@ -169,7 +168,7 @@ func TestCanonicalKeyHierarchyVectors(t *testing.T) {
 				require.NoError(t, err)
 				assert.JSONEq(t, string(tc.JWK), string(jwk))
 
-				// ES256 signatures are deterministic, as in the web client, so all three match byte for byte
+				// Both ECDSA (RFC 6979 low-S) and Ed25519 signatures are deterministic, so every vector matches byte for byte
 				sig, err := key.SignPossession(&tc.Payload)
 				require.NoError(t, err)
 				assert.Equal(t, tc.Signature, base64.RawURLEncoding.EncodeToString(sig))
@@ -178,12 +177,13 @@ func TestCanonicalKeyHierarchyVectors(t *testing.T) {
 	})
 }
 
-// signingKeyFromSecret builds a signing key from a vector's raw P-256 scalar or Ed25519 seed
+// signingKeyFromSecret builds a signing key from a vector's raw ECDSA scalar or Ed25519 seed
 func signingKeyFromSecret(t *testing.T, algorithm string, secret []byte) *SigningKey {
 	t.Helper()
 
-	if algorithm == protocolv2.SigningAlgES256 {
-		key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), secret)
+	params, ok := protocolv2.ECDSAParameters(algorithm)
+	if ok {
+		key, err := ecdsa.ParseRawPrivateKey(params.Curve, secret)
 		require.NoError(t, err)
 		return &SigningKey{Algorithm: algorithm, ecdsaKey: key}
 	}

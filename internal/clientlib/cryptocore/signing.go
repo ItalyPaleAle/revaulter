@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/mldsa"
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/asn1"
 	"encoding/base64"
@@ -25,8 +24,8 @@ type SigningPublicKey struct {
 	PEM string          `json:"pem"`
 }
 
-// Sign signs the input of a sign request: a 32-byte SHA-256 digest for ES256, the message for Ed25519, a 64-byte SHA-512 digest for Ed25519ph, or the 64-byte μ for ML-DSA
-// ES256 signatures are raw r||s and deterministic (RFC 6979), like the web client's
+// Sign signs the input of a sign request: a SHA-256, SHA-384, or SHA-512 digest for ES256, ES384, or ES512, the message for Ed25519, a 64-byte SHA-512 digest for Ed25519ph, or the 64-byte μ for ML-DSA
+// ECDSA signatures are raw r||s and deterministic (RFC 6979), like the web client's
 // Signing μ gives the pure ML-DSA signature of the message, with an empty context, and ML-DSA signatures are randomized (hedged), so they differ every time
 func (k *SigningKey) Sign(input []byte) ([]byte, error) {
 	if k == nil {
@@ -34,11 +33,12 @@ func (k *SigningKey) Sign(input []byte) ([]byte, error) {
 	}
 
 	switch k.Algorithm {
-	case protocolv2.SigningAlgES256:
-		if len(input) != sha256.Size {
-			return nil, fmt.Errorf("an ES256 digest must be exactly %d bytes", sha256.Size)
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512:
+		params, _ := protocolv2.ECDSAParameters(k.Algorithm)
+		if len(input) != params.Hash.Size() {
+			return nil, fmt.Errorf("an %s digest must be exactly %d bytes", k.Algorithm, params.Hash.Size())
 		}
-		return k.signES256(input)
+		return k.signECDSA(params, input)
 
 	case protocolv2.SigningAlgEd25519:
 		if k.ed25519Key == nil {
@@ -74,19 +74,23 @@ func (k *SigningKey) Sign(input []byte) ([]byte, error) {
 	}
 }
 
-// signES256 returns the deterministic raw r||s signature of a digest
-func (k *SigningKey) signES256(digest []byte) ([]byte, error) {
+// signECDSA returns the deterministic raw r||s signature of a digest
+func (k *SigningKey) signECDSA(params protocolv2.ECDSAParams, digest []byte) ([]byte, error) {
 	if k.ecdsaKey == nil {
 		return nil, errors.New("the signing key is missing")
 	}
+	if k.ecdsaKey.Curve != params.Curve {
+		return nil, fmt.Errorf("the signing key is not on %s", params.JWKCurve)
+	}
 
 	// A nil random source gives an RFC 6979 signature, which is what noble produces by default
-	der, err := k.ecdsaKey.Sign(nil, digest, crypto.SHA256)
+	// RFC 6979 runs HMAC with the hash passed here, which is the one noble pairs with each curve
+	der, err := k.ecdsaKey.Sign(nil, digest, params.Hash)
 	if err != nil {
 		return nil, fmt.Errorf("failed to sign: %w", err)
 	}
 
-	sig, err := ecdsaDERToRaw(der, 32)
+	sig, err := ecdsaDERToRaw(der, params.CoordinateSize)
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +98,10 @@ func (k *SigningKey) signES256(digest []byte) ([]byte, error) {
 	// noble returns the low-S form, so do the same to produce the same bytes
 	// Both forms verify, since (r, n-s) is also a valid signature
 	n := k.ecdsaKey.Curve.Params().N
-	s := new(big.Int).SetBytes(sig[32:])
+	s := new(big.Int).SetBytes(sig[params.CoordinateSize:])
 	if s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
 		s.Sub(n, s)
-		s.FillBytes(sig[32:])
+		s.FillBytes(sig[params.CoordinateSize:])
 	}
 
 	return sig, nil
@@ -116,12 +120,11 @@ func (k *SigningKey) SignPossession(payload *protocolv2.SigningKeyPublicationPay
 
 	msg := protocolv2.CanonicalSigningKeyPossessionMessage(payload)
 	switch k.Algorithm {
-	case protocolv2.SigningAlgES256:
-		digest := sha256.Sum256(msg)
-		return k.Sign(digest[:])
-	case protocolv2.SigningAlgEd25519ph:
-		digest := sha512.Sum512(msg)
-		return k.Sign(digest[:])
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512, protocolv2.SigningAlgEd25519ph:
+		hash, _ := protocolv2.SigningDigestHash(k.Algorithm)
+		h := hash.New()
+		_, _ = h.Write(msg)
+		return k.Sign(h.Sum(nil))
 	case protocolv2.SigningAlgMLDSA44, protocolv2.SigningAlgMLDSA65, protocolv2.SigningAlgMLDSA87:
 		// Signing μ gives the same signature as signing the message, which is what the verifier checks
 		if k.mldsaKey == nil {
@@ -158,7 +161,7 @@ func (k *SigningKey) Thumbprint() (string, error) {
 	}
 
 	switch j := jwk.(type) {
-	case *protocolv2.ECP256SigningJWK:
+	case *protocolv2.ECSigningJWK:
 		return j.Thumbprint()
 	case *protocolv2.Ed25519SigningJWK:
 		return j.Thumbprint()
@@ -189,7 +192,7 @@ func (k *SigningKey) PublicKey() (*SigningPublicKey, error) {
 	return &SigningPublicKey{JWK: jwk, PEM: pem}, nil
 }
 
-// SSHPublicKey returns the OpenSSH authorized_keys line for ES256 or Ed25519 keys
+// SSHPublicKey returns the OpenSSH authorized_keys line for ECDSA or Ed25519 keys
 // Returns "" for Ed25519ph and ML-DSA keys as these have no SSH form in Revaulter
 // Mirrors signingJwkToSshPublicKey in client/web/src/lib/crypto.ts
 func (k *SigningKey) SSHPublicKey(comment string) (string, error) {
@@ -214,12 +217,18 @@ func (k *SigningKey) SSHPublicKey(comment string) (string, error) {
 	)
 	switch p := pub.(type) {
 	case *ecdsa.PublicKey:
-		ecdhPub, eErr := p.ECDH()
-		if eErr != nil {
-			return "", fmt.Errorf("invalid ES256 public key: %w", eErr)
+		params, ok := protocolv2.ECDSAParameters(k.Algorithm)
+		if !ok || p.Curve != params.Curve {
+			return "", fmt.Errorf("public key is not on the curve of %s", k.Algorithm)
 		}
-		keyType = "ecdsa-sha2-nistp256"
-		blob = sshWireStrings([]byte(keyType), []byte("nistp256"), ecdhPub.Bytes())
+
+		raw, eErr := p.Bytes()
+		if eErr != nil {
+			return "", fmt.Errorf("invalid %s public key: %w", k.Algorithm, eErr)
+		}
+
+		keyType = "ecdsa-sha2-" + params.SSHCurve
+		blob = sshWireStrings([]byte(keyType), []byte(params.SSHCurve), raw)
 	case ed25519.PublicKey:
 		keyType = "ssh-ed25519"
 		blob = sshWireStrings([]byte(keyType), []byte(p))
@@ -243,7 +252,7 @@ func sshWireStrings(parts ...[]byte) []byte {
 
 	out := make([]byte, 0, total)
 	for _, part := range parts {
-		// #nosec G115 -- SSH public key components are at most 65 bytes
+		// #nosec G115 -- SSH public key components are at most 133 bytes
 		out = binary.BigEndian.AppendUint32(out, uint32(len(part)))
 		out = append(out, part...)
 	}
@@ -292,14 +301,11 @@ func (k *SigningKey) publicJWK() (any, error) {
 
 	switch p := pub.(type) {
 	case *ecdsa.PublicKey:
-		ecdhPub, err := p.ECDH()
-		if err != nil {
-			return nil, fmt.Errorf("invalid ES256 public key: %w", err)
-		}
-		jwk, err := protocolv2.ECP256SigningJWKFromECDH(ecdhPub)
+		jwk, err := protocolv2.ECSigningJWKFromECDSA(p)
 		if err != nil {
 			return nil, err
 		}
+
 		return &jwk, nil
 	case ed25519.PublicKey:
 		jwk, err := protocolv2.Ed25519SigningJWKFromPublicKey(p)

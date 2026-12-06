@@ -149,7 +149,7 @@ func approveSign(req *Request, payload *requestPayload, value []byte, userID str
 	}
 	defer key.Destroy()
 
-	// ES256 and Ed25519ph take a digest, Ed25519 the message itself, and ML-DSA μ, and Sign checks the sizes
+	// ECDSA and Ed25519ph take a digest, Ed25519 the message itself, and ML-DSA μ, and Sign checks the sizes
 	signature, err := key.Sign(value)
 	if err != nil {
 		return nil, nil, fmt.Errorf("sign: %w", err)

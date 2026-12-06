@@ -55,28 +55,16 @@ func TestNormalizeSigningAlgorithmMLDSA(t *testing.T) {
 		assert.False(t, ok, input)
 	}
 
-	for _, alg := range []string{SigningAlgES256, SigningAlgEd25519, SigningAlgEd25519ph} {
+	tc := []string{
+		SigningAlgES256,
+		SigningAlgES384,
+		SigningAlgES512,
+		SigningAlgEd25519,
+		SigningAlgEd25519ph,
+	}
+	for _, alg := range tc {
 		assert.False(t, IsMLDSASigningAlgorithm(alg))
 	}
-}
-
-func TestSigningSignatureSize(t *testing.T) {
-	tests := map[string]int{
-		SigningAlgES256:     64,
-		SigningAlgEd25519:   64,
-		SigningAlgEd25519ph: 64,
-		SigningAlgMLDSA44:   mldsa.MLDSA44SignatureSize,
-		SigningAlgMLDSA65:   mldsa.MLDSA65SignatureSize,
-		SigningAlgMLDSA87:   mldsa.MLDSA87SignatureSize,
-	}
-	for alg, want := range tests {
-		got, err := SigningSignatureSize(alg)
-		require.NoError(t, err)
-		assert.Equal(t, want, got, alg)
-	}
-
-	_, err := SigningSignatureSize("RS256")
-	require.Error(t, err)
 }
 
 func TestAKPSigningJWKRoundTrip(t *testing.T) {

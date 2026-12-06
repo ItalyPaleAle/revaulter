@@ -65,7 +65,7 @@ type Server struct {
 
 	// Key material the simulated browser holds
 	contentKey []byte
-	es256Key   *ecdsa.PrivateKey
+	ecdsaKeys  map[string]*ecdsa.PrivateKey
 	ed25519Key ed25519.PrivateKey
 	mldsaKeys  map[string]*mldsa.PrivateKey
 
@@ -96,8 +96,12 @@ func NewServer(t *testing.T) *Server {
 
 	requestKey, err := mlkem1024p384.GenerateKey()
 	require.NoError(t, err)
-	es256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	ecdsaKeys := map[string]*ecdsa.PrivateKey{}
+	for _, alg := range []string{protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512} {
+		params, _ := protocolv2.ECDSAParameters(alg)
+		ecdsaKeys[alg], err = ecdsa.GenerateKey(params.Curve, rand.Reader)
+		require.NoError(t, err)
+	}
 	_, ed25519Key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
@@ -116,7 +120,7 @@ func NewServer(t *testing.T) *Server {
 		t:          t,
 		requestKey: requestKey,
 		contentKey: contentKey,
-		es256Key:   es256Key,
+		ecdsaKeys:  ecdsaKeys,
 		ed25519Key: ed25519Key,
 		mldsaKeys:  mldsaKeys,
 		pending:    make(map[string]*pendingRequest),
@@ -199,9 +203,14 @@ func (f *Server) HTTPClient() *http.Client {
 	return f.srv.Client()
 }
 
-// ES256PublicKey returns the public part of the ES256 signing key the simulated browser signs with
-func (f *Server) ES256PublicKey() *ecdsa.PublicKey {
-	return &f.es256Key.PublicKey
+// ECDSAPublicKey returns the public part of the ECDSA signing key the simulated browser signs with, for a canonical ECDSA algorithm
+func (f *Server) ECDSAPublicKey(algorithm string) *ecdsa.PublicKey {
+	key, ok := f.ecdsaKeys[algorithm]
+	if !ok {
+		return nil
+	}
+
+	return &key.PublicKey
 }
 
 // Ed25519PublicKey returns the public part of the Ed25519 signing key the simulated browser signs with
@@ -330,13 +339,8 @@ func (f *Server) handleSigningPubkey(w http.ResponseWriter, r *http.Request) {
 
 	var jwk any
 	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		ecdhPub, err := f.es256Key.PublicKey.ECDH()
-		if !assert.NoError(f.t, err) {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		signingJWK, err := protocolv2.ECP256SigningJWKFromECDH(ecdhPub)
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512:
+		signingJWK, err := protocolv2.ECSigningJWKFromECDSA(f.ECDSAPublicKey(algorithm))
 		if !assert.NoError(f.t, err) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -600,20 +604,18 @@ func (f *Server) sign(algorithm string, value []byte) ([]byte, string, error) {
 	}
 
 	switch algorithm {
-	case protocolv2.SigningAlgES256:
-		r, s, err := ecdsa.Sign(rand.Reader, f.es256Key, value)
+	case protocolv2.SigningAlgES256, protocolv2.SigningAlgES384, protocolv2.SigningAlgES512:
+		params, _ := protocolv2.ECDSAParameters(algorithm)
+		key := f.ecdsaKeys[algorithm]
+		r, s, err := ecdsa.Sign(rand.Reader, key, value)
 		if err != nil {
 			return nil, "", err
 		}
-		sig := make([]byte, 64)
-		r.FillBytes(sig[:32])
-		s.FillBytes(sig[32:])
+		sig := make([]byte, params.SignatureSize())
+		r.FillBytes(sig[:params.CoordinateSize])
+		s.FillBytes(sig[params.CoordinateSize:])
 
-		ecdhPub, err := f.es256Key.PublicKey.ECDH()
-		if err != nil {
-			return nil, "", err
-		}
-		jwk, err := protocolv2.ECP256SigningJWKFromECDH(ecdhPub)
+		jwk, err := protocolv2.ECSigningJWKFromECDSA(&key.PublicKey)
 		if err != nil {
 			return nil, "", err
 		}
