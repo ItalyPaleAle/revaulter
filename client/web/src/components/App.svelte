@@ -499,6 +499,9 @@ async function doRegister() {
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
         })
 
+        // Clear the field after the account is created
+        displayName = ''
+
         const outcome = await beginPasskeyLoginStep()
         if (outcome === 'password-required') {
             passwordInput = ''

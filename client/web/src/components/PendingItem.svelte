@@ -236,6 +236,10 @@ function expiresIn(item: V2PendingRequestItem) {
     return formatDistanceStrict(new Date(item.expiry * 1000), new Date(now), { addSuffix: true })
 }
 
+function isExpired(item: V2PendingRequestItem) {
+    return new Date(item.expiry * 1000) < new Date(now)
+}
+
 function ttlPercent(item: V2PendingRequestItem) {
     const total = (item.expiry - item.date) * 1000
     if (total <= 0) {
@@ -479,7 +483,7 @@ $effect(() => {
     ></div>
     <section class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center px-4 py-6">
         <div
-            class="pointer-events-auto flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl outline-none dark:border-neutral-800 dark:bg-neutral-900"
+            class="pointer-events-auto flex w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl outline-none dark:border-neutral-800 dark:bg-neutral-900"
             role="dialog"
             aria-modal="true"
             aria-labelledby={`request-detail-title-${item.state}`}
@@ -513,31 +517,31 @@ $effect(() => {
             </div>
 
             <dl class="divide-y divide-neutral-100 px-5 py-2 text-sm dark:divide-neutral-800/80">
-                <div class="flex items-baseline justify-between gap-4 py-2.5">
+                <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                     <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Key label</dt>
-                    <dd class="mono break-all text-right text-[13px] font-medium text-neutral-950 dark:text-neutral-50">
+                    <dd class="mono break-all text-[13px] font-medium text-neutral-950 dark:text-neutral-50">
                         {item.keyLabel}
                     </dd>
                 </div>
 
-                <div class="flex items-baseline justify-between gap-4 py-2.5">
+                <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                     <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Algorithm</dt>
-                    <dd class="mono text-right text-[13px] text-neutral-900 dark:text-neutral-100">
+                    <dd class="mono text-[13px] text-neutral-900 dark:text-neutral-100">
                         {item.algorithm}
                     </dd>
                 </div>
 
                 {#if item.note}
-                    <div class="flex items-baseline justify-between gap-4 py-2.5">
-                        <dt class="shrink-0 text-xs font-medium text-neutral-500 dark:text-neutral-400">Note</dt>
-                        <dd class="text-right text-[13px] text-neutral-900 dark:text-neutral-100">
+                    <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
+                        <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Note</dt>
+                        <dd class="text-[13px] text-neutral-900 dark:text-neutral-100">
                             {item.note}
                         </dd>
                     </div>
                 {/if}
 
                 {#if payload.status === 'ready' && payload.code}
-                    <div class="flex items-center justify-between gap-4 py-2.5">
+                    <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-4">
                         <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Verification code</dt>
                         <dd class="flex items-center gap-2.5">
                             <span class="flex gap-1 text-lg leading-none">
@@ -554,18 +558,18 @@ $effect(() => {
                 {/if}
 
                 {#if item.requestor}
-                    <div class="flex items-baseline justify-between gap-4 py-2.5">
+                    <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                         <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Requestor IP</dt>
-                        <dd class="mono text-right text-[13px] text-neutral-900 dark:text-neutral-100">
+                        <dd class="mono break-all text-[13px] text-neutral-900 dark:text-neutral-100">
                             {item.requestor}
                         </dd>
                     </div>
                 {/if}
 
                 {#if item.requestorAuth}
-                    <div class="flex items-baseline justify-between gap-4 py-2.5">
+                    <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                         <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Authentication</dt>
-                        <dd class="text-right text-[13px] text-neutral-900 dark:text-neutral-100">
+                        <dd class="text-[13px] text-neutral-900 dark:text-neutral-100">
                             {item.requestorAuth === 'oidc' ? 'OIDC' : 'Request key'}
                         </dd>
                     </div>
@@ -595,22 +599,26 @@ $effect(() => {
                     </div>
                 {/if}
 
-                <div class="flex items-baseline justify-between gap-4 py-2.5">
+                <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                     <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Requested</dt>
-                    <dd class="text-right text-xs text-neutral-700 dark:text-neutral-300">
+                    <dd class="text-xs text-neutral-700 dark:text-neutral-300">
                         {ageLabel(item)} ({formatExactTime(item.date)})
                     </dd>
                 </div>
 
-                <div class="flex items-baseline justify-between gap-4 py-2.5">
+                <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
                     <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Expires</dt>
-                    <dd class={`text-right text-xs ${ttlIsLow(item) ? 'font-medium text-rose-600 dark:text-rose-400' : 'text-neutral-700 dark:text-neutral-300'}`}>
-                        {expiresIn(item)} ({formatExactTime(item.expiry)})
+                    <dd class={`text-xs ${ttlIsLow(item) ? 'font-medium text-rose-600 dark:text-rose-400' : 'text-neutral-700 dark:text-neutral-300'}`}>
+                        {#if isExpired(item)}
+                            Expired
+                        {:else}
+                            {expiresIn(item)} ({formatExactTime(item.expiry)})
+                        {/if}
                     </dd>
                 </div>
 
-                <div class="py-2.5">
-                    <dt class="mb-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">Request ID</dt>
+                <div class="flex flex-col gap-1 py-2.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-4">
+                    <dt class="text-xs font-medium text-neutral-500 dark:text-neutral-400">Request ID</dt>
                     <dd class="mono break-all text-xs text-neutral-600 dark:text-neutral-400">
                         {item.state}
                     </dd>
