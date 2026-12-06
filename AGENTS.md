@@ -51,6 +51,8 @@ If you modify `internal/config.Config` or any struct referenced from it, always 
 
 The Go build tag `unit` is meant for files that contain helpers for unit tests. It should never be included in a Go test file (ending in `_test.go`).
 
+The Go build tag `e2e` is for the E2E server build and for the helper apps under `tools/` that the Playwright tests run (`go run -tags e2e ./tools/...`).
+
 Log attribute keys are camelCase, e.g. `slog.String("userId", ...)`.
 
 ### Database transactions
@@ -138,6 +140,14 @@ curl -sSL https://github.com/golangci/golangci-lint/releases/download/v${VERSION
 install /tmp/golangci-lint-${VERSION}-linux-amd64/golangci-lint /usr/local/bin
 make lint
 ```
+
+## Apple app
+
+The SwiftUI app is in `client/apple`: most code is in the `RevaulterKit` Swift package, and the Xcode project only holds the app target.
+It links `Revaulter.xcframework`, which `make mobile-xcframework` builds into the package directory.
+After building it, run the package tests with `make test-apple` and build the app with `make build-apple`.
+`make test-apple-e2e` runs the app's models against a real server on 127.0.0.1, started by `tools/e2e-app-harness`.
+Running the macOS app locally requires setting `DEVELOPMENT_TEAM` in `client/apple/Config/Local.xcconfig`, because the Data Protection Keychain and Secure Enclave require signed entitlements (unsigned builds fail at launch with Keychain error `-34018`).
 
 ## Release builds
 

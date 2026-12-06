@@ -1,15 +1,17 @@
 <script lang="ts">
 import AuditLogTab from '$components/AuditLogTab.svelte'
 import Button from '$components/Button.svelte'
+import CredentialsTab from '$components/CredentialsTab.svelte'
 import FirewallTab from '$components/FirewallTab.svelte'
 import Icon from '$components/Icon.svelte'
-import PasskeysTab from '$components/PasskeysTab.svelte'
+import PairDeviceDialog from '$components/PairDeviceDialog.svelte'
 import PasswordTab from '$components/PasswordTab.svelte'
 import RequestAuthTab from '$components/RequestAuthTab.svelte'
 import SigningKeysTab from '$components/SigningKeysTab.svelte'
 import UserTab from '$components/UserTab.svelte'
 
 import { appVersion } from '$lib/app-version'
+import type { PairingFlow } from '$lib/pairing-flow'
 import { type SettingsTab, settingsTabSections, settingsTabs } from '$lib/settings-tabs'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
@@ -56,8 +58,12 @@ interface Props {
     onChangePassword: (password: string) => Promise<void>
     onRemovePassword: () => Promise<void>
     onAddPasskey: (name: string) => Promise<void>
-    onRenamePasskey: (id: string, name: string) => Promise<void>
-    onDeletePasskey: (id: string) => Promise<void>
+    onRenameCredential: (id: string, name: string) => Promise<void>
+    onDeleteCredential: (id: string) => Promise<void>
+    // Set when pairing isn't possible right now, with the reason to show
+    pairingDisabledReason: string | null
+    createPairingFlow: () => PairingFlow
+    onDevicePaired: (deviceName: string) => Promise<void>
     onDeriveSigningKey: (keyLabel: string, algorithm: string) => Promise<DerivedSigningKey>
     onPublishSigningKey: (derived: DerivedSigningKey) => Promise<void>
     onUnpublishSigningKey: (id: string) => Promise<void>
@@ -94,8 +100,11 @@ let {
     onChangePassword,
     onRemovePassword,
     onAddPasskey,
-    onRenamePasskey,
-    onDeletePasskey,
+    onRenameCredential,
+    onDeleteCredential,
+    pairingDisabledReason,
+    createPairingFlow,
+    onDevicePaired,
     onDeriveSigningKey,
     onPublishSigningKey,
     onUnpublishSigningKey,
@@ -104,6 +113,21 @@ let {
 
 let mobileMenuOpen = $state(false)
 let previousTab: SettingsTab | null = null
+let pairingOpen = $state(false)
+
+// Only passkeys are confirmed with WebAuthn, and each keeps its own password
+let passkeyCount = $derived(credentials.filter((cred) => cred.type !== 'device').length)
+
+function openPairing() {
+    error = null
+    success = null
+    pairingOpen = true
+}
+
+async function handleDevicePaired(deviceName: string) {
+    pairingOpen = false
+    await onDevicePaired(deviceName)
+}
 
 // The tab comes from the URL, so it can also change through the browser's back and forward buttons
 // Clear the previous tab's messages whenever it changes, so they don't show up on another tab
@@ -249,18 +273,21 @@ function tabStateClass(id: SettingsTab): string {
         {:else if activeTab === 'password'}
             <PasswordTab
                 {hasPassword}
-                hasOtherPasskeys={credentials.length > 1}
+                hasOtherPasskeys={passkeyCount > 1}
+                hasDevices={passkeyCount < credentials.length}
                 {busy}
                 {onChangePassword}
                 {onRemovePassword}
             />
-        {:else if activeTab === 'passkeys'}
-            <PasskeysTab
+        {:else if activeTab === 'credentials'}
+            <CredentialsTab
                 {credentials}
                 {busy}
+                {pairingDisabledReason}
                 {onAddPasskey}
-                {onRenamePasskey}
-                {onDeletePasskey}
+                {onRenameCredential}
+                {onDeleteCredential}
+                onPairDevice={openPairing}
             />
         {:else if activeTab === 'signing-keys'}
             <SigningKeysTab
@@ -310,3 +337,14 @@ function tabStateClass(id: SettingsTab): string {
         GitHub
     </a>
 </footer>
+
+{#if pairingOpen}
+    <PairDeviceDialog
+        createFlow={createPairingFlow}
+        passwordRequired={hasPassword}
+        onClose={() => {
+            pairingOpen = false
+        }}
+        onPaired={handleDevicePaired}
+    />
+{/if}

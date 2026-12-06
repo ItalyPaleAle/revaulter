@@ -1,5 +1,12 @@
-// Each settings tab's ID is also its path in the URL, for example `#/settings/passkeys`
-export type SettingsTab = 'user' | 'passkeys' | 'password' | 'signing-keys' | 'request-auth' | 'firewall' | 'audit-logs'
+// Each settings tab's ID is also its path in the URL, for example `#/settings/credentials`
+export type SettingsTab =
+    | 'user'
+    | 'credentials'
+    | 'password'
+    | 'signing-keys'
+    | 'request-auth'
+    | 'firewall'
+    | 'audit-logs'
 
 export type SettingsTabMeta = {
     id: SettingsTab
@@ -13,7 +20,7 @@ export const defaultSettingsTab: SettingsTab = 'user'
 export const settingsTabSections: SettingsTabMeta[][] = [
     [
         { id: 'user', label: 'User', icon: 'user' },
-        { id: 'passkeys', label: 'Passkeys', icon: 'shield' },
+        { id: 'credentials', label: 'Credentials', icon: 'shield' },
         { id: 'password', label: 'Password', icon: 'lock-closed' },
     ],
     [{ id: 'signing-keys', label: 'Signing keys', icon: 'lock-keyhole' }],

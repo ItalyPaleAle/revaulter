@@ -1,0 +1,63 @@
+name: Apple app
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - v3
+    paths:
+      - "client/apple/**"
+      - "client/lib/**"
+      - "internal/**"
+      - "tools/e2e-app-harness/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/apple.yaml"
+  pull_request:
+    branches:
+      - main
+      - v3
+    paths:
+      - "client/apple/**"
+      - "client/lib/**"
+      - "internal/**"
+      - "tools/e2e-app-harness/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/apple.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    name: Build and test the Apple app
+    # The iOS 26 and macOS 26 SDKs are required for the Secure Enclave ML-KEM and ML-DSA keys
+    runs-on: macos-26
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: Build XCFramework
+        run: |
+          make mobile-xcframework
+
+      - name: Run Swift package tests
+        run: |
+          make test-apple
+
+      - name: Build the app for the iOS Simulator and macOS without signing
+        run: |
+          make build-apple
+
+      - name: Run end-to-end tests against a local server
+        run: |
+          make test-apple-e2e

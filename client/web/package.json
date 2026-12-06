@@ -37,6 +37,7 @@
     "@noble/post-quantum": "0.7.1",
     "arraybuffer-encoding": "1.1.0",
     "date-fns": "4.4.0",
+    "qr": "0.7.2",
     "svelte": "5.57.3",
     "svelte-spa-router": "5.1.1",
     "tailwindcss": "4.3.3"

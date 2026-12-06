@@ -7,7 +7,10 @@ interface RequestOptions {
     headers?: Record<string, string>
     body?: BodyInit
     postData?: unknown
+    // Request timeout in ms; 0 disables it, for long-polls
     timeout?: number
+    // Aborts the request when the caller is no longer interested in it
+    signal?: AbortSignal
 }
 
 /**
@@ -110,6 +113,19 @@ export async function Request<T>(url: string, options: RequestOptions = {}): Pro
         reqOptions.signal = controller.signal
     }
 
+    // Abort the request together with the caller's signal
+    const abortFromCaller = () => {
+        controller.abort(options.signal?.reason)
+    }
+    if (options.signal) {
+        if (options.signal.aborted) {
+            controller.abort(options.signal.reason)
+        } else {
+            options.signal.addEventListener('abort', abortFromCaller, { once: true })
+        }
+        reqOptions.signal = controller.signal
+    }
+
     // Make the request
     try {
         let p = fetch(url, reqOptions)
@@ -141,6 +157,8 @@ export async function Request<T>(url: string, options: RequestOptions = {}): Pro
             throw Error('Request has timed out')
         }
         throw err
+    } finally {
+        options.signal?.removeEventListener('abort', abortFromCaller)
     }
 }
 

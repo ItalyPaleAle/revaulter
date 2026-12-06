@@ -27,16 +27,19 @@ func TestErrorCodes(t *testing.T) {
 		err  error
 		code string
 	}{
-		"session error":         {session.ErrPasswordRequired, ErrorCodePasswordRequired},
-		"wrapped session error": {fmt.Errorf("unlock: %w", session.ErrWrongPassword), ErrorCodeWrongPassword},
-		"session wrapping API":  {fmt.Errorf("%w: %w", session.ErrDeviceLoginFailed, &api.Error{StatusCode: http.StatusUnauthorized}), ErrorCodeDeviceLoginFailed},
-		"stored keys":           {&session.StoredKeysError{Problems: []string{"request public key"}}, ErrorCodeStoredKeysMismatch},
-		"unauthorized":          {&api.Error{StatusCode: http.StatusUnauthorized, Message: "No session"}, ErrorCodeUnauthorized},
-		"rate limited":          {&api.Error{StatusCode: http.StatusTooManyRequests}, ErrorCodeRateLimited},
-		"server":                {&api.Error{StatusCode: http.StatusConflict}, ErrorCodeServer},
-		"canceled":              {context.Canceled, ErrorCodeCanceled},
-		"timeout":               {fmt.Errorf("request failed: %w", context.DeadlineExceeded), ErrorCodeTimeout},
-		"other":                 {errors.New("boom"), ErrorCodeOther},
+		"session error":           {session.ErrPasswordRequired, ErrorCodePasswordRequired},
+		"wrapped session error":   {fmt.Errorf("unlock: %w", session.ErrWrongPassword), ErrorCodeWrongPassword},
+		"session wrapping API":    {fmt.Errorf("%w: %w", session.ErrDeviceLoginFailed, &api.Error{StatusCode: http.StatusUnauthorized}), ErrorCodeDeviceLoginFailed},
+		"stored keys":             {&session.StoredKeysError{Problems: []string{"request public key"}}, ErrorCodeStoredKeysMismatch},
+		"unauthorized":            {&api.Error{StatusCode: http.StatusUnauthorized, Message: "No session"}, ErrorCodeUnauthorized},
+		"rate limited":            {&api.Error{StatusCode: http.StatusTooManyRequests}, ErrorCodeRateLimited},
+		"server":                  {&api.Error{StatusCode: http.StatusConflict}, ErrorCodeServer},
+		"canceled":                {context.Canceled, ErrorCodeCanceled},
+		"bridged cancel callback": {bridgePlatformError(errors.New("canceled: user canceled"), nil), ErrorCodeCanceled},
+		"bridged auth callback":   {bridgePlatformError(errors.New("authentication_failed: Touch ID failed"), nil), ErrorCodeAuthenticationFailed},
+		"bridged keychain":        {bridgePlatformError(errors.New("item locked"), errKeychain), ErrorCodeKeychain},
+		"timeout":                 {fmt.Errorf("request failed: %w", context.DeadlineExceeded), ErrorCodeTimeout},
+		"other":                   {errors.New("boom"), ErrorCodeOther},
 	}
 
 	for name, tt := range tests {
@@ -181,6 +184,17 @@ func TestTransportAdapter(t *testing.T) {
 		_, err = adapter.response(t.Context(), nil, nil)
 		require.ErrorContains(t, err, "no response")
 	})
+}
+
+// gobind frees the memory behind byte slice arguments when the call returns, so NewHTTPResponse must not keep the caller's slice
+func TestNewHTTPResponseCopiesBody(t *testing.T) {
+	body := []byte("response body")
+	res := NewHTTPResponse(http.StatusOK, "{}", body)
+	clear(body)
+	assert.Equal(t, []byte("response body"), res.Body)
+
+	res = NewHTTPResponse(http.StatusNoContent, "{}", nil)
+	assert.Empty(t, res.Body)
 }
 
 func TestNewClient(t *testing.T) {

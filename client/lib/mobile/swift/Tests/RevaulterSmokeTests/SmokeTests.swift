@@ -162,3 +162,9 @@ final class MockInfoTransport: NSObject, MobileTransportProtocol {
     #expect(err == nil)
     _ = client
 }
+
+@Test func httpResponseKeepsItsBody() throws {
+    // The body must survive the Data it was made from, which the bridge frees after the call
+    let response = try #require(MobileNewHTTPResponse(200, "{}", Data("response body".utf8)))
+    #expect(response.body == Data("response body".utf8))
+}

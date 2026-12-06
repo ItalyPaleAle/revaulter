@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"encoding/base64"
@@ -73,7 +74,8 @@ func NewHTTPResponse(statusCode int, headersJSON string, body []byte) *HTTPRespo
 	return &HTTPResponse{
 		StatusCode:  statusCode,
 		HeadersJSON: headersJSON,
-		Body:        body,
+		// gobind passes byte slice arguments over memory it frees when the call returns, so keep a copy
+		Body: bytes.Clone(body),
 	}
 }
 
@@ -146,11 +148,19 @@ func (a deviceKeysAdapter) PublicKeys() (*protocolv2.DevicePublicKeys, error) {
 }
 
 func (a deviceKeysAdapter) SignES384(message []byte) ([]byte, error) {
-	return a.keys.SignES384(message)
+	sig, err := a.keys.SignES384(message)
+	if err != nil {
+		return nil, bridgePlatformError(err, nil)
+	}
+	return sig, nil
 }
 
 func (a deviceKeysAdapter) SignMLDSA87(message []byte) ([]byte, error) {
-	return a.keys.SignMLDSA87(message)
+	sig, err := a.keys.SignMLDSA87(message)
+	if err != nil {
+		return nil, bridgePlatformError(err, nil)
+	}
+	return sig, nil
 }
 
 func (a deviceKeysAdapter) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
@@ -159,11 +169,19 @@ func (a deviceKeysAdapter) ECDHP384(ephemeralPublicKey []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid ephemeral P-384 public key: %w", err)
 	}
 
-	return a.keys.ECDHP384(ephemeralPublicKey)
+	secret, err := a.keys.ECDHP384(ephemeralPublicKey)
+	if err != nil {
+		return nil, bridgePlatformError(err, nil)
+	}
+	return secret, nil
 }
 
 func (a deviceKeysAdapter) DecapsulateMLKEM1024(mlkemCiphertext []byte) ([]byte, error) {
-	return a.keys.DecapsulateMLKEM1024(mlkemCiphertext)
+	secret, err := a.keys.DecapsulateMLKEM1024(mlkemCiphertext)
+	if err != nil {
+		return nil, bridgePlatformError(err, nil)
+	}
+	return secret, nil
 }
 
 type keyFactoryAdapter struct {
@@ -173,7 +191,7 @@ type keyFactoryAdapter struct {
 func (a keyFactoryAdapter) Create() (devicekeys.DeviceKeys, []byte, error) {
 	handles, err := a.factory.CreateKeys()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, bridgePlatformError(err, nil)
 	}
 
 	keys, err := a.Load(handles)
@@ -189,7 +207,7 @@ func (a keyFactoryAdapter) Create() (devicekeys.DeviceKeys, []byte, error) {
 func (a keyFactoryAdapter) Load(handles []byte) (devicekeys.DeviceKeys, error) {
 	keys, err := a.factory.LoadKeys(handles)
 	if err != nil {
-		return nil, err
+		return nil, bridgePlatformError(err, nil)
 	}
 	if keys == nil {
 		return nil, errors.New("key factory returned nil keys")
@@ -199,7 +217,27 @@ func (a keyFactoryAdapter) Load(handles []byte) (devicekeys.DeviceKeys, error) {
 }
 
 func (a keyFactoryAdapter) Delete(handles []byte) error {
-	return a.factory.DeleteKeys(handles)
+	return bridgePlatformError(a.factory.DeleteKeys(handles), nil)
+}
+
+type pinStoreAdapter struct {
+	store PinStore
+}
+
+func (a pinStoreAdapter) GetPin(server string, userID string) (string, error) {
+	pin, err := a.store.GetPin(server, userID)
+	if err != nil {
+		return "", bridgePlatformError(err, errKeychain)
+	}
+	return pin, nil
+}
+
+func (a pinStoreAdapter) SetPin(server string, userID string, fingerprint string) error {
+	return bridgePlatformError(a.store.SetPin(server, userID, fingerprint), errKeychain)
+}
+
+func (a pinStoreAdapter) DeletePin(server string, userID string) error {
+	return bridgePlatformError(a.store.DeletePin(server, userID), errKeychain)
 }
 
 type accountStoreAdapter struct {
@@ -209,7 +247,7 @@ type accountStoreAdapter struct {
 func (a accountStoreAdapter) Load(server string, userID string) (*session.AccountState, error) {
 	stateJSON, err := a.store.Load(server, userID)
 	if err != nil {
-		return nil, err
+		return nil, bridgePlatformError(err, errKeychain)
 	}
 	if stateJSON == "" {
 		return nil, nil
@@ -233,11 +271,11 @@ func (a accountStoreAdapter) Save(server string, userID string, state *session.A
 		return err
 	}
 
-	return a.store.Save(server, userID, string(stateJSON))
+	return bridgePlatformError(a.store.Save(server, userID, string(stateJSON)), errKeychain)
 }
 
 func (a accountStoreAdapter) Delete(server string, userID string) error {
-	return a.store.Delete(server, userID)
+	return bridgePlatformError(a.store.Delete(server, userID), errKeychain)
 }
 
 type transportAdapter struct {

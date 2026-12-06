@@ -22,19 +22,44 @@ import {
     anchorEs384JwkToString,
     anchorFingerprint,
     attestationPayloadCanonicalBody,
+    attestationPayloadV2CanonicalBody,
     canonicalAttestationMessage,
     canonicalPubkeyBundleMessage,
     canonicalSigningKeyPossessionMessage,
     canonicalSigningKeyPublicationMessage,
     canonicalWrappedKeyUpdateMessage,
+    parseAttestationPayloadV2,
     pubkeyBundlePayloadCanonicalBody,
     signingKeyPublicationPayloadCanonicalBody,
     unwrapAnchorKey,
     wrappedKeyHash,
     wrappedKeyUpdatePayloadCanonicalBody,
 } from '$lib/crypto-anchor'
+import {
+    canonicalDeviceLoginMessage,
+    canonicalDeviceReauthMessage,
+    deviceLoginPayloadCanonicalBody,
+    devicePublicKeysCanonicalBody,
+    devicePublicKeysHash,
+    deviceReauthPayloadCanonicalBody,
+    deviceUnlockInfo,
+    verifyDeviceAttestation,
+} from '$lib/crypto-device'
 import { buildRequestEncAAD, buildTransportAAD } from '$lib/crypto-symmetric'
+import { newTestDevice } from '$lib/device-test-helpers'
 import { normalizeKeyLabel } from '$lib/key-label'
+import {
+    canonicalPairingHelloMessage,
+    canonicalPairingNonceMessage,
+    derivePairingMacKey,
+    pairingCode,
+    pairingHelloMac,
+    pairingMacKeyInfo,
+    pairingNonceMac,
+    pairingPayloadCanonicalBody,
+    pairingPayloadLink,
+    pairingPayloadText,
+} from '$lib/pairing'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
 import type { V2Operation, V2SigningJwk } from '$lib/v2-types'
 import { parseVerificationCode } from '$lib/verification-code'
@@ -328,6 +353,175 @@ describe('shared canonical vectors', () => {
                     expect(await computeSigningKeyThumbprint(publicJwk)).toBe(sk.thumbprint)
                     expect(await signingJwkToPem(publicJwk)).toBe(sk.pem)
                 }
+            })
+        }
+    })
+
+    describe('devicePublicKeys', () => {
+        it('has vectors', () => {
+            expect(vectors.devicePublicKeys.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.devicePublicKeys) {
+            it(tc.name, async () => {
+                expect(devicePublicKeysCanonicalBody(tc.keys)).toBe(tc.canonicalBody)
+                expect(await devicePublicKeysHash(tc.keys)).toBe(tc.hash)
+            })
+        }
+    })
+
+    describe('attestationV2', () => {
+        it('has a vector for each credential type', () => {
+            expect(
+                vectors.attestationV2.map((tc: { payload: { credentialType: string } }) => tc.payload.credentialType)
+            ).toEqual(['passkey', 'device'])
+        })
+
+        for (const tc of vectors.attestationV2) {
+            it(tc.name, () => {
+                const body = attestationPayloadV2CanonicalBody(tc.payload)
+                expect(body).toBe(tc.canonicalBody)
+                expect(decoder.decode(canonicalAttestationMessage(body))).toBe(tc.message)
+                expect(parseAttestationPayloadV2(tc.canonicalBody)).toEqual(tc.payload)
+            })
+        }
+
+        it('keeps v1 bodies apart from v2', () => {
+            for (const tc of vectors.attestation) {
+                expect(() => parseAttestationPayloadV2(tc.canonicalBody)).toThrow()
+            }
+        })
+    })
+
+    describe('deviceLogin', () => {
+        it('has vectors', () => {
+            expect(vectors.deviceLogin.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.deviceLogin) {
+            it(tc.name, () => {
+                expect(deviceLoginPayloadCanonicalBody(tc.payload)).toBe(tc.canonicalBody)
+                expect(decoder.decode(canonicalDeviceLoginMessage(tc.payload))).toBe(tc.message)
+            })
+        }
+    })
+
+    describe('deviceReauth', () => {
+        it('has vectors', () => {
+            expect(vectors.deviceReauth.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.deviceReauth) {
+            it(tc.name, () => {
+                expect(deviceReauthPayloadCanonicalBody(tc.payload)).toBe(tc.canonicalBody)
+                expect(decoder.decode(canonicalDeviceReauthMessage(tc.payload))).toBe(tc.message)
+            })
+        }
+    })
+
+    describe('deviceUnlockInfo', () => {
+        it('has vectors', () => {
+            expect(vectors.deviceUnlockInfo.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.deviceUnlockInfo) {
+            it(tc.name, () => {
+                expect(deviceUnlockInfo(tc.userId, tc.credentialId)).toBe(tc.info)
+            })
+        }
+    })
+
+    describe('pairingPayload', () => {
+        it('has vectors', () => {
+            expect(vectors.pairingPayload.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.pairingPayload) {
+            it(tc.name, () => {
+                expect(pairingPayloadCanonicalBody(tc.payload)).toBe(tc.canonicalBody)
+                expect(pairingPayloadText(tc.payload)).toBe(tc.text)
+                expect(pairingPayloadLink(tc.payload)).toBe(tc.link)
+            })
+        }
+    })
+
+    describe('pairingMacKey', () => {
+        it('has vectors', () => {
+            expect(vectors.pairingMacKey.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.pairingMacKey) {
+            it(tc.name, async () => {
+                expect(pairingMacKeyInfo(tc.sessionId)).toBe(tc.info)
+                const macKey = await derivePairingMacKey(base64UrlToBytes(tc.secret), tc.sessionId)
+                expect(bytesToBase64Url(macKey)).toBe(tc.macKey)
+            })
+        }
+    })
+
+    describe('pairingTranscript', () => {
+        it('has vectors', () => {
+            expect(vectors.pairingTranscript.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.pairingTranscript) {
+            it(tc.name, async () => {
+                expect(decoder.decode(canonicalPairingHelloMessage(tc.transcript))).toBe(tc.message)
+                const mac = await pairingHelloMac(base64UrlToBytes(tc.macKey), tc.transcript)
+                expect(bytesToBase64Url(mac)).toBe(tc.mac)
+            })
+        }
+    })
+
+    describe('pairingNonce', () => {
+        it('has vectors', () => {
+            expect(vectors.pairingNonce.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.pairingNonce) {
+            it(tc.name, async () => {
+                expect(decoder.decode(canonicalPairingNonceMessage(tc.payload))).toBe(tc.message)
+                const macKey = base64UrlToBytes(tc.macKey)
+                expect(bytesToBase64Url(await pairingNonceMac(macKey, tc.payload))).toBe(tc.mac)
+                expect(await pairingCode(macKey, tc.payload)).toBe(tc.code)
+            })
+        }
+    })
+
+    describe('deviceWrappedKeys', () => {
+        it('has vectors', () => {
+            expect(vectors.deviceWrappedKeys.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.deviceWrappedKeys) {
+            it(tc.name, async () => {
+                // The handles hold the two P-384 scalars, the ML-DSA-87 seed, and the ML-KEM-1024 seed, after a prefix
+                const handles = base64UrlToBytes(tc.softwareKeyHandles)
+                const prefixLength = new TextEncoder().encode('revaulter/v2/software-device-keys\nv=1\n').length
+                const at = (offset: number, length: number) =>
+                    handles.slice(prefixLength + offset, prefixLength + offset + length)
+                const device = newTestDevice({
+                    signEs384Scalar: at(0, 48),
+                    kaP384Scalar: at(48, 48),
+                    mldsa87Seed: at(96, 32),
+                    mlkem1024Seed: at(128, 64),
+                })
+                expect(device.publicKeys).toEqual(tc.publicKeys)
+
+                const opened = await device.unwrap({
+                    wrappedPrimaryKey: tc.wrappedPrimaryKey,
+                    wrappedAnchorKey: tc.wrappedAnchorKey,
+                    userId: tc.userId,
+                    credentialId: tc.credentialId,
+                    password: tc.password,
+                })
+                expect(bytesToBase64Url(opened.primaryKey)).toBe(tc.primaryKey)
+                expect(await anchorFingerprint(opened.anchor.es384.publicKeyJwk, opened.anchor.mldsa87.publicKey)).toBe(
+                    tc.anchorFingerprint
+                )
+
+                const attested = await verifyDeviceAttestation(opened.anchor, tc.userId, tc)
+                expect(attested.credentialType).toBe('device')
             })
         }
     })

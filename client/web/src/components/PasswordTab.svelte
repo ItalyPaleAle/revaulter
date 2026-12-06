@@ -5,12 +5,14 @@ import TextField from '$components/TextField.svelte'
 interface Props {
     hasPassword: boolean
     hasOtherPasskeys: boolean
+    // Paired devices get the new password too
+    hasDevices: boolean
     busy: boolean
     onChangePassword: (password: string) => Promise<void>
     onRemovePassword: () => Promise<void>
 }
 
-let { hasPassword, hasOtherPasskeys, busy, onChangePassword, onRemovePassword }: Props = $props()
+let { hasPassword, hasOtherPasskeys, hasDevices, busy, onChangePassword, onRemovePassword }: Props = $props()
 
 let passwordInput = $state('')
 let passwordConfirm = $state('')
@@ -50,13 +52,17 @@ async function handleRemovePassword() {
     {#if hasOtherPasskeys}
         <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-200 md:max-w-8/12">
             <p>
-                This applies only to the passkey you signed in with.
+                This applies to the passkey you signed in with{#if hasDevices}{' '}and to your paired devices{/if}.
                 Your other passkeys keep unlocking with their current password until you sign in with each of them and change it here.
             </p>
             <p class="mt-2">
                 If you're changing your password because it may have leaked, do this with every passkey, and delete any passkey you can't sign in with.
             </p>
         </div>
+    {:else if hasDevices}
+        <p class="mt-2 text-sm text-neutral-500 dark:text-neutral-400">
+            Your paired devices are updated too, and unlock with the new password.
+        </p>
     {/if}
 {/snippet}
 
@@ -109,6 +115,7 @@ async function handleRemovePassword() {
             <div class="text-sm font-medium text-neutral-900 dark:text-neutral-50">Remove password</div>
             <p class="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
                 This passkey will unlock without a password, so your primary key will be protected only by the passkey's PRF output.
+                {#if hasDevices}Your paired devices will unlock without a password too.{/if}
                 {#if hasOtherPasskeys}Your other passkeys aren't affected.{/if}
             </p>
             <div class="mt-3">

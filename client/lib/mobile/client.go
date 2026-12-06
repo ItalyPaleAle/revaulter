@@ -17,21 +17,33 @@ import (
 )
 
 // Canceler cancels any blocking calls it is passed to
+// A zero-value Canceler (including MobileCanceler() in Swift) initializes lazily on first use
 type Canceler struct {
+	once sync.Once
 	//nolint:containedctx // gomobile cannot pass context.Context across the FFI boundary
 	ctx    context.Context
 	cancel context.CancelFunc
 }
 
-func NewCanceler() *Canceler {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Canceler{ctx: ctx, cancel: cancel}
+// MakeCanceler creates a Canceler
+// Named MakeCanceler rather than NewCanceler so gobind does not emit a nullable -init that conflicts with NSObject
+func MakeCanceler() *Canceler {
+	c := &Canceler{}
+	c.init()
+	return c
+}
+
+func (c *Canceler) init() {
+	c.once.Do(func() {
+		c.ctx, c.cancel = context.WithCancel(context.Background())
+	})
 }
 
 func (c *Canceler) Cancel() {
 	if c == nil {
 		return
 	}
+	c.init()
 	c.cancel()
 }
 
@@ -40,6 +52,7 @@ func (c *Canceler) context() context.Context {
 		return context.Background()
 	}
 
+	c.init()
 	return c.ctx
 }
 
@@ -68,7 +81,7 @@ func NewClient(transport Transport, keys KeyFactory, pins PinStore, accounts Acc
 		cfg: session.Config{
 			Transport: &transportAdapter{transport: transport},
 			Keys:      keyFactoryAdapter{factory: keys},
-			Pins:      pins,
+			Pins:      pinStoreAdapter{store: pins},
 			Accounts:  accountStoreAdapter{store: accounts},
 		},
 	}, nil

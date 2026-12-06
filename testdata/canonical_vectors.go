@@ -262,9 +262,27 @@ type WrappedKeysVector struct {
 	WrappedAnchorKey  string `json:"wrappedAnchorKey"`
 }
 
+// DeviceWrappedKeysVector holds a device's wrapped primary key and wrapped anchor key, made by the web client for software device keys
+// SoftwareKeyHandles are the device's private keys in the format devicekeys.LoadSoftwareKeys reads, and the attestation is the device's v2 attestation signed by the anchor
+// The password is empty when the wrappers don't use one
+type DeviceWrappedKeysVector struct {
+	Name                        string                      `json:"name"`
+	UserID                      string                      `json:"userId"`
+	CredentialID                string                      `json:"credentialId"`
+	Password                    string                      `json:"password"`
+	PrimaryKey                  string                      `json:"primaryKey"`
+	AnchorFingerprint           string                      `json:"anchorFingerprint"`
+	SoftwareKeyHandles          string                      `json:"softwareKeyHandles"`
+	PublicKeys                  protocolv2.DevicePublicKeys `json:"publicKeys"`
+	WrappedPrimaryKey           string                      `json:"wrappedPrimaryKey"`
+	WrappedAnchorKey            string                      `json:"wrappedAnchorKey"`
+	AttestationPayload          string                      `json:"attestationPayload"`
+	AttestationSignatureEs384   string                      `json:"attestationSignatureEs384"`
+	AttestationSignatureMldsa87 string                      `json:"attestationSignatureMldsa87"`
+}
+
 // CanonicalVectors holds every byte string that the Go and TypeScript implementations must construct identically
 // The TypeScript suite in client/web/src/lib/canonical-vectors.test.ts reads the same JSON file, so a change on either side that is not mirrored in the other breaks both test suites rather than silently producing signatures the other cannot verify
-// The device credential and pairing sections are asserted only by Go until the web client implements pairing
 type CanonicalVectors struct {
 	ES384JwkCanonicalBody []ES384JwkVector              `json:"es384JwkCanonicalBody"`
 	Attestation           []AttestationVector           `json:"attestation"`
@@ -294,9 +312,10 @@ type CanonicalVectors struct {
 	PairingNonce      []PairingNonceVector      `json:"pairingNonce"`
 
 	// The key hierarchy sections are made by client/web/scripts/client-lib-vectors.gen.test.ts
-	WrappingKey []WrappingKeyVector `json:"wrappingKey"`
-	Derivation  []DerivationVector  `json:"derivation"`
-	WrappedKeys []WrappedKeysVector `json:"wrappedKeys"`
+	WrappingKey       []WrappingKeyVector       `json:"wrappingKey"`
+	Derivation        []DerivationVector        `json:"derivation"`
+	WrappedKeys       []WrappedKeysVector       `json:"wrappedKeys"`
+	DeviceWrappedKeys []DeviceWrappedKeysVector `json:"deviceWrappedKeys"`
 }
 
 // LoadCanonicalVectors parses the embedded shared test vectors

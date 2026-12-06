@@ -8,6 +8,7 @@ import PasskeyConfirmModal from '$components/PasskeyConfirmModal.svelte'
 import ReadyView from '$components/ReadyView.svelte'
 import UpdateAvailable from '$components/UpdateAvailable.svelte'
 import { appVersion, getServerVersion, getSignupAllowed, reloadWithLatestClient, versionsMatch } from '$lib/app-version'
+import { argon2idCost } from '$lib/argon2id-cost'
 import { parseWrappedPrimaryKeyEnvelope } from '$lib/crypto'
 import { type AnchorKeyPair, anchorFingerprint, PUBKEY_BUNDLE_VERSION } from '$lib/crypto-anchor'
 import {
@@ -15,11 +16,14 @@ import {
     createSigningKeyPublicationProof,
     createSignupKeyBundle,
     deriveSigningKeyMaterial,
+    signDeviceWrappedKeysUpdates,
     signWrappedKeysUpdate,
     unwrapKeysWithPassword,
     unwrapKeysWithPrf,
+    wrapKeysForDevicesPasswordChange,
     wrapKeysForPasswordChange,
 } from '$lib/key-ceremonies'
+import { PairingFlow } from '$lib/pairing-flow'
 import { ResponseNotOkError } from '$lib/request'
 import { findStoredKeyMismatches, type StoredKeysCheck, signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
@@ -997,14 +1001,19 @@ async function doAddPasskey(name: string) {
     }
 }
 
-async function doRenamePasskey(id: string, name: string) {
+function isDevice(id: string): boolean {
+    return credentials.find((cred) => cred.id === id)?.type === 'device'
+}
+
+async function doRenameCredential(id: string, name: string) {
+    const device = isDevice(id)
     settingsBusy = true
     settingsError = null
     settingsSuccess = null
     try {
         await v2RenameCredential(id, name)
         await doLoadCredentials()
-        settingsSuccess = 'Passkey renamed.'
+        settingsSuccess = device ? 'Device renamed.' : 'Passkey renamed.'
     } catch (err) {
         settingsError = err instanceof Error ? err.message : String(err)
     } finally {
@@ -1012,7 +1021,8 @@ async function doRenamePasskey(id: string, name: string) {
     }
 }
 
-async function doDeletePasskey(id: string) {
+async function doDeleteCredential(id: string) {
+    const device = isDevice(id)
     settingsBusy = true
     settingsError = null
     settingsSuccess = null
@@ -1020,12 +1030,57 @@ async function doDeletePasskey(id: string) {
         const { reauth } = await confirmWithPasskey('delete-credential')
         await v2DeleteCredential(id, reauth)
         await doLoadCredentials()
-        settingsSuccess = 'Passkey deleted.'
+        settingsSuccess = device ? 'Device removed.' : 'Passkey deleted.'
     } catch (err) {
+        // The server refuses to delete the last passkey with LastPasskeyError, whose message says so
         settingsError = settingsErrorMessage(err)
+        await doLoadCredentials()
     } finally {
         settingsBusy = false
     }
+}
+
+// Pairing needs the unlocked keys, and stored keys that match them, since the new device pins this anchor
+const pairingDisabledReason = $derived.by(() => {
+    if (!primaryKey || !sessionAnchor || !localAnchorFingerprint) {
+        return 'Unlock your keys to pair a device.'
+    }
+    switch (storedKeysCheck.status) {
+        case 'ok':
+            return null
+        case 'mismatch':
+            return "The keys the server stores for your account don't match yours."
+        case 'error':
+            return "The keys the server stores for your account couldn't be checked."
+        default:
+            return 'Checking your keys…'
+    }
+})
+
+function createPairingFlow(): PairingFlow {
+    if (!session || !primaryKey || !sessionAnchor || !localAnchorFingerprint) {
+        throw new Error('Missing local key material. Sign in again to pair a device.')
+    }
+    // The device must get the password the signed-in passkey uses, which was kept when unlocking
+    if (hasPassword && sessionPassword === null) {
+        throw new Error('Sign in again to pair a device.')
+    }
+
+    return new PairingFlow({
+        userId: session.userId,
+        primaryKey,
+        anchor: sessionAnchor,
+        anchorFingerprint: localAnchorFingerprint,
+        password: hasPassword ? sessionPassword : null,
+        credentialWrappedKeyEpoch: session.credentialWrappedKeyEpoch,
+        argon2idCost,
+    })
+}
+
+async function doDevicePaired(deviceName: string) {
+    await doLoadCredentials()
+    settingsError = null
+    settingsSuccess = `${deviceName} is paired. Unlock Revaulter on the device to start using it.`
 }
 
 async function doChangePassword(password: string) {
@@ -1049,6 +1104,17 @@ async function doChangePassword(password: string) {
             password: password || undefined,
         })
 
+        // Re-wrap every paired device whose attestation the anchor verifies, so devices get the new password in the same update
+        // Devices that fail the check keep their wrappers and the password they had before, as in the native apps
+        const current = await v2Session()
+        const { devices, skipped } = await wrapKeysForDevicesPasswordChange({
+            credentials: (await v2ListCredentials()) ?? [],
+            userId: session.userId,
+            primaryKey,
+            anchor: sessionAnchor,
+            password: password || undefined,
+        })
+
         // Confirm with the passkey the user signed in with, then sign the new wrappers with the anchor, binding them to the confirmation
         const { reauth, challenge } = await confirmWithPasskey('update-wrapped-key')
         const sig = await signWrappedKeysUpdate({
@@ -1059,6 +1125,12 @@ async function doChangePassword(password: string) {
             wrappedAnchorKey,
             challenge,
         })
+        const deviceUpdates = await signDeviceWrappedKeysUpdates({
+            anchor: sessionAnchor,
+            userId: session.userId,
+            devices,
+            challenge,
+        })
         await v2UpdateWrappedKey({
             credentialId: sessionCredentialId,
             wrappedPrimaryKey,
@@ -1067,6 +1139,8 @@ async function doChangePassword(password: string) {
             signatureEs384: sig.sigEs384,
             signatureMldsa87: sig.sigMldsa87,
             reauth,
+            devices: deviceUpdates.length > 0 ? deviceUpdates : undefined,
+            expectedWrappedKeyEpoch: current.wrappedKeyEpoch,
         })
         hasPassword = !!password
         // Keep the new password in memory so subsequent add-passkey calls wrap with it (or clear it when removed)
@@ -1076,17 +1150,29 @@ async function doChangePassword(password: string) {
         session = await v2Session()
         await doLoadCredentials()
         // Other passkeys keep their own wrapped key, so they still unlock exactly as they did before this change
-        const hasOtherPasskeys = credentials.length > 1
+        const hasOtherPasskeys = credentials.filter((cred) => cred.type !== 'device').length > 1
+        const scope =
+            devices.length === 0
+                ? 'this passkey only'
+                : `this passkey and ${devices.length === 1 ? 'your paired device' : `${devices.length} paired devices`}`
+        let message: string
         if (!password) {
-            settingsSuccess = hasOtherPasskeys
-                ? 'Password removed for this passkey only. Your other passkeys still unlock the way they did before.'
-                : 'Password removed.'
+            message =
+                hasOtherPasskeys || devices.length > 0
+                    ? `Password removed for ${scope}.${hasOtherPasskeys ? ' Your other passkeys still unlock the way they did before.' : ''}`
+                    : 'Password removed.'
         } else {
             const action = hadPassword ? 'changed' : 'set'
-            settingsSuccess = hasOtherPasskeys
-                ? `Password ${action} for this passkey only. Your other passkeys still unlock with the password they had before.`
-                : `Password ${action}.`
+            message =
+                hasOtherPasskeys || devices.length > 0
+                    ? `Password ${action} for ${scope}.${hasOtherPasskeys ? ' Your other passkeys still unlock with the password they had before.' : ''}`
+                    : `Password ${action}.`
         }
+        if (skipped.length > 0) {
+            const names = skipped.map((cred) => cred.displayName || cred.credentialId).join(', ')
+            message += ` These devices weren't updated because their keys couldn't be verified, and still use the password they had before: ${names}. Remove them, then pair them again.`
+        }
+        settingsSuccess = message
     } catch (err) {
         settingsError = settingsErrorMessage(err)
     } finally {
@@ -1192,7 +1278,10 @@ function sortedItems() {
                 allowedIpsText = value
             }}
             onChangePassword={doChangePassword}
-            onDeletePasskey={doDeletePasskey}
+            onDeleteCredential={doDeleteCredential}
+            {pairingDisabledReason}
+            {createPairingFlow}
+            onDevicePaired={doDevicePaired}
             onDeleteSigningKey={doDeleteSigningKey}
             onDeriveSigningKey={doDeriveSigningKey}
             onLogout={doLogout}
@@ -1203,7 +1292,7 @@ function sortedItems() {
             onDeleteRequestOIDCIssuer={doDeleteRequestOIDCIssuer}
             onRemoveItem={removeItem}
             onRemovePassword={doRemovePassword}
-            onRenamePasskey={doRenamePasskey}
+            onRenameCredential={doRenameCredential}
             onUnpublishSigningKey={doUnpublishSigningKey}
             onUpdateAllowedIps={doUpdateAllowedIps}
             onUpdateDisplayName={doUpdateDisplayName}

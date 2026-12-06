@@ -1,0 +1,8 @@
+# Built by `make mobile-xcframework`
+/RevaulterKit/Revaulter.xcframework
+/RevaulterKit/.build
+/RevaulterKit/.swiftpm
+/Config/Local.xcconfig
+/build
+/DerivedData
+xcuserdata/

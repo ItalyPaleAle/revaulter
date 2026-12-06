@@ -1,27 +1,32 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+    ATTESTATION_VERSION_2,
     type AttestationPayload,
+    type AttestationPayloadV2,
     anchorEs384JwkToString,
     anchorFingerprint,
     anchorMldsa87PubToString,
     attestationPayloadCanonicalBody,
+    attestationPayloadV2CanonicalBody,
     canonicalWrappedKeyUpdateMessage,
     generateAnchorKeyPair,
     PUBKEY_BUNDLE_VERSION,
     type PubkeyBundlePayload,
     parseAnchorSecret,
+    parseAttestationPayloadV2,
     parseWrappedAnchorEnvelope,
     pubkeyBundlePayloadCanonicalBody,
     SIGNING_KEY_PUBLICATION_VERSION,
     type SigningKeyPublicationPayload,
     serializeAnchorSecret,
-    signCredentialAttestationHybrid,
+    signCredentialAttestationV2Hybrid,
     signingKeyPublicationPayloadCanonicalBody,
     signPubkeyBundleHybrid,
     signSigningKeyPublicationHybrid,
     signWrappedKeyUpdateHybrid,
     unwrapAnchorKey,
+    verifyCredentialAttestationV2,
     verifyHybridSignature,
     WRAPPED_KEY_UPDATE_VERSION,
     wrapAnchorKey,
@@ -87,22 +92,86 @@ describe('wrapAnchorKey / unwrapAnchorKey', () => {
 })
 
 describe('hybrid attestation signatures', () => {
-    it('produces ES384 and ML-DSA-87 signatures of the expected length', async () => {
+    it('produces v2 ES384 and ML-DSA-87 signatures of the expected length', async () => {
         const kp = await generateAnchorKeyPair()
-        const payload: AttestationPayload = {
+        const payload: Omit<AttestationPayloadV2, 'v'> = {
             userId: 'u-1',
             credentialId: 'cred-1',
+            credentialType: 'passkey',
             credentialPublicKeyHash: bytesToBase64Url(new Uint8Array(32)),
             wrappedKeyEpoch: 1,
             createdAt: 1700000000,
         }
-        const sig = await signCredentialAttestationHybrid(kp, payload)
+        const sig = await signCredentialAttestationV2Hybrid(kp, payload)
         // 96 bytes of ES384 raw r||s → 128 base64url chars
         expect(sig.sigEs384.length).toBeGreaterThan(120)
         // 4627 bytes of ML-DSA-87 signature → ~6170 base64url chars
         expect(sig.sigMldsa87.length).toBeGreaterThan(6000)
-        // The returned canonical body matches the stand-alone helper
-        expect(sig.canonicalBody).toBe(attestationPayloadCanonicalBody(payload))
+        // The returned canonical body matches the stand-alone helper, with the version line
+        expect(sig.canonicalBody).toBe(attestationPayloadV2CanonicalBody({ ...payload, v: ATTESTATION_VERSION_2 }))
+        expect(sig.canonicalBody.endsWith('\nv=2')).toBe(true)
+
+        // The signature verifies, and the parsed payload is the one that was signed
+        const anchorPublicKeys = { es384PublicKeyJwk: kp.es384.publicKeyJwk, mldsa87PublicKey: kp.mldsa87.publicKey }
+        const verified = await verifyCredentialAttestationV2(
+            anchorPublicKeys,
+            sig.canonicalBody,
+            sig.sigEs384,
+            sig.sigMldsa87
+        )
+        expect(verified).toEqual({ ...payload, v: ATTESTATION_VERSION_2 })
+
+        // Another anchor's signature, or a changed body, doesn't verify
+        const other = await generateAnchorKeyPair()
+        await expect(
+            verifyCredentialAttestationV2(
+                { es384PublicKeyJwk: other.es384.publicKeyJwk, mldsa87PublicKey: other.mldsa87.publicKey },
+                sig.canonicalBody,
+                sig.sigEs384,
+                sig.sigMldsa87
+            )
+        ).rejects.toThrow(/not valid/)
+        await expect(
+            verifyCredentialAttestationV2(
+                anchorPublicKeys,
+                sig.canonicalBody.replace('wrappedKeyEpoch=1', 'wrappedKeyEpoch=2'),
+                sig.sigEs384,
+                sig.sigMldsa87
+            )
+        ).rejects.toThrow(/not valid/)
+    })
+
+    it('parses v2 attestation bodies strictly', () => {
+        const body = attestationPayloadV2CanonicalBody({
+            userId: 'u-1',
+            credentialId: 'cred-1',
+            credentialType: 'device',
+            credentialPublicKeyHash: 'pk',
+            wrappedKeyEpoch: 3,
+            createdAt: 1700000000,
+            v: ATTESTATION_VERSION_2,
+        })
+        expect(parseAttestationPayloadV2(body).credentialType).toBe('device')
+
+        // v1 bodies, other versions, unknown types, reordered keys, and non-canonical integers are rejected
+        const v1 = attestationPayloadCanonicalBody({
+            userId: 'u-1',
+            credentialId: 'cred-1',
+            credentialPublicKeyHash: 'pk',
+            wrappedKeyEpoch: 3,
+            createdAt: 1700000000,
+        })
+        expect(() => parseAttestationPayloadV2(v1)).toThrow()
+        expect(() => parseAttestationPayloadV2(body.replace('v=2', 'v=3'))).toThrow(/version/)
+        expect(() => parseAttestationPayloadV2(body.replace('=device', '=robot'))).toThrow(/credential type/)
+        expect(() => parseAttestationPayloadV2(body.replace('wrappedKeyEpoch=3', 'wrappedKeyEpoch=03'))).toThrow(
+            /non-canonical/
+        )
+        const lines = body.split('\n')
+        expect(() => parseAttestationPayloadV2([lines[1], lines[0], ...lines.slice(2)].join('\n'))).toThrow(
+            /expected key/
+        )
+        expect(() => parseAttestationPayloadV2(`${body}\n`)).toThrow(/lines/)
     })
 
     it('produces a stable canonical body with ordered key=value lines', () => {

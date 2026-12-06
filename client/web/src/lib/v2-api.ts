@@ -6,8 +6,15 @@ import type {
     V2AuditEventsResponse,
     V2AuthSessionInfo,
     V2CredentialItem,
+    V2DeviceWrappedKeyUpdate,
     V2LoginBeginResponse,
     V2LoginFinishResponse,
+    V2PairingCompleteRequest,
+    V2PairingCompleteResponse,
+    V2PairingCreateResponse,
+    V2PairingNonceRequest,
+    V2PairingSessionResponse,
+    V2PairingStatus,
     V2PendingRequestItem,
     V2PubkeyBundle,
     V2PublishedSigningKey,
@@ -247,8 +254,8 @@ export async function v2UpdateDisplayName(displayName: string) {
 }
 
 /**
- * Updates the wrapped primary key and anchor key of the passkey the user signed in with
- * The anchor signs the new wrappers together with the challenge of the passkey confirmation
+ * Updates the wrapped primary key and anchor key of the passkey the user signed in with, and optionally of devices
+ * The anchor signs each credential's new wrappers together with the challenge of the passkey confirmation, and the server applies them all in one transaction
  */
 export async function v2UpdateWrappedKey(args: {
     credentialId: string
@@ -258,6 +265,9 @@ export async function v2UpdateWrappedKey(args: {
     signatureEs384: string
     signatureMldsa87: string
     reauth: V2ReauthAssertion
+    devices?: V2DeviceWrappedKeyUpdate[]
+    // Rejects the update if another client changed the password since this one read the epoch
+    expectedWrappedKeyEpoch?: number
 }) {
     const res = await Request<{ ok: boolean }>('/v2/auth/update-wrapped-key', {
         postData: args,
@@ -265,9 +275,62 @@ export async function v2UpdateWrappedKey(args: {
     return res.data
 }
 
-/** Lists all passkey credentials for the currently signed-in user */
+/** Lists the passkeys and devices of the currently signed-in user */
 export async function v2ListCredentials() {
     const res = await Request<V2CredentialItem[]>('/v2/auth/credentials')
+    return res.data
+}
+
+/** Opens a pairing session for a new device, replacing any session the user still has open */
+export async function v2PairingCreate(server: string) {
+    const res = await Request<V2PairingCreateResponse>('/v2/auth/pairing/create', {
+        postData: { server },
+    })
+    return res.data
+}
+
+/**
+ * Returns a pairing session's status and, once it arrived, the new device's hello
+ * With knownStatus, the server holds the request until the status changes, the session expires, or the request is aborted
+ */
+export async function v2PairingGet(
+    sessionId: string,
+    options: { knownStatus?: V2PairingStatus; signal?: AbortSignal } = {}
+) {
+    let url = `/v2/auth/pairing/${encodeURIComponent(sessionId)}`
+    if (options.knownStatus) {
+        url += `?knownStatus=${encodeURIComponent(options.knownStatus)}`
+    }
+
+    const res = await Request<V2PairingSessionResponse>(url, {
+        // Long-polls wait for as long as the session is open
+        timeout: options.knownStatus ? 0 : undefined,
+        signal: options.signal,
+    })
+    return res.data
+}
+
+/** Sends the nonce and its MAC after the device's hello was verified */
+export async function v2PairingNonce(args: V2PairingNonceRequest) {
+    const res = await Request<{ ok: boolean }>('/v2/auth/pairing/nonce', {
+        postData: args,
+    })
+    return res.data
+}
+
+/** Adds the paired device with its wrapped keys and anchor attestation */
+export async function v2PairingComplete(args: V2PairingCompleteRequest) {
+    const res = await Request<V2PairingCompleteResponse>('/v2/auth/pairing/complete', {
+        postData: args,
+    })
+    return res.data
+}
+
+/** Ends a pairing session */
+export async function v2PairingCancel(sessionId: string) {
+    const res = await Request<{ ok: boolean }>('/v2/auth/pairing/cancel', {
+        postData: { sessionId },
+    })
     return res.data
 }
 
@@ -301,7 +364,7 @@ export async function v2AddCredentialFinish(args: {
     return res.data
 }
 
-/** Renames a passkey credential */
+/** Renames a passkey or a device */
 export async function v2RenameCredential(id: string, displayName: string) {
     const res = await Request<{ ok: boolean }>('/v2/auth/credentials/rename', {
         postData: { id, displayName },
@@ -309,12 +372,27 @@ export async function v2RenameCredential(id: string, displayName: string) {
     return res.data
 }
 
-/** Deletes a passkey credential (must keep at least one) */
+/** Error thrown when deleting a credential would leave the account without a passkey */
+export class LastPasskeyError extends ResponseNotOkError {}
+
+/**
+ * Deletes a passkey or a device
+ * Every account must keep at least one passkey, and the server refuses to delete the last one with LastPasskeyError
+ */
 export async function v2DeleteCredential(id: string, reauth: V2ReauthAssertion) {
-    const res = await Request<{ ok: boolean }>('/v2/auth/credentials/delete', {
-        postData: { id, reauth },
-    })
-    return res.data
+    try {
+        const res = await Request<{ ok: boolean }>('/v2/auth/credentials/delete', {
+            postData: { id, reauth },
+        })
+        return res.data
+    } catch (err) {
+        if (err instanceof ResponseNotOkError && err.statusCode === 409 && /passkey/i.test(err.message)) {
+            const lastPasskey = new LastPasskeyError(err.message)
+            lastPasskey.statusCode = err.statusCode
+            throw lastPasskey
+        }
+        throw err
+    }
 }
 
 /** Lists the current user's published signing keys (metadata only) */

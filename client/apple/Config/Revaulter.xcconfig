@@ -1,0 +1,14 @@
+// Build settings for the Revaulter app target
+// To sign with your own Apple developer account, set the bundle ID and team here, or in Local.xcconfig (ignored by Git), which overrides them
+
+// Bundle identifier of the app on iOS, iPadOS and macOS
+PRODUCT_BUNDLE_IDENTIFIER = me.italypaleale.revaulter
+
+// Apple developer team ID, empty for unsigned and simulator builds
+// Running the macOS app requires a team ID in Local.xcconfig because the Data Protection Keychain and Secure Enclave require signed entitlements
+DEVELOPMENT_TEAM =
+
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Local.xcconfig"

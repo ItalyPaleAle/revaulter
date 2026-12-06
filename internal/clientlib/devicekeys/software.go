@@ -1,8 +1,8 @@
-//go:build unit
+//go:build unit || e2e
 
 package devicekeys
 
-// This file is only for tests and is only built with the "unit" tag
+// This file is only for tests and is only built with the "unit" tag, or the "e2e" tag for the helper apps the E2E tests run
 
 import (
 	"bytes"

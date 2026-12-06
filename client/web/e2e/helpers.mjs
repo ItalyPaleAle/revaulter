@@ -334,10 +334,10 @@ export async function signOutThroughUI(page) {
     await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
 }
 
-// Adds a new passkey through the settings Passkeys tab using whichever authenticator is currently active on the manager
+// Adds a new passkey through the settings Credentials tab using whichever authenticator is currently active on the manager
 // The add-passkey flow performs two WebAuthn ceremonies (create + PRF get), both of which rely on the active authenticator
 export async function addPasskeyThroughSettings(page, manager, name) {
-    await openSettingsTab(page, 'Passkeys')
+    await openSettingsTab(page, 'Credentials')
     await page.getByRole('button', { name: 'Add passkey' }).click()
     await page.getByLabel('Passkey name (optional)').fill(name)
     await page.getByRole('button', { name: 'Register passkey' }).click()

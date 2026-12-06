@@ -1,5 +1,6 @@
 import { getContext, setContext } from 'svelte'
 
+import type { PairingFlow } from '$lib/pairing-flow'
 import type { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import type { StoredKeysCheck } from '$lib/stored-keys'
 import type {
@@ -19,6 +20,8 @@ export interface ReadyViewContext {
     readonly credentials: V2CredentialItem[]
     readonly displayName: string
     readonly hasPassword: boolean
+    // Set when pairing isn't possible right now, with the reason to show
+    readonly pairingDisabledReason: string | null
     readonly pendingItems: V2PendingRequestItem[]
     readonly pendingRequestCards: PendingRequestCards
     readonly primaryKey: Uint8Array | null
@@ -43,15 +46,18 @@ export interface ReadyViewContext {
     }) => Promise<boolean>
     onAllowedIpsTextInput: (value: string) => void
     onChangePassword: (password: string) => Promise<void>
-    onDeletePasskey: (id: string) => Promise<void>
+    // Creates a pairing session's flow from the unlocked keys
+    createPairingFlow: () => PairingFlow
+    onDeleteCredential: (id: string) => Promise<void>
     onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
     onDeleteSigningKey: (id: string) => Promise<void>
     onDeriveSigningKey: (keyLabel: string, algorithm: string) => Promise<DerivedSigningKey>
+    onDevicePaired: (deviceName: string) => Promise<void>
     onPublishSigningKey: (derived: DerivedSigningKey) => Promise<void>
     onRegenerateRequestKey: () => Promise<void>
     onRemoveItem: (state: string) => void
     onRemovePassword: () => Promise<void>
-    onRenamePasskey: (id: string, name: string) => Promise<void>
+    onRenameCredential: (id: string, name: string) => Promise<void>
     onRetryStoredKeysCheck: () => Promise<void>
     onSetRequestAuthMethods: (methods: V2RequestAuthMethods) => Promise<void>
     onUnpublishSigningKey: (id: string) => Promise<void>

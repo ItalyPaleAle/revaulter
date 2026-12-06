@@ -57,8 +57,11 @@ function selectTab(tab: SettingsTab) {
     onChangePassword={ctx.onChangePassword}
     onRemovePassword={ctx.onRemovePassword}
     onAddPasskey={ctx.onAddPasskey}
-    onRenamePasskey={ctx.onRenamePasskey}
-    onDeletePasskey={ctx.onDeletePasskey}
+    onRenameCredential={ctx.onRenameCredential}
+    onDeleteCredential={ctx.onDeleteCredential}
+    pairingDisabledReason={ctx.pairingDisabledReason}
+    createPairingFlow={ctx.createPairingFlow}
+    onDevicePaired={ctx.onDevicePaired}
     onDeriveSigningKey={ctx.onDeriveSigningKey}
     onPublishSigningKey={ctx.onPublishSigningKey}
     onUnpublishSigningKey={ctx.onUnpublishSigningKey}

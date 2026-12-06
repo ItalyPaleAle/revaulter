@@ -20,16 +20,24 @@ import {
     PUBKEY_BUNDLE_VERSION,
     SIGNING_KEY_PUBLICATION_VERSION,
     serializeAnchorSecret,
-    signCredentialAttestationHybrid,
+    signCredentialAttestationV2Hybrid,
     signSigningKeyPublicationHybrid,
     signWrappedKeyUpdateHybrid,
     unwrapAnchorKey,
     wrapAnchorKey,
 } from '$lib/crypto-anchor'
+import { verifyDeviceAttestation, wrapKeysForDevice } from '$lib/crypto-device'
 import { KEY_LABEL_RULES, normalizeKeyLabel } from '$lib/key-label'
 import { signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes } from '$lib/utils'
-import type { Argon2idCost, DerivedSigningKey, V2SigningKeyPublicationProof } from '$lib/v2-types'
+import type {
+    Argon2idCost,
+    DerivedSigningKey,
+    V2CredentialItem,
+    V2DevicePublicKeys,
+    V2DeviceWrappedKeyUpdate,
+    V2SigningKeyPublicationProof,
+} from '$lib/v2-types'
 
 /**
  * Unwraps the primary key and optional hybrid anchor key using only the passkey's PRF output
@@ -199,9 +207,10 @@ export async function createSignupKeyBundle(params: {
     })
 
     // Sign the first-credential attestation with the fresh anchor
-    const attestSig = await signCredentialAttestationHybrid(anchor, {
+    const attestSig = await signCredentialAttestationV2Hybrid(anchor, {
         userId,
         credentialId,
+        credentialType: 'passkey',
         credentialPublicKeyHash,
         wrappedKeyEpoch: 1,
         createdAt: Math.floor(Date.now() / 1000),
@@ -280,9 +289,10 @@ export async function createAddPasskeyBundle(params: {
 
     // Sign an attestation binding this credential to the user's existing anchor
     // Inherit the current passkey's epoch since the new wrapper reuses its session password
-    const attestSig = await signCredentialAttestationHybrid(anchor, {
+    const attestSig = await signCredentialAttestationV2Hybrid(anchor, {
         userId,
         credentialId,
+        credentialType: 'passkey',
         credentialPublicKeyHash,
         wrappedKeyEpoch,
         createdAt: Math.floor(Date.now() / 1000),
@@ -359,6 +369,92 @@ export async function signWrappedKeysUpdate(params: {
         wrappedAnchorKey,
         challenge,
     })
+}
+
+/** Most devices one password change can re-wrap, matching maxDeviceWrappedKeyUpdates on the server */
+export const MAX_REWRAPPED_DEVICES = 100
+
+/** A device's new wrappers, before the anchor signs them over the confirmation's challenge */
+export type DeviceWrappers = {
+    credentialId: string
+    wrappedPrimaryKey: string
+    wrappedAnchorKey: string
+}
+
+/**
+ * Re-wraps the primary key and anchor for every device whose attestation the anchor verifies, mirroring ChangePassword in internal/clientlib/session/settings.go
+ * Devices that fail the check, or that go over the limit, are returned as skipped: they keep their wrappers and the password they had before
+ */
+export async function wrapKeysForDevicesPasswordChange(params: {
+    credentials: V2CredentialItem[]
+    userId: string
+    primaryKey: Uint8Array
+    anchor: AnchorKeyPair
+    password?: string
+}): Promise<{ devices: DeviceWrappers[]; skipped: V2CredentialItem[] }> {
+    const { credentials, userId, primaryKey, anchor, password } = params
+
+    const devices: DeviceWrappers[] = []
+    const skipped: V2CredentialItem[] = []
+    const seen = new Set<string>()
+    for (const cred of credentials) {
+        if (cred.type !== 'device' || !cred.credentialId) {
+            continue
+        }
+        if (seen.has(cred.credentialId)) {
+            throw new Error(`The server returned the device credential ${cred.credentialId} twice`)
+        }
+        seen.add(cred.credentialId)
+
+        // Only wrap for device keys that the user's anchor attested, so the server can't substitute its own
+        try {
+            await verifyDeviceAttestation(anchor, userId, cred)
+        } catch {
+            skipped.push(cred)
+            continue
+        }
+        if (devices.length >= MAX_REWRAPPED_DEVICES) {
+            skipped.push(cred)
+            continue
+        }
+
+        const wrapped = await wrapKeysForDevice({
+            primaryKey,
+            anchor,
+            userId,
+            credentialId: cred.credentialId,
+            publicKeys: cred.publicKeys as V2DevicePublicKeys,
+            password: password || undefined,
+            argon2idCost,
+        })
+        devices.push({ credentialId: cred.credentialId, ...wrapped })
+    }
+
+    return { devices, skipped }
+}
+
+/** Signs each device's new wrappers with the anchor, bound to the challenge of the passkey confirmation */
+export async function signDeviceWrappedKeysUpdates(params: {
+    anchor: AnchorKeyPair
+    userId: string
+    devices: DeviceWrappers[]
+    challenge: string
+}): Promise<V2DeviceWrappedKeyUpdate[]> {
+    const { anchor, userId, devices, challenge } = params
+
+    const out: V2DeviceWrappedKeyUpdate[] = []
+    for (const d of devices) {
+        const sig = await signWrappedKeyUpdateHybrid(anchor, {
+            userId,
+            credentialId: d.credentialId,
+            wrappedPrimaryKey: d.wrappedPrimaryKey,
+            wrappedAnchorKey: d.wrappedAnchorKey,
+            challenge,
+        })
+        out.push({ ...d, signatureEs384: sig.sigEs384, signatureMldsa87: sig.sigMldsa87 })
+    }
+
+    return out
 }
 
 /**

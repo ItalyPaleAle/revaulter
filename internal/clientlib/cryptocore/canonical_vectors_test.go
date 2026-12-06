@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/italypaleale/revaulter/internal/clientcore"
+	"github.com/italypaleale/revaulter/internal/clientlib/devicekeys"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/testdata"
 )
@@ -116,6 +118,58 @@ func TestCanonicalKeyHierarchyVectors(t *testing.T) {
 				// The AAD binds the wrappers to the user
 				_, err = UnlockKeys(unlocker, tc.UserID+"x", tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
 				require.ErrorIs(t, err, ErrUnwrapFailed)
+			})
+		}
+	})
+
+	t.Run("deviceWrappedKeys", func(t *testing.T) {
+		require.NotEmpty(t, v.DeviceWrappedKeys)
+		for _, tc := range v.DeviceWrappedKeys {
+			t.Run(tc.Name, func(t *testing.T) {
+				// The web client derived the public keys from the same seeds that Go loads
+				keys, err := devicekeys.LoadSoftwareKeys(mustB64(t, tc.SoftwareKeyHandles))
+				require.NoError(t, err)
+				publicKeys, err := keys.PublicKeys()
+				require.NoError(t, err)
+				assert.Equal(t, tc.PublicKeys, *publicKeys)
+
+				unlocked, err := UnlockKeys(NewDeviceUnlocker(keys, tc.UserID, tc.CredentialID), tc.UserID, tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.NoError(t, err)
+				assert.Equal(t, mustB64(t, tc.PrimaryKey), unlocked.PrimaryKey)
+
+				fingerprint, err := unlocked.Anchor.Fingerprint()
+				require.NoError(t, err)
+				assert.Equal(t, tc.AnchorFingerprint, fingerprint)
+
+				// The device's v2 attestation, signed by the web client, verifies with the anchor it unwrapped
+				payload, err := protocolv2.ParseAttestationPayloadV2(tc.AttestationPayload)
+				require.NoError(t, err)
+				assert.Equal(t, protocolv2.CredentialTypeDevice, payload.CredentialType)
+				assert.Equal(t, tc.CredentialID, payload.CredentialID)
+				assert.Equal(t, tc.PublicKeys.Hash(), payload.CredentialPublicKeyHash)
+				sigEs, sigMl, err := clientcore.DecodeHybridSignatures(tc.AttestationSignatureEs384, tc.AttestationSignatureMldsa87)
+				require.NoError(t, err)
+				err = protocolv2.VerifyHybridAttestationV2(unlocked.Anchor.ES384PublicKey(), unlocked.Anchor.MLDSA87PublicKey(), &payload, sigEs, sigMl)
+				require.NoError(t, err)
+
+				// The wrapper is bound to the credential and the user
+				otherCredentialID, err := NewDeviceCredentialID()
+				require.NoError(t, err)
+				_, err = UnlockKeys(NewDeviceUnlocker(keys, tc.UserID, otherCredentialID), tc.UserID, tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.ErrorIs(t, err, ErrUnwrapFailed)
+				_, err = UnlockKeys(NewDeviceUnlocker(keys, tc.UserID+"x", tc.CredentialID), tc.UserID+"x", tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.ErrorIs(t, err, ErrUnwrapFailed)
+
+				// Another device's keys can't open it
+				otherKeys, err := devicekeys.GenerateSoftwareKeys()
+				require.NoError(t, err)
+				_, err = UnlockKeys(NewDeviceUnlocker(otherKeys, tc.UserID, tc.CredentialID), tc.UserID, tc.Password, tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+				require.ErrorIs(t, err, ErrUnwrapFailed)
+
+				if tc.Password != "" {
+					_, err = UnlockKeys(NewDeviceUnlocker(keys, tc.UserID, tc.CredentialID), tc.UserID, tc.Password+"x", tc.WrappedPrimaryKey, tc.WrappedAnchorKey)
+					require.ErrorIs(t, err, ErrUnwrapFailed)
+				}
 			})
 		}
 	})

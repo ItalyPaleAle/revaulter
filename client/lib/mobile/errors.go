@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -13,29 +14,40 @@ import (
 
 // Errors returned by this package are prefixed with "<code>: " so Swift callers can branch on ErrorCode and display ErrorMessage
 const (
-	ErrorCodePasswordRequired        = "password_required"
-	ErrorCodeWrongPassword           = "wrong_password"
-	ErrorCodeLocked                  = "locked"
-	ErrorCodeSignedOut               = "signed_out"
-	ErrorCodeNoAccount               = "no_account"
-	ErrorCodeAccountExists           = "account_exists"
-	ErrorCodeDeviceLoginFailed       = "device_login_failed"
-	ErrorCodeNotPinned               = "not_pinned"
-	ErrorCodeAnchorMismatch          = "anchor_mismatch"
-	ErrorCodeStoredKeysMismatch      = "stored_keys_mismatch"
-	ErrorCodeLastPasskey             = "last_passkey"
-	ErrorCodeOwnCredential           = "own_credential" // #nosec G101 -- error code identifier, not a credential
-	ErrorCodePairingCanceled         = "pairing_canceled"
-	ErrorCodePairingExpired          = "pairing_expired"
-	ErrorCodeRequestMismatch         = "request_mismatch"
-	ErrorCodeRequestUndecryptable    = "request_undecryptable"
-	ErrorCodeInvalidVerificationCode = "invalid_verification_code"
-	ErrorCodeCanceled                = "canceled"
-	ErrorCodeTimeout                 = "timeout"
-	ErrorCodeUnauthorized            = "unauthorized"
-	ErrorCodeRateLimited             = "rate_limited"
-	ErrorCodeServer                  = "server"
-	ErrorCodeOther                   = "other"
+	ErrorCodePasswordRequired         = "password_required"
+	ErrorCodeWrongPassword            = "wrong_password"
+	ErrorCodeLocked                   = "locked"
+	ErrorCodeSignedOut                = "signed_out"
+	ErrorCodeNoAccount                = "no_account"
+	ErrorCodeAccountExists            = "account_exists"
+	ErrorCodeDeviceLoginFailed        = "device_login_failed"
+	ErrorCodeNotPinned                = "not_pinned"
+	ErrorCodeAnchorMismatch           = "anchor_mismatch"
+	ErrorCodeStoredKeysMismatch       = "stored_keys_mismatch"
+	ErrorCodeLastPasskey              = "last_passkey"
+	ErrorCodeOwnCredential            = "own_credential" // #nosec G101 -- error code identifier, not a credential
+	ErrorCodePairingCanceled          = "pairing_canceled"
+	ErrorCodePairingExpired           = "pairing_expired"
+	ErrorCodeInvalidPairingPayload    = "invalid_pairing_payload"
+	ErrorCodeRequestMismatch          = "request_mismatch"
+	ErrorCodeRequestUndecryptable     = "request_undecryptable"
+	ErrorCodeInvalidVerificationCode  = "invalid_verification_code"
+	ErrorCodeAuthenticationFailed     = "authentication_failed"
+	ErrorCodeSecureEnclaveUnavailable = "secure_enclave_unavailable"
+	ErrorCodeKeychain                 = "keychain"
+	ErrorCodeCanceled                 = "canceled"
+	ErrorCodeTimeout                  = "timeout"
+	ErrorCodeUnauthorized             = "unauthorized"
+	ErrorCodeRateLimited              = "rate_limited"
+	ErrorCodeServer                   = "server"
+	ErrorCodeOther                    = "other"
+)
+
+var (
+	errInvalidPairingPayload    = errors.New("invalid pairing payload")
+	errAuthenticationFailed     = errors.New("authentication failed")
+	errSecureEnclaveUnavailable = errors.New("secure enclave unavailable")
+	errKeychain                 = errors.New("keychain error")
 )
 
 type codedError struct {
@@ -81,11 +93,44 @@ var sentinelCodes = []struct {
 	{session.ErrOwnCredential, ErrorCodeOwnCredential},
 	{session.ErrPairingCanceled, ErrorCodePairingCanceled},
 	{session.ErrPairingExpired, ErrorCodePairingExpired},
+	{errInvalidPairingPayload, ErrorCodeInvalidPairingPayload},
 	{cryptocore.ErrRequestMismatch, ErrorCodeRequestMismatch},
 	{cryptocore.ErrRequestUndecryptable, ErrorCodeRequestUndecryptable},
 	{cryptocore.ErrInvalidVerificationCode, ErrorCodeInvalidVerificationCode},
+	{errAuthenticationFailed, ErrorCodeAuthenticationFailed},
+	{errSecureEnclaveUnavailable, ErrorCodeSecureEnclaveUnavailable},
+	{errKeychain, ErrorCodeKeychain},
 	{context.Canceled, ErrorCodeCanceled},
 	{context.DeadlineExceeded, ErrorCodeTimeout},
+}
+
+// bridgePlatformError preserves structured error codes thrown across gobind by Swift callbacks
+func bridgePlatformError(err error, fallbackSentinel error) error {
+	if err == nil {
+		return nil
+	}
+
+	msg := err.Error()
+	code := ErrorCode(msg)
+	rest := ErrorMessage(msg)
+	switch code {
+	case ErrorCodeCanceled:
+		if rest == "" {
+			return context.Canceled
+		}
+		return fmt.Errorf("%w: %s", context.Canceled, rest)
+	case ErrorCodeAuthenticationFailed:
+		return fmt.Errorf("%w: %s", errAuthenticationFailed, rest)
+	case ErrorCodeSecureEnclaveUnavailable:
+		return fmt.Errorf("%w: %s", errSecureEnclaveUnavailable, rest)
+	case ErrorCodeKeychain:
+		return fmt.Errorf("%w: %s", errKeychain, rest)
+	default:
+		if fallbackSentinel != nil {
+			return fmt.Errorf("%w: %w", fallbackSentinel, err)
+		}
+		return err
+	}
 }
 
 func errorCode(err error) string {

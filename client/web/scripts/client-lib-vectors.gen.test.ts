@@ -12,13 +12,22 @@ import {
     signingJwkToPem,
     wrapPrimaryKey,
 } from '$lib/crypto'
-import { anchorFingerprint, generateAnchorKeyPair, serializeAnchorSecret, wrapAnchorKey } from '$lib/crypto-anchor'
+import {
+    anchorFingerprint,
+    generateAnchorKeyPair,
+    serializeAnchorSecret,
+    signCredentialAttestationV2Hybrid,
+    wrapAnchorKey,
+} from '$lib/crypto-anchor'
+import { devicePublicKeysHash, wrapKeysForDevice } from '$lib/crypto-device'
+import { newTestCredentialId, newTestDevice, type TestDeviceSeeds } from '$lib/device-test-helpers'
 import { bytesToBase64Url } from '$lib/utils'
 import type { Argon2idCost } from '$lib/v2-types'
 
 /**
  * Writes the key hierarchy sections of testdata/protocol-canonical-vectors.json with the web client's code
  * The Go library in internal/clientlib must reproduce the derivations and open the wrappers, and canonical-vectors.test.ts checks every section against the web code
+ * The deviceWrappedKeys section holds device wrappers made by the web client, which Go opens with its software device keys
  * The wrappers use random nonces and a random anchor, so each run writes new ones: run it only when these sections need to change
  *
  * pnpm run generate:vectors
@@ -205,12 +214,81 @@ async function wrappedKeysVectors() {
     return out
 }
 
+// Prefix of the software device key handles that devicekeys.LoadSoftwareKeys in internal/clientlib reads
+const softwareHandlesPrefix = 'revaulter/v2/software-device-keys\nv=1\n'
+
+/** Encodes a test device's private keys as Go's software key handles: the two P-384 scalars, the ML-DSA-87 seed, then the ML-KEM-1024 seed */
+function softwareKeyHandles(seeds: TestDeviceSeeds): Uint8Array {
+    const prefix = new TextEncoder().encode(softwareHandlesPrefix)
+    const parts = [prefix, seeds.signEs384Scalar, seeds.kaP384Scalar, seeds.mldsa87Seed, seeds.mlkem1024Seed]
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+    let offset = 0
+    for (const part of parts) {
+        out.set(part, offset)
+        offset += part.length
+    }
+    return out
+}
+
+// Device wrappers made by the web client, with software device keys that Go loads, and the device's v2 attestation signed by the anchor
+async function deviceWrappedKeysVectors() {
+    const cases = [
+        { name: 'without a password', userId: 'vector-user-1', password: '' },
+        { name: 'with a password', userId: 'vector-user-2', password: 'pässwörd 🔑' },
+    ]
+
+    const out = []
+    for (const tc of cases) {
+        const device = newTestDevice()
+        const credentialId = newTestCredentialId()
+        const primaryKey = crypto.getRandomValues(new Uint8Array(32))
+        const anchor = await generateAnchorKeyPair()
+
+        const wrapped = await wrapKeysForDevice({
+            primaryKey,
+            anchor,
+            userId: tc.userId,
+            credentialId,
+            publicKeys: device.publicKeys,
+            password: tc.password,
+            argon2idCost: lowCost,
+        })
+        const attestation = await signCredentialAttestationV2Hybrid(anchor, {
+            userId: tc.userId,
+            credentialId,
+            credentialType: 'device',
+            credentialPublicKeyHash: await devicePublicKeysHash(device.publicKeys),
+            wrappedKeyEpoch: 2,
+            createdAt: 1761300000,
+        })
+
+        out.push({
+            name: tc.name,
+            userId: tc.userId,
+            credentialId,
+            password: tc.password,
+            primaryKey: bytesToBase64Url(primaryKey),
+            anchorFingerprint: await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey),
+            softwareKeyHandles: bytesToBase64Url(softwareKeyHandles(device.seeds)),
+            publicKeys: device.publicKeys,
+            wrappedPrimaryKey: wrapped.wrappedPrimaryKey,
+            wrappedAnchorKey: wrapped.wrappedAnchorKey,
+            attestationPayload: attestation.canonicalBody,
+            attestationSignatureEs384: attestation.sigEs384,
+            attestationSignatureMldsa87: attestation.sigMldsa87,
+        })
+    }
+
+    return out
+}
+
 describe.runIf(process.env.REVAULTER_GENERATE_VECTORS === '1')('generate the key hierarchy vectors', () => {
     it('writes the vectors', async () => {
         const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8'))
         vectors.wrappingKey = await wrappingKeyVectors()
         vectors.derivation = await derivationVectors()
         vectors.wrappedKeys = await wrappedKeysVectors()
+        vectors.deviceWrappedKeys = await deviceWrappedKeysVectors()
 
         // The file is indented with 4 spaces, so unchanged sections are written back byte for byte
         writeFileSync(vectorsPath, `${JSON.stringify(vectors, null, 4)}\n`)

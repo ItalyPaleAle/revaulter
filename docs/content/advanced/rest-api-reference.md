@@ -1049,6 +1049,7 @@ Update the wrapped primary key and wrapped anchor key of the passkey or device y
   ```
 
 - Set `advanceEpoch` to `true` when the password changes, so the user's other passkeys are marked as stale
+- `expectedWrappedKeyEpoch` is optional: when set, the request fails with `409 Conflict` if the user's `wrappedKeyEpoch` changed since the client read it
 
 To re-wrap other paired devices in the same request (for example on a password change), include a `devices` array with up to 100 entries:
 
@@ -1066,7 +1067,7 @@ To re-wrap other paired devices in the same request (for example on a password c
 }
 ```
 
-Each entry uses the same signature format and confirmation challenge, with that device's `credentialId` and wrapper hashes. All credentials in the request are updated atomically.
+Each entry uses the same signature format and confirmation challenge, with that device's `credentialId` and wrapper hashes. Each `wrappedPrimaryKey` must be a device envelope whose `passwordRequired` matches the top-level `wrappedPrimaryKey`. All credentials in the request are updated atomically.
 
 Optional optimistic concurrency fields:
 
@@ -1240,7 +1241,7 @@ See [Cryptography architecture](/docs/crypto-architecture/#pairing) for the cryp
 
 Each user can have one active pairing session at a time, valid for 5 minutes. Password changes are blocked while a session is open. The new device is unauthenticated during pairing and identifies the session by `userId` and `sessionId`.
 
-Session `status` progresses through `created`, `hello`, `nonce`, and `completed` (or `canceled` / `expired`). Status endpoints support long-polling via `knownStatus`: when set, the server holds the request until `status` changes, the session expires, or the connection closes.
+Session `status` progresses through `created`, `hello`, `nonce`, and `completed` (or `canceled` / `expired`). Status endpoints support long-polling via `knownStatus`: when set, the server holds the request until `status` changes, the session expires, or the connection closes. Each side can have one long-poll per session: a newer one ends the older one with `409 Conflict`.
 
 #### `POST /v2/auth/pairing/create`
 

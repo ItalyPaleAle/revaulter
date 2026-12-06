@@ -200,6 +200,8 @@ export async function generatePrimaryKey(): Promise<Uint8Array> {
  */
 export type WrappedPrimaryKeyEnvelope = {
     v: 1
+    // Set only for the envelopes of device credentials, which unwrap with their MLKEM1024-P384 keys
+    kind?: typeof WRAPPED_KEY_KIND_DEVICE
     passwordRequired: boolean
     argon2id?: {
         m: number
@@ -207,9 +209,17 @@ export type WrappedPrimaryKeyEnvelope = {
         p: number
         salt: string // base64url
     }
+    // MLKEM1024-P384 ciphertext of a device envelope, base64url
+    kemCt?: string
     nonce: string // base64url
     ciphertext: string // base64url (AES-GCM ciphertext + tag)
 }
+
+/** Mirrors internal/protocolv2.WrappedKeyKindDevice */
+export const WRAPPED_KEY_KIND_DEVICE = 'device'
+
+/** Mirrors internal/protocolv2.DeviceKEMCiphertextSize: an ML-KEM-1024 ciphertext followed by an ephemeral P-384 key */
+export const DEVICE_KEM_CIPHERTEXT_SIZE = MLKEM1024_P384_CIPHERTEXT_SIZE
 
 /**
  * Derives the wrapping key used to wrap/unwrap the primary key
@@ -281,6 +291,8 @@ export async function wrapPrimaryKey(params: {
     passwordRequired: boolean
     argon2idSalt?: Uint8Array
     argon2idCost?: Argon2idCost
+    // Makes a device envelope that carries this MLKEM1024-P384 ciphertext
+    deviceKemCt?: Uint8Array
 }): Promise<string> {
     const wrappingKey = await crypto.subtle.importKey(
         'raw',
@@ -298,23 +310,42 @@ export async function wrapPrimaryKey(params: {
         asBuf(params.primaryKey)
     )
 
-    const envelope: WrappedPrimaryKeyEnvelope = {
-        v: 1,
-        passwordRequired: params.passwordRequired,
-        nonce: bytesToBase64Url(nonce),
-        ciphertext: bytesToBase64Url(ciphertext),
-    }
-
+    let argon2idParams: WrappedPrimaryKeyEnvelope['argon2id']
     if (params.passwordRequired) {
         if (!params.argon2idSalt || !params.argon2idCost) {
             throw new Error('argon2idSalt and argon2idCost are required when passwordRequired is true')
         }
 
-        envelope.argon2id = {
+        argon2idParams = {
             m: params.argon2idCost.m,
             t: params.argon2idCost.t,
             p: params.argon2idCost.p,
             salt: bytesToBase64Url(params.argon2idSalt),
+        }
+    }
+
+    // Keys are in the order Go encodes them, and JSON.stringify skips the ones left undefined
+    let envelope: WrappedPrimaryKeyEnvelope
+    if (params.deviceKemCt) {
+        if (params.deviceKemCt.length !== DEVICE_KEM_CIPHERTEXT_SIZE) {
+            throw new Error(`The device KEM ciphertext must be ${DEVICE_KEM_CIPHERTEXT_SIZE} bytes`)
+        }
+        envelope = {
+            v: 1,
+            kind: WRAPPED_KEY_KIND_DEVICE,
+            passwordRequired: params.passwordRequired,
+            argon2id: argon2idParams,
+            kemCt: bytesToBase64Url(params.deviceKemCt),
+            nonce: bytesToBase64Url(nonce),
+            ciphertext: bytesToBase64Url(ciphertext),
+        }
+    } else {
+        envelope = {
+            v: 1,
+            passwordRequired: params.passwordRequired,
+            nonce: bytesToBase64Url(nonce),
+            ciphertext: bytesToBase64Url(ciphertext),
+            argon2id: argon2idParams,
         }
     }
 
@@ -348,6 +379,24 @@ export function parseWrappedPrimaryKeyEnvelope(wrapped: string): WrappedPrimaryK
     }
     if (!envelope.nonce || !envelope.ciphertext) {
         throw new Error('Invalid wrapped key envelope: missing nonce or ciphertext')
+    }
+
+    if (envelope.kind === undefined) {
+        if (envelope.kemCt !== undefined) {
+            throw new Error('Invalid wrapped key envelope: kemCt is only allowed in device envelopes')
+        }
+    } else if (envelope.kind === WRAPPED_KEY_KIND_DEVICE) {
+        let kemCt: Uint8Array
+        try {
+            kemCt = canonicalBase64UrlToBytes(envelope.kemCt ?? '')
+        } catch {
+            throw new Error('Invalid wrapped key envelope: kemCt is not valid base64url')
+        }
+        if (kemCt.length !== DEVICE_KEM_CIPHERTEXT_SIZE) {
+            throw new Error(`Invalid wrapped key envelope: kemCt must be ${DEVICE_KEM_CIPHERTEXT_SIZE} bytes`)
+        }
+    } else {
+        throw new Error(`Invalid wrapped key envelope: unsupported kind ${JSON.stringify(envelope.kind)}`)
     }
 
     if (envelope.passwordRequired) {

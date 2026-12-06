@@ -245,7 +245,7 @@ test('a passkey added from a passkey that missed a password change keeps the old
         await addPasskeyThroughSettings(page, manager, 'Third Passkey')
 
         // Both the second and third passkeys show as stale
-        await openSettingsTab(page, 'Passkeys')
+        await openSettingsTab(page, 'Credentials')
         const staleNotice = 'Not updated by your last password change'
         await expect(
             page.getByText('Third Passkey', { exact: true }).locator('..').getByText(staleNotice)
@@ -290,7 +290,7 @@ test('changing the password and deleting a passkey are confirmed with a passkey'
         await addPasskeyThroughSettings(page, manager, 'Second Passkey')
 
         // Delete the new passkey, confirming with it
-        await openSettingsTab(page, 'Passkeys')
+        await openSettingsTab(page, 'Credentials')
         // The innermost element holding both the name and the button is the passkey's row
         const secondRow = page
             .locator('div', { has: page.getByText('Second Passkey', { exact: true }) })
@@ -299,7 +299,8 @@ test('changing the password and deleting a passkey are confirmed with a passkey'
         await secondRow.getByRole('button', { name: 'Delete passkey' }).click()
         await expect(page.getByText('Passkey deleted.')).toBeVisible()
         await expect(page.getByText('Second Passkey')).toBeHidden()
-        await expect(page.getByRole('button', { name: 'Delete passkey' })).toHaveCount(1)
+        // The last passkey can't be deleted, so it has no delete button
+        await expect(page.getByRole('button', { name: 'Delete passkey' })).toHaveCount(0)
 
         expect(confirmedActions).toEqual(['update-wrapped-key', 'delete-credential'])
     } finally {

@@ -429,10 +429,11 @@ Steps:
 1. The browser must already have `prfSecret`, the unwrapped `primaryKey` and anchor key, and the active credential ID in memory
 2. The browser derives a new wrapping key from the passkey's `prfSecret` and the new password, or no password if removing it
 3. The browser wraps the same `primaryKey` and anchor key with the new wrapping key, using fresh nonces and, when applicable, a fresh Argon2id salt
-4. You confirm the change with the passkey you signed in with, which must verify you (with a PIN or biometric)
-5. The anchor signs the user ID, the credential ID, SHA-256 hashes of both new wrapped blobs, and the challenge of that passkey confirmation
-6. The browser uploads the new wrapped blobs with the signature, only for the credential you signed in with
-7. The server checks the passkey assertion and the anchor signature, then stores the blobs and advances the user-level `wrappedKeyEpoch`
+4. For each paired device whose anchor attestation verifies, the browser also wraps the keys for the device's public keys with the new password; devices that don't verify keep their wrappers
+5. You confirm the change with the passkey you signed in with, which must verify you (with a PIN or biometric)
+6. The anchor signs, for each credential, the user ID, the credential ID, SHA-256 hashes of both new wrapped blobs, and the challenge of that passkey confirmation
+7. The browser uploads the new wrapped blobs with the signatures, for the credential you signed in with and the re-wrapped devices
+8. The server checks the passkey assertion and the anchor signatures, then stores the blobs and advances the user-level `wrappedKeyEpoch` in one transaction
 
 ```mermaid
 sequenceDiagram

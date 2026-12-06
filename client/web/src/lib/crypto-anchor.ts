@@ -4,6 +4,7 @@
  * credential attestations and the pubkey bundle; verifiers require both.
  */
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
+import { canonicalBody, parseCanonicalBody, parseCanonicalInteger } from '$lib/canonical-body'
 import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 
 // Domain-separation prefixes — must match pkg/protocolv2/anchor.go, signing-key-publication.go, and wrapped-key-update.go exactly
@@ -49,6 +50,8 @@ export type AnchorKeyPair = {
     }
 }
 
+// AttestationPayload is the v1 credential attestation, which has no credential type and is always for a passkey
+// The server still accepts it for existing credentials, but new credentials are attested with AttestationPayloadV2
 export type AttestationPayload = {
     userId: string
     credentialId: string
@@ -56,6 +59,34 @@ export type AttestationPayload = {
     wrappedKeyEpoch: number
     createdAt: number
 }
+
+// Mirrors internal/protocolv2.AttestationVersion2
+export const ATTESTATION_VERSION_2 = 2
+
+// Mirrors internal/protocolv2.CredentialTypePasskey and CredentialTypeDevice
+export type CredentialType = 'passkey' | 'device'
+
+// AttestationPayloadV2 mirrors internal/protocolv2.AttestationPayloadV2, which every new credential is attested with
+// credentialPublicKeyHash is the COSE key hash for passkeys, and the hash of the four public keys for devices
+export type AttestationPayloadV2 = {
+    userId: string
+    credentialId: string
+    credentialType: CredentialType
+    credentialPublicKeyHash: string
+    wrappedKeyEpoch: number
+    createdAt: number
+    v: number
+}
+
+const ATTESTATION_V2_KEYS = [
+    'userId',
+    'credentialId',
+    'credentialType',
+    'credentialPublicKeyHash',
+    'wrappedKeyEpoch',
+    'createdAt',
+    'v',
+] as const
 
 // Mirrors internal/protocolv2.PubkeyBundlePayload
 export type PubkeyBundlePayload = {
@@ -344,6 +375,47 @@ export function canonicalAttestationMessage(body: string): Uint8Array {
 }
 
 /**
+ * Serialize the v2 attestation payload as ordered `key=value` lines separated by `\n`, with no trailing newline
+ * It shares the v1 domain-separation prefix: the `credentialType` and `v` lines keep the two formats apart
+ */
+export function attestationPayloadV2CanonicalBody(payload: AttestationPayloadV2): string {
+    return canonicalBody([
+        ['userId', payload.userId],
+        ['credentialId', payload.credentialId],
+        ['credentialType', payload.credentialType],
+        ['credentialPublicKeyHash', payload.credentialPublicKeyHash],
+        ['wrappedKeyEpoch', payload.wrappedKeyEpoch],
+        ['createdAt', payload.createdAt],
+        ['v', payload.v],
+    ])
+}
+
+/**
+ * Parses a v2 attestation canonical body, mirroring internal/protocolv2.ParseAttestationPayloadV2
+ * Every key must appear once, in order, with `v=2` and a known credential type
+ */
+export function parseAttestationPayloadV2(body: string): AttestationPayloadV2 {
+    const fields = parseCanonicalBody(body, ATTESTATION_V2_KEYS)
+    const v = parseCanonicalInteger('v', fields.v)
+    if (v !== ATTESTATION_VERSION_2) {
+        throw new Error(`Unsupported attestation version ${v}`)
+    }
+    if (fields.credentialType !== 'passkey' && fields.credentialType !== 'device') {
+        throw new Error(`Unsupported credential type "${fields.credentialType}"`)
+    }
+
+    return {
+        userId: fields.userId,
+        credentialId: fields.credentialId,
+        credentialType: fields.credentialType,
+        credentialPublicKeyHash: fields.credentialPublicKeyHash,
+        wrappedKeyEpoch: parseCanonicalInteger('wrappedKeyEpoch', fields.wrappedKeyEpoch),
+        createdAt: parseCanonicalInteger('createdAt', fields.createdAt),
+        v,
+    }
+}
+
+/**
  * Serialize the pubkey-bundle payload as ordered `key=value` lines separated by `\n`, with no trailing newline
  * This is the body that (with the domain-separation prefix) is signed by both anchor legs
  */
@@ -407,20 +479,38 @@ export async function verifyHybridSignature(
 }
 
 /**
- * Hybrid-sign a credential-attestation payload. Both legs MUST succeed; verifiers
- * reject the signature unless both ES384 and ML-DSA-87 check out.
+ * Hybrid-sign a v2 credential-attestation payload, which every new credential needs
+ * Both legs must succeed, and verifiers reject the signature unless both ES384 and ML-DSA-87 check out
  *
- * Returns the canonical body string alongside the signatures so the caller can
- * transmit the exact same bytes that were signed.
+ * Returns the canonical body string alongside the signatures so the caller can transmit the exact same bytes that were signed
  */
-export async function signCredentialAttestationHybrid(
+export async function signCredentialAttestationV2Hybrid(
     anchor: AnchorKeyPair,
-    payload: AttestationPayload
+    payload: Omit<AttestationPayloadV2, 'v'>
 ): Promise<{ canonicalBody: string; sigEs384: string; sigMldsa87: string }> {
-    const canonicalBody = attestationPayloadCanonicalBody(payload)
-    const msg = canonicalAttestationMessage(canonicalBody)
+    const body = attestationPayloadV2CanonicalBody({ ...payload, v: ATTESTATION_VERSION_2 })
+    const msg = canonicalAttestationMessage(body)
     const sig = await signHybrid(anchor, msg)
-    return { canonicalBody, ...sig }
+    return { canonicalBody: body, ...sig }
+}
+
+/**
+ * Verifies a v2 credential attestation against the anchor's public keys and returns the parsed payload
+ * Callers must still check every field of the payload against what they expect
+ */
+export async function verifyCredentialAttestationV2(
+    anchorPublicKeys: { es384PublicKeyJwk: EcP384PublicJwk; mldsa87PublicKey: Uint8Array },
+    body: string,
+    sigEs384: string,
+    sigMldsa87: string
+): Promise<AttestationPayloadV2> {
+    const payload = parseAttestationPayloadV2(body)
+    const valid = await verifyHybridSignature(anchorPublicKeys, canonicalAttestationMessage(body), sigEs384, sigMldsa87)
+    if (!valid) {
+        throw new Error('The attestation signature is not valid')
+    }
+
+    return payload
 }
 
 export async function signPubkeyBundleHybrid(

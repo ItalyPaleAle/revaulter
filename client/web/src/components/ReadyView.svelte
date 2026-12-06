@@ -9,6 +9,7 @@ import Logo from '$components/Logo.svelte'
 import PendingApprovalsView from '$components/PendingApprovalsView.svelte'
 import SettingsRoute from '$components/SettingsRoute.svelte'
 
+import type { PairingFlow } from '$lib/pairing-flow'
 import { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import { setReadyViewContext } from '$lib/ready-context'
 import { defaultSettingsTab, isSettingsTab, settingsTabPath } from '$lib/settings-tabs'
@@ -31,7 +32,10 @@ interface Props {
     onAddPasskey: (name: string) => Promise<void>
     onAllowedIpsTextInput: (value: string) => void
     onChangePassword: (password: string) => Promise<void>
-    onDeletePasskey: (id: string) => Promise<void>
+    onDeleteCredential: (id: string) => Promise<void>
+    pairingDisabledReason: string | null
+    createPairingFlow: () => PairingFlow
+    onDevicePaired: (deviceName: string) => Promise<void>
     onDeleteSigningKey: (id: string) => Promise<void>
     onDeriveSigningKey: (keyLabel: string, algorithm: string) => Promise<DerivedSigningKey>
     onLogout: () => Promise<void>
@@ -48,7 +52,7 @@ interface Props {
     onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
     onRemoveItem: (state: string) => void
     onRemovePassword: () => Promise<void>
-    onRenamePasskey: (id: string, name: string) => Promise<void>
+    onRenameCredential: (id: string, name: string) => Promise<void>
     onUnpublishSigningKey: (id: string) => Promise<void>
     onUpdateAllowedIps: () => Promise<void>
     onUpdateDisplayName: (name: string) => Promise<void>
@@ -80,7 +84,10 @@ let {
     onAddPasskey,
     onAllowedIpsTextInput,
     onChangePassword,
-    onDeletePasskey,
+    onDeleteCredential,
+    pairingDisabledReason,
+    createPairingFlow,
+    onDevicePaired,
     onDeleteSigningKey,
     onDeriveSigningKey,
     onLogout,
@@ -91,7 +98,7 @@ let {
     onDeleteRequestOIDCIssuer,
     onRemoveItem,
     onRemovePassword,
-    onRenamePasskey,
+    onRenameCredential,
     onUnpublishSigningKey,
     onUpdateAllowedIps,
     onUpdateDisplayName,
@@ -135,6 +142,9 @@ setReadyViewContext({
     },
     get hasPassword() {
         return hasPassword
+    },
+    get pairingDisabledReason() {
+        return pairingDisabledReason
     },
     get pendingItems() {
         return pendingItems
@@ -180,15 +190,17 @@ setReadyViewContext({
     onAddRequestOIDCIssuer: (issuer) => onAddRequestOIDCIssuer(issuer),
     onAllowedIpsTextInput: (value) => onAllowedIpsTextInput(value),
     onChangePassword: (password) => onChangePassword(password),
-    onDeletePasskey: (id) => onDeletePasskey(id),
+    createPairingFlow: () => createPairingFlow(),
+    onDeleteCredential: (id) => onDeleteCredential(id),
     onDeleteRequestOIDCIssuer: (id) => onDeleteRequestOIDCIssuer(id),
     onDeleteSigningKey: (id) => onDeleteSigningKey(id),
     onDeriveSigningKey: (keyLabel, algorithm) => onDeriveSigningKey(keyLabel, algorithm),
+    onDevicePaired: (deviceName) => onDevicePaired(deviceName),
     onPublishSigningKey: (derived) => onPublishSigningKey(derived),
     onRegenerateRequestKey: () => onRegenerateRequestKey(),
     onRemoveItem: (state) => onRemoveItem(state),
     onRemovePassword: () => onRemovePassword(),
-    onRenamePasskey: (id, name) => onRenamePasskey(id, name),
+    onRenameCredential: (id, name) => onRenameCredential(id, name),
     onRetryStoredKeysCheck: () => onRetryStoredKeysCheck(),
     onSetRequestAuthMethods: (methods) => onSetRequestAuthMethods(methods),
     onUnpublishSigningKey: (id) => onUnpublishSigningKey(id),

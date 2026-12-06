@@ -226,13 +226,89 @@ export type V2SessionResponse = {
     pubkeyBundleVersion: number
 }
 
+/** A passkey is a WebAuthn credential, and a device is a native app's keys, added by pairing */
+export type V2CredentialType = 'passkey' | 'device'
+
+/** The four public keys of a device credential, each base64url-encoded */
+export type V2DevicePublicKeys = {
+    signEs384: string
+    kaP384: string
+    signMldsa87: string
+    kemMlkem1024: string
+}
+
 export type V2CredentialItem = {
+    // Record ID, used by the rename and delete endpoints
     id: string
+    // WebAuthn credential ID for passkeys, or the ID the device generated when pairing
+    credentialId: string
+    type: V2CredentialType
     displayName: string
     wrappedKeyEpoch: number
     wrappedKeyStale: boolean
     createdAt: number
     lastUsedAt: number
+
+    // Set for devices only, so clients can verify a device's attestation before wrapping keys for it
+    publicKeys?: V2DevicePublicKeys
+    attestationPayload?: string
+    attestationSignatureEs384?: string
+    attestationSignatureMldsa87?: string
+}
+
+/** One device's new wrappers in a wrapped-key update, signed by the anchor over the same confirmation challenge */
+export type V2DeviceWrappedKeyUpdate = {
+    credentialId: string
+    wrappedPrimaryKey: string
+    wrappedAnchorKey: string
+    signatureEs384: string
+    signatureMldsa87: string
+}
+
+/** Pairing session statuses, which only move forward: created, hello, nonce, completed */
+export type V2PairingStatus = 'created' | 'hello' | 'nonce' | 'completed' | 'canceled' | 'expired'
+
+/** The new device's reply to the pairing payload, mirroring internal/protocolv2.PairingHello */
+export type V2PairingHello = {
+    deviceName: string
+    credentialId: string
+    publicKeys: V2DevicePublicKeys
+    signatureEs384: string
+    signatureMldsa87: string
+    mac: string
+}
+
+export type V2PairingCreateResponse = {
+    sessionId: string
+    expiresAt: number
+}
+
+export type V2PairingSessionResponse = {
+    sessionId: string
+    status: V2PairingStatus
+    expiresAt: number
+    hello?: V2PairingHello
+}
+
+export type V2PairingNonceRequest = {
+    sessionId: string
+    nonce: string
+    nonceMac: string
+}
+
+export type V2PairingCompleteRequest = {
+    sessionId: string
+    displayName: string
+    wrappedPrimaryKey: string
+    wrappedAnchorKey: string
+    attestationPayload: string
+    attestationSignatureEs384: string
+    attestationSignatureMldsa87: string
+}
+
+export type V2PairingCompleteResponse = {
+    id: string
+    credentialId: string
 }
 
 export type V2AuditEvent = {

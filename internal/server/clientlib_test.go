@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,7 +24,6 @@ import (
 	"github.com/italypaleale/revaulter/internal/clientlib/devicekeys"
 	"github.com/italypaleale/revaulter/internal/clientlib/mobiletest"
 	"github.com/italypaleale/revaulter/internal/clientlib/session"
-	"github.com/italypaleale/revaulter/internal/config"
 	"github.com/italypaleale/revaulter/internal/db"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
@@ -81,155 +79,30 @@ func (ct *clientLibTest) apiClient(t *testing.T, token string) *api.Client {
 	return client
 }
 
-// clientLibUser represents a passkey-registered user seeded directly in the database
-type clientLibUser struct {
-	userID       string
-	password     string
-	primaryKey   []byte
-	anchor       *cryptocore.Anchor
-	fingerprint  string
-	requestKey   string
-	credentialID string
-	token        string
-}
-
-func (u *clientLibUser) keys(t *testing.T) *cryptocore.UnlockedKeys {
+func (u *SeededUser) keys(t *testing.T) *cryptocore.UnlockedKeys {
 	t.Helper()
 
-	anchor, err := cryptocore.ParseAnchorSecret(u.anchor.Secret())
+	keys, err := u.UnlockedKeys()
 	require.NoError(t, err)
-	return &cryptocore.UnlockedKeys{
-		PrimaryKey: append([]byte(nil), u.primaryKey...),
-		Anchor:     anchor,
-	}
+	return keys
 }
 
 // seedClientLibUser creates a user with passkey-wrapped keys and a signed v3 public key bundle
-func seedClientLibUser(t *testing.T, srv *Server, userID string, password string) *clientLibUser {
+func seedClientLibUser(t *testing.T, srv *Server, userID string, password string) *SeededUser {
 	t.Helper()
 
-	primaryKey, err := cryptocore.GeneratePrimaryKey()
+	u, err := SeedReadyUser(t.Context(), srv, userID, password, testClientLibArgon2idCost)
 	require.NoError(t, err)
-	anchor, err := cryptocore.GenerateAnchor()
-	require.NoError(t, err)
-	fingerprint, err := anchor.Fingerprint()
-	require.NoError(t, err)
-
-	prfSecret := make([]byte, cryptocore.SecretSize)
-	_, err = rand.Read(prfSecret)
-	require.NoError(t, err)
-	var params *protocolv2.Argon2idParams
-	if password != "" {
-		params, err = cryptocore.NewArgon2idParams(testClientLibArgon2idCost)
-		require.NoError(t, err)
-	}
-	wrappingKey, err := cryptocore.DeriveWrappingKey(prfSecret, userID, password, params)
-	require.NoError(t, err)
-	wrappedPrimaryKey, err := cryptocore.WrapPrimaryKey(primaryKey, wrappingKey, userID, params)
-	require.NoError(t, err)
-	wrappedAnchorKey, err := cryptocore.WrapAnchor(anchor, wrappingKey, userID)
-	require.NoError(t, err)
-
-	requestPub, err := cryptocore.RequestEncPublicKey(primaryKey, userID)
-	require.NoError(t, err)
-	bundle, err := anchor.PubkeyBundle(userID, requestPub)
-	require.NoError(t, err)
-	bundleSig, err := anchor.SignPubkeyBundle(bundle)
-	require.NoError(t, err)
-	jwk, err := anchor.ES384PublicJWK()
-	require.NoError(t, err)
-
-	credentialID := "cred-" + userID
-	user, err := db.ExecuteInTransaction(t.Context(), srv.db, 30*time.Second, func(ctx context.Context, tx *db.DbTx) (*db.User, error) {
-		as := tx.AuthStore()
-		_, rErr := as.RegisterUser(ctx, db.RegisterUserInput{
-			UserID:         userID,
-			DisplayName:    "User " + userID,
-			WebAuthnUserID: base64.RawURLEncoding.EncodeToString([]byte("webauthn-" + userID)),
-			CredentialID:   credentialID,
-			PublicKey:      `{}`,
-			SignCount:      1,
-			SessionTTL:     config.Get().SessionTimeout,
-		})
-		if rErr != nil {
-			return nil, rErr
-		}
-
-		_, rErr = as.FinalizeSignup(ctx, db.FinalizeSignupInput{
-			UserID:                       userID,
-			WrappedPrimaryKey:            wrappedPrimaryKey,
-			WrappedAnchorKey:             wrappedAnchorKey,
-			RequestEncPubkey:             requestPub,
-			AnchorEs384PublicKey:         jwk.CanonicalBody(),
-			AnchorMldsa87PublicKey:       base64.RawURLEncoding.EncodeToString(anchor.MLDSA87PublicKey()),
-			PubkeyBundleSignatureEs384:   bundleSig.ES384,
-			PubkeyBundleSignatureMldsa87: bundleSig.MLDSA87,
-			PubkeyBundleVersion:          protocolv2.PubkeyBundleVersion,
-		})
-		if rErr != nil {
-			return nil, rErr
-		}
-
-		return as.GetUserByID(ctx, userID)
-	})
-	require.NoError(t, err)
-	require.NotNil(t, user)
-
-	sess, err := newAuthSessionToken(user, credentialID, protocolv2.CredentialTypePasskey, config.Get().SessionTimeout)
-	require.NoError(t, err)
-	sess.Transport = sessionTransportBearer
-	token, err := signAuthSessionToken(sess)
-	require.NoError(t, err)
-
-	return &clientLibUser{
-		userID:       userID,
-		password:     password,
-		primaryKey:   primaryKey,
-		anchor:       anchor,
-		fingerprint:  fingerprint,
-		requestKey:   user.RequestKey,
-		credentialID: credentialID,
-		token:        token,
-	}
+	return u
 }
 
 // pairFromPasskey pairs a new device via session.Join while simulating an existing passkey session
-func (ct *clientLibTest) pairFromPasskey(t *testing.T, u *clientLibUser, cfg session.Config, deviceName string) *session.Account {
+func (ct *clientLibTest) pairFromPasskey(t *testing.T, u *SeededUser, cfg session.Config, deviceName string) *session.Account {
 	t.Helper()
 
-	ctx := t.Context()
-	web := ct.apiClient(t, u.token)
-	created, err := web.PairingCreate(ctx, ct.server)
+	account, err := PairFromPasskey(t.Context(), ct.server, ct.transport, u, cfg, deviceName, testClientLibArgon2idCost)
 	require.NoError(t, err)
-	invite, err := cryptocore.NewPairingInvite(ct.server, u.userID, created.SessionID, u.fingerprint)
-	require.NoError(t, err)
-	defer invite.Destroy()
-
-	device := ct.joinAsync(t, cfg, invite.Payload().String(), deviceName)
-
-	res, err := web.PairingGet(ctx, created.SessionID, protocolv2.PairingStatusCreated)
-	require.NoError(t, err)
-	require.Equal(t, protocolv2.PairingStatusHello, res.Status)
-	err = invite.AcceptHello(res.Hello)
-	require.NoError(t, err)
-	assert.Equal(t, deviceName, res.Hello.DeviceName)
-
-	nonce, nonceMAC, code, err := invite.NewNonce()
-	require.NoError(t, err)
-	err = web.PairingNonce(ctx, &protocolv2.PairingNonceRequest{SessionID: created.SessionID, Nonce: nonce, NonceMAC: nonceMAC})
-	require.NoError(t, err)
-	require.Equal(t, code, device.code(t))
-
-	info, err := web.Session(ctx)
-	require.NoError(t, err)
-	keys := u.keys(t)
-	defer keys.Destroy()
-	complete, err := invite.Complete(keys, deviceName, u.password, testClientLibArgon2idCost, info.CredentialWrappedKeyEpoch, time.Now())
-	require.NoError(t, err)
-	_, err = web.PairingComplete(ctx, complete)
-	require.NoError(t, err)
-
-	return device.account(t)
+	return account
 }
 
 // pairFromAccount pairs a new device from an already-unlocked session.Account
@@ -257,72 +130,33 @@ func (ct *clientLibTest) pairFromAccount(t *testing.T, existing *session.Account
 }
 
 type joiningDevice struct {
-	codeCh    chan string
-	accountCh chan *session.Account
-	errCh     chan error
+	*JoiningDevice
 }
 
 func (ct *clientLibTest) joinAsync(t *testing.T, cfg session.Config, payload string, deviceName string) *joiningDevice {
 	t.Helper()
 
-	d := &joiningDevice{
-		codeCh:    make(chan string, 1),
-		accountCh: make(chan *session.Account, 1),
-		errCh:     make(chan error, 2),
-	}
-
-	joining, err := session.Join(t.Context(), cfg, payload, deviceName)
+	d, err := StartJoin(t.Context(), cfg, payload, deviceName)
 	require.NoError(t, err)
+	t.Cleanup(d.Wait)
 
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		defer joining.Destroy()
-
-		code, rErr := joining.WaitForCode(t.Context())
-		if rErr != nil {
-			d.errCh <- rErr
-			return
-		}
-		d.codeCh <- code
-
-		account, rErr := joining.WaitForCompletion(t.Context())
-		if rErr != nil {
-			d.errCh <- rErr
-			return
-		}
-		d.accountCh <- account
-	})
-	t.Cleanup(wg.Wait)
-
-	return d
+	return &joiningDevice{JoiningDevice: d}
 }
 
 func (d *joiningDevice) code(t *testing.T) string {
 	t.Helper()
 
-	select {
-	case code := <-d.codeCh:
-		return code
-	case err := <-d.errCh:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for pairing code")
-	}
-	return ""
+	code, err := d.Code(10 * time.Second)
+	require.NoError(t, err)
+	return code
 }
 
 func (d *joiningDevice) account(t *testing.T) *session.Account {
 	t.Helper()
 
-	select {
-	case account := <-d.accountCh:
-		return account
-	case err := <-d.errCh:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for pairing completion")
-	}
-	return nil
+	account, err := d.Account(10 * time.Second)
+	require.NoError(t, err)
+	return account
 }
 
 type countingTransport struct {
@@ -568,7 +402,7 @@ func deviceKeysOf(t *testing.T, ct *clientLibTest, cfg session.Config, userID st
 	return keys
 }
 
-func deviceAPIClient(t *testing.T, ct *clientLibTest, u *clientLibUser, credentialID string, keys devicekeys.DeviceKeys) *api.Client {
+func deviceAPIClient(t *testing.T, ct *clientLibTest, u *SeededUser, credentialID string, keys devicekeys.DeviceKeys) *api.Client {
 	t.Helper()
 
 	client := ct.apiClient(t, "")
@@ -1827,7 +1661,7 @@ func TestClientLibMobile(t *testing.T) {
 		Value:     base64.RawURLEncoding.EncodeToString([]byte("hello")),
 	})
 
-	canceler := mobile.NewCanceler()
+	canceler := mobile.MakeCanceler()
 	var requestJSON string
 	err = phone.WatchRequests(mobiletest.RequestHandler(func(item string) error {
 		var summary cryptocore.RequestSummary
@@ -1899,7 +1733,7 @@ func TestClientLibMobile(t *testing.T) {
 	// Verify Canceler aborts an active pairing long-poll
 	idleInvite, err := phone.InviteDevice(nil)
 	require.NoError(t, err)
-	waitCanceler := mobile.NewCanceler()
+	waitCanceler := mobile.MakeCanceler()
 	time.AfterFunc(100*time.Millisecond, waitCanceler.Cancel)
 	_, err = idleInvite.WaitForDevice(waitCanceler)
 	require.Error(t, err)
@@ -2077,41 +1911,13 @@ func startCLIRequest(t *testing.T, cli *clientcore.Client, req clientcore.Reques
 func startCLIRequestWithResult(t *testing.T, cli *clientcore.Client, req clientcore.Request) (string, protocolv2.VerificationCode, <-chan []byte, <-chan error) {
 	t.Helper()
 
-	type submitted struct {
-		state string
-		code  protocolv2.VerificationCode
-	}
-	submittedCh := make(chan submitted, 1)
-	resultCh := make(chan []byte, 1)
-	errCh := make(chan error, 1)
-
 	req.Timeout = time.Minute
-	req.OnSubmitted = func(state string, code protocolv2.VerificationCode) {
-		submittedCh <- submitted{state: state, code: code}
-	}
-
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	go func() {
-		defer cancel()
+	t.Cleanup(cancel)
 
-		res, err := cli.Execute(ctx, req)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		resultCh <- res.Payload
-		errCh <- nil
-	}()
-
-	select {
-	case s := <-submittedCh:
-		return s.state, s.code, resultCh, errCh
-	case err := <-errCh:
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for request submission")
-	}
-	return "", "", nil, nil
+	r, err := StartCLIRequest(ctx, cli, req)
+	require.NoError(t, err)
+	return r.State, r.Code, r.Result, r.Err
 }
 
 func approveCLIRequest(t *testing.T, cli *clientcore.Client, account *session.Account, req clientcore.Request) []byte {

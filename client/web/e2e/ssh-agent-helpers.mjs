@@ -182,7 +182,16 @@ export async function startLocalSshServer({ authorizedKey, message = 'hello from
 
     const serverRun = spawnCaptured(
         'go',
-        ['run', './tools/e2e-ssh-server', '--authorized-key-file', authorizedKeyPath, '--message', message],
+        [
+            'run',
+            '-tags',
+            'e2e',
+            './tools/e2e-ssh-server',
+            '--authorized-key-file',
+            authorizedKeyPath,
+            '--message',
+            message,
+        ],
         { detached: true, env: goEnv() }
     )
 

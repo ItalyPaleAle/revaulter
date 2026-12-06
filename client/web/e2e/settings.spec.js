@@ -29,7 +29,15 @@ test('settings page opens at /#/settings/user with sidebar tabs and footer links
 
         // On wide screens the menu shows icons only, so tabs are found by their accessible name
         const nav = page.getByRole('navigation', { name: 'Settings' })
-        for (const name of ['User', 'Passkeys', 'Password', 'Signing keys', 'Request auth', 'Firewall', 'Audit logs']) {
+        for (const name of [
+            'User',
+            'Credentials',
+            'Password',
+            'Signing keys',
+            'Request auth',
+            'Firewall',
+            'Audit logs',
+        ]) {
             await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
         }
 
@@ -55,9 +63,9 @@ test('each settings tab has its own URL', async ({ page }) => {
         expect(new URL(page.url()).hash).toBe('#/settings/user')
 
         const nav = page.getByRole('navigation', { name: 'Settings' })
-        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
-        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
-        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
+        await nav.getByRole('button', { name: 'Credentials', exact: true }).click()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/credentials')
+        await expect(page.getByText('Passkeys', { exact: true })).toBeVisible()
 
         await nav.getByRole('button', { name: 'Firewall', exact: true }).click()
         await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/firewall')
@@ -65,8 +73,8 @@ test('each settings tab has its own URL', async ({ page }) => {
 
         // Browser Back returns to the previous tab
         await page.goBack()
-        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
-        await expect(page.getByText('Registered passkeys', { exact: true })).toBeVisible()
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/credentials')
+        await expect(page.getByText('Passkeys', { exact: true })).toBeVisible()
 
         // Opening a tab's URL directly shows that tab
         await page.evaluate(() => {
@@ -99,9 +107,9 @@ test('settings page navigates back to / and collapses menu on mobile', async ({ 
         await expect(nav).toBeHidden()
         await menuToggle.click()
         await expect(nav).toBeVisible()
-        await nav.getByRole('button', { name: 'Passkeys', exact: true }).click()
+        await nav.getByRole('button', { name: 'Credentials', exact: true }).click()
         await expect(nav).toBeHidden()
-        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/passkeys')
+        await expect.poll(() => new URL(page.url()).hash).toBe('#/settings/credentials')
 
         await page.getByRole('button', { name: 'Close settings' }).click()
         const closedUrl = new URL(page.url())
@@ -325,11 +333,11 @@ test('invalid allowed IP input shows validation error', async ({ page }) => {
     }
 })
 
-test('passkeys tab shows credentials', async ({ page }) => {
+test('credentials tab shows passkeys and devices', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
-        await openSettingsTab(page, 'Passkeys')
+        await openSettingsTab(page, 'Credentials')
         // Should show at least one passkey with creation timestamp
         await expect(page.getByText('Created')).toBeVisible()
     } finally {
@@ -349,7 +357,7 @@ test('adding a passkey without PRF stops before server persistence', async ({ pa
             }
         })
 
-        await openSettingsTab(page, 'Passkeys')
+        await openSettingsTab(page, 'Credentials')
         await page.getByRole('button', { name: 'Add passkey' }).click()
         await page.getByLabel('Passkey name (optional)').fill('No PRF')
         await page.getByRole('button', { name: 'Register passkey' }).click()
@@ -370,14 +378,14 @@ test('adding a passkey without PRF stops before server persistence', async ({ pa
     }
 })
 
-test('passkey delete button is disabled when only one passkey', async ({ page }) => {
+test('passkey delete button is hidden when only one passkey', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 
     try {
-        await openSettingsTab(page, 'Passkeys')
-        // The delete button should be disabled when there's only one credential
-        const deleteBtn = page.getByRole('button', { name: 'Delete passkey' })
-        await expect(deleteBtn).toBeDisabled()
+        await openSettingsTab(page, 'Credentials')
+        // Every account keeps at least one passkey, so the last one has no delete button
+        await expect(page.getByRole('button', { name: 'Rename passkey' })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Delete passkey' })).toHaveCount(0)
     } finally {
         await auth.passkey.dispose()
     }
