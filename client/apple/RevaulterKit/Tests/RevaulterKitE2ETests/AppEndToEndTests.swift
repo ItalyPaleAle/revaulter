@@ -121,6 +121,40 @@ struct AppEndToEndTests {
         #expect(result.status == "declined")
     }
 
+    @Test("Derive an ML-DSA signing key in the app, then approve a sign request for it")
+    func mldsaSigningKey() async throws {
+        let harness = try await Harness.start()
+        let app = try AppFixture()
+        let account = try await app.pair(with: harness)
+        try await waitUntil("the account to unlock") { account.isUnlocked }
+        try await waitUntil("the live request stream") { account.streamStatus == .live }
+
+        // The app lists every algorithm the Go core accepts, including ML-DSA
+        #expect(Go.signingAlgorithms.contains("ML-DSA-87"))
+
+        // ML-DSA sign requests need the key on the server first, so the CLI can compute μ with its public key
+        let derived = try await account.deriveSigningKey(label: "pq-release", algorithm: "ML-DSA-87")
+        #expect(derived.algorithm == "ML-DSA-87")
+        #expect(derived.jwk?["kty"] == "AKP")
+        #expect(derived.jwkJSON?.contains("\"alg\" : \"ML-DSA-87\"") == true)
+        #expect(derived.sshPublicKey?.isEmpty ?? true)
+
+        // The public key the app shows for a stored key is derived locally, and matches the one it registered
+        let local = try await account.signingPublicKey(label: "pq-release", algorithm: "ML-DSA-87")
+        #expect(local.id == derived.id)
+        #expect(local.pem == derived.pem)
+        let stored = try await account.signingKeyDetail(id: derived.id)
+        #expect(stored.pem == local.pem)
+
+        // The harness verifies the signature as a pure ML-DSA-87 signature of the message
+        _ = try await approve(account, harness, [
+            "operation": "sign",
+            "keyLabel": "pq-release",
+            "algorithm": "ML-DSA-87",
+            "message": Data("v3 release".utf8).base64URL,
+        ], expectVerified: true)
+    }
+
     @Test("A sensitive action from the app is confirmed with a device signature")
     func sensitiveActions() async throws {
         let harness = try await Harness.start()

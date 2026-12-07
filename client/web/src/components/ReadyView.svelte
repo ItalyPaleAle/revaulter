@@ -31,7 +31,7 @@ interface Props {
     listConnected: boolean
     onAddPasskey: (name: string) => Promise<void>
     onAllowedIpsTextInput: (value: string) => void
-    onChangePassword: (password: string) => Promise<void>
+    onChangePassword: (password: string, deviceCredentialIds: string[]) => Promise<void>
     onDeleteCredential: (id: string) => Promise<void>
     pairingDisabledReason: string | null
     createPairingFlow: () => PairingFlow
@@ -51,7 +51,7 @@ interface Props {
     }) => Promise<boolean>
     onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
     onRemoveItem: (state: string) => void
-    onRemovePassword: () => Promise<void>
+    onRemovePassword: (deviceCredentialIds: string[]) => Promise<void>
     onRenameCredential: (id: string, name: string) => Promise<void>
     onUnpublishSigningKey: (id: string) => Promise<void>
     onUpdateAllowedIps: () => Promise<void>
@@ -189,7 +189,7 @@ setReadyViewContext({
     onAddPasskey: (name) => onAddPasskey(name),
     onAddRequestOIDCIssuer: (issuer) => onAddRequestOIDCIssuer(issuer),
     onAllowedIpsTextInput: (value) => onAllowedIpsTextInput(value),
-    onChangePassword: (password) => onChangePassword(password),
+    onChangePassword: (password, deviceCredentialIds) => onChangePassword(password, deviceCredentialIds),
     createPairingFlow: () => createPairingFlow(),
     onDeleteCredential: (id) => onDeleteCredential(id),
     onDeleteRequestOIDCIssuer: (id) => onDeleteRequestOIDCIssuer(id),
@@ -199,7 +199,7 @@ setReadyViewContext({
     onPublishSigningKey: (derived) => onPublishSigningKey(derived),
     onRegenerateRequestKey: () => onRegenerateRequestKey(),
     onRemoveItem: (state) => onRemoveItem(state),
-    onRemovePassword: () => onRemovePassword(),
+    onRemovePassword: (deviceCredentialIds) => onRemovePassword(deviceCredentialIds),
     onRenameCredential: (id, name) => onRenameCredential(id, name),
     onRetryStoredKeysCheck: () => onRetryStoredKeysCheck(),
     onSetRequestAuthMethods: (methods) => onSetRequestAuthMethods(methods),

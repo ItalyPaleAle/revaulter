@@ -146,7 +146,8 @@ func errorCode(err error) string {
 		return ErrorCodeStoredKeysMismatch
 	}
 
-	switch status := api.StatusCode(err); {
+	status := api.StatusCode(err)
+	switch {
 	case status == http.StatusUnauthorized:
 		return ErrorCodeUnauthorized
 	case status == http.StatusTooManyRequests:

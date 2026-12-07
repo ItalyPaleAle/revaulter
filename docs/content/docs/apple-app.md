@@ -1,5 +1,5 @@
 ---
-title: "iPhone, iPad, and Mac app"
+title: "iPhone, iPad and Mac app"
 weight: 24
 ---
 
@@ -12,16 +12,9 @@ Accounts and passkeys are created in the web app. Everything else works in both 
 - iOS 26 or iPadOS 26, or macOS 26 on a Mac with Apple silicon or a T2 chip
 - An account on a Revaulter v3 server
 
-## Pairing a device
+## Adding an account
 
-Pair the app from a browser or device where you're already signed in:
-
-1. On the signed-in device, open **Settings → Pair a device** (or **Settings → Credentials → Pair a device** in the app).
-2. On the new device, open Revaulter and scan the QR code or copy and paste the pairing link on a Mac.
-3. Authenticate with Face ID or Touch ID on the new device.
-4. Check that both screens show the same 6-digit code, then confirm on the existing device (entering your account password if set).
-
-Keep the QR code and pairing link private. If the 6-digit codes do not match, cancel and start over.
+Add an account to the app by pairing it from the web app, or from another device where Revaulter is unlocked. See [Pairing a device](/docs/pairing-a-device/) for the steps.
 
 To add more accounts, including accounts on other servers, use **Switch account → Add account**.
 
@@ -35,7 +28,7 @@ Push notifications are not supported; configure [webhook notifications](/docs/wh
 
 ## Sign out and removal
 
-- **Sign out** clears the active session while keeping the device paired, so signing back in only requires Face ID or Touch ID.
+- **Sign out** clears the active session while keeping the device paired, so signing back in only requires Face ID or Touch ID, and your account password if you set one.
 - **Remove from this device** (under **Settings → Account on this device**) deletes the device credential on the server and removes its device keys.
 
 If a device is lost, remove its credential under **Settings → Credentials** in the web app or on another paired device.

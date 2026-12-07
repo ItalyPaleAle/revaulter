@@ -95,10 +95,13 @@ type PairingSessionResponse struct {
 
 // PairingNonceRequest is the body of POST /v2/auth/pairing/nonce, sent by the existing client
 // NonceMAC is PairingNonceMAC over a PairingNoncePayload that binds the nonce to the accepted hello
+// The signatures are the anchor's, over the PairingNonceSignaturePayload of the same nonce
 type PairingNonceRequest struct {
-	SessionID string `json:"sessionId"`
-	Nonce     string `json:"nonce"`
-	NonceMAC  string `json:"nonceMac"`
+	SessionID        string `json:"sessionId"`
+	Nonce            string `json:"nonce"`
+	NonceMAC         string `json:"nonceMac"`
+	SignatureEs384   string `json:"signatureEs384"`
+	SignatureMldsa87 string `json:"signatureMldsa87"`
 }
 
 // PairingDeviceStatusRequest is the body of POST /v2/auth/pairing/device-status, sent by the new device
@@ -111,12 +114,17 @@ type PairingDeviceStatusRequest struct {
 }
 
 // PairingDeviceStatusResponse is returned by POST /v2/auth/pairing/device-status to the new device
-// Nonce and NonceMAC are set once the existing client sends them
+// The nonce fields are set once the existing client sends them
+// The anchor public keys come from the user's record, and the device checks them against the fingerprint it pinned from the payload
 type PairingDeviceStatusResponse struct {
-	Status    string `json:"status"`
-	ExpiresAt int64  `json:"expiresAt"`
-	Nonce     string `json:"nonce,omitempty"`
-	NonceMAC  string `json:"nonceMac,omitempty"`
+	Status                 string `json:"status"`
+	ExpiresAt              int64  `json:"expiresAt"`
+	Nonce                  string `json:"nonce,omitempty"`
+	NonceMAC               string `json:"nonceMac,omitempty"`
+	NonceSignatureEs384    string `json:"nonceSignatureEs384,omitempty"`
+	NonceSignatureMldsa87  string `json:"nonceSignatureMldsa87,omitempty"`
+	AnchorEs384PublicKey   string `json:"anchorEs384PublicKey,omitempty"`
+	AnchorMldsa87PublicKey string `json:"anchorMldsa87PublicKey,omitempty"`
 }
 
 // PairingCompleteRequest is the body of POST /v2/auth/pairing/complete, sent by the existing client

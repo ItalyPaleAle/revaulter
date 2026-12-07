@@ -1,6 +1,6 @@
 ---
 title: "Running multiple replicas"
-weight: 26
+weight: 27
 ---
 
 You can run several replicas of the Revaulter server behind a load balancer for high availability.

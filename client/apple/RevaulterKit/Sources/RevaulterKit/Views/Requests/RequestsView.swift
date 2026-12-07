@@ -34,7 +34,7 @@ struct RequestsView: View {
                         .padding(.top, 48)
                     } else {
                         if pending.count > 1 {
-                            BulkActionsBar(count: pending.count) {
+                            BulkActionsBar(count: pending.count, canApproveAll: account.canApproveAll(at: context.date)) {
                                 Task {
                                     await account.approveAll()
                                 }
@@ -120,6 +120,8 @@ private struct StreamStatusLine: View {
 
 private struct BulkActionsBar: View {
     let count: Int
+    /// False until every request shows its verification code, as in the web app
+    let canApproveAll: Bool
     let onApproveAll: () -> Void
     let onDeclineAll: () -> Void
 
@@ -133,6 +135,7 @@ private struct BulkActionsBar: View {
                 .buttonStyle(.bordered)
             Button("Approve all", action: onApproveAll)
                 .buttonStyle(.borderedProminent)
+                .disabled(!canApproveAll)
         }
         .controlSize(.small)
     }
@@ -233,24 +236,33 @@ struct RequestCard: View {
             .buttonStyle(.bordered)
             .disabled(working)
 
-            Button {
-                Task {
-                    await account.approve(request)
+            if account.canRetryOpen(request) {
+                // Opening the request failed for a reason that may go away, so load it again rather than approve without its code
+                Button("Retry") {
+                    account.retryOpen(request)
                 }
-            } label: {
-                if action == .approving {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Text(isFailed(action) ? "Retry" : "Approve")
+                .buttonStyle(.borderedProminent)
+                .disabled(working)
+            } else {
+                Button {
+                    Task {
+                        await account.approve(request)
+                    }
+                } label: {
+                    if action == .approving {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text(isFailed(action) ? "Retry" : "Approve")
+                    }
                 }
+                .buttonStyle(.borderedProminent)
+                .disabled(working || !canApprove)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(working || !canApprove)
         }
     }
 
-    /// Requests that failed their checks or expired can't be approved, as in the web app
+    /// Requests can be approved only once their verification code shows, and before they expire, as in the web app
     private var canApprove: Bool {
         account.canApprove(request, at: now)
     }

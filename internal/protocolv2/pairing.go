@@ -1,6 +1,7 @@
 package protocolv2
 
 import (
+	"crypto/ecdsa"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -30,10 +31,11 @@ const (
 
 // Domain-separation prefixes and HKDF info of the pairing messages
 const (
-	PairingHelloPrefix   = "revaulter/v2/pair/hello\n"
-	PairingNoncePrefix   = "revaulter/v2/pair/nonce\n"
-	PairingCodePrefix    = "revaulter/v2/pair/code\n"
-	PairingMACKeyInfoFmt = "revaulter/v2/pair/mac\nsessionId=%s\nv=1"
+	PairingHelloPrefix          = "revaulter/v2/pair/hello\n"
+	PairingNoncePrefix          = "revaulter/v2/pair/nonce\n"
+	PairingNonceSignaturePrefix = "revaulter/v2/pair/nonce-sig\n"
+	PairingCodePrefix           = "revaulter/v2/pair/code\n"
+	PairingMACKeyInfoFmt        = "revaulter/v2/pair/mac\nsessionId=%s\nv=1"
 )
 
 // PairingVersion is the `v` value of every pairing canonical body
@@ -408,6 +410,7 @@ func VerifyPairingHelloSignatures(keys *ParsedDevicePublicKeys, t *PairingTransc
 // PairingNoncePayload is what the existing client MACs after accepting a hello
 // HelloMAC identifies the hello, and Nonce is mixed into the comparison code
 // The nonce is chosen after the hello is fixed, so nobody can grind device keys to produce a chosen code
+// The MAC alone doesn't stop a relay that also learned the payload secret from choosing the nonce the device sees, so the existing client also signs the nonce with its anchor (see PairingNonceSignaturePayload)
 type PairingNoncePayload struct {
 	HelloMAC string `key:"helloMac"`
 	Nonce    string `key:"nonce"`
@@ -456,6 +459,57 @@ func VerifyPairingNonceMAC(macKey []byte, p *PairingNoncePayload, mac []byte) er
 	}
 
 	return verifyPairingMAC(macKey, PairingNonceMAC(macKey, p), mac)
+}
+
+// PairingNonceSignaturePayload is what the existing client signs with its anchor when it sends the nonce
+// The new device builds it from its own payload and hello, and verifies the signatures with the anchor whose fingerprint it pinned from the payload
+// So a relay that learned the payload secret can neither answer the existing client with its own hello nor pick the nonce the device sees, and can't make both codes match by trying nonces
+// The order is critical: both clients and the server must produce identical bytes
+type PairingNonceSignaturePayload struct {
+	UserID    string `key:"userId"`
+	SessionID string `key:"sessionId"`
+	// MAC of the hello the existing client accepted
+	HelloMAC string `key:"helloMac"`
+	Nonce    string `key:"nonce"`
+	V        int64  `key:"v"`
+}
+
+// NewPairingNonceSignaturePayload binds a nonce payload to the pairing session
+func NewPairingNonceSignaturePayload(userID string, sessionID string, nonce *PairingNoncePayload) PairingNonceSignaturePayload {
+	return PairingNonceSignaturePayload{
+		UserID:    userID,
+		SessionID: sessionID,
+		HelloMAC:  nonce.HelloMAC,
+		Nonce:     nonce.Nonce,
+		V:         PairingVersion,
+	}
+}
+
+// CanonicalBody encodes the payload as ordered key=value lines separated by '\n', with no trailing newline
+func (p PairingNonceSignaturePayload) CanonicalBody() string {
+	return canonicalBodyFromTaggedFields(p)
+}
+
+// CanonicalPairingNonceSignatureMessage returns the message that both anchor legs sign when the existing client sends the nonce
+func CanonicalPairingNonceSignatureMessage(p *PairingNonceSignaturePayload) []byte {
+	return prefixedMessage(PairingNonceSignaturePrefix, p.CanonicalBody())
+}
+
+// VerifyHybridPairingNonce checks that both anchor legs signed the nonce payload
+//
+// SECURITY: This is a consistency check between the supplied public keys, payload, and signatures
+// The server takes the anchor public keys from the user's stored record, and the new device checks them against the fingerprint it pinned from the payload
+// Both build HelloMAC from the hello they trust (the stored one, or the device's own), never from the existing client
+func VerifyHybridPairingNonce(es384Pub *ecdsa.PublicKey, mldsa87PubBytes []byte, p *PairingNonceSignaturePayload, sigEs384 []byte, sigMldsa87 []byte) error {
+	if p.V != PairingVersion {
+		return fmt.Errorf("unsupported pairing version %d", p.V)
+	}
+	err := checkTaggedFieldValues(p)
+	if err != nil {
+		return err
+	}
+
+	return verifyHybrid(es384Pub, mldsa87PubBytes, CanonicalPairingNonceSignatureMessage(p), sigEs384, sigMldsa87)
 }
 
 // PairingCode returns the zero-padded 6-digit code both screens show

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import { parseCanonicalBody } from '$lib/canonical-body'
 import { generatePrimaryKey, parseWrappedPrimaryKeyEnvelope } from '$lib/crypto'
-import { anchorFingerprint, generateAnchorKeyPair } from '$lib/crypto-anchor'
+import {
+    type AnchorKeyPair,
+    anchorFingerprint,
+    canonicalPairingNonceSignatureMessage,
+    generateAnchorKeyPair,
+    verifyHybridSignature,
+} from '$lib/crypto-anchor'
 import { verifyDeviceAttestation } from '$lib/crypto-device'
 import { newTestCredentialId, newTestDevice, type TestDevice } from '$lib/device-test-helpers'
 import {
@@ -21,7 +27,7 @@ import {
 import { type PairingApi, PairingEndedError, PairingFlow, PairingPasswordError } from '$lib/pairing-flow'
 import { ResponseNotOkError } from '$lib/request'
 import { base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
-import type { V2PairingHello, V2PairingSessionResponse } from '$lib/v2-types'
+import type { V2PairingHello, V2PairingNonceRequest, V2PairingSessionResponse } from '$lib/v2-types'
 
 const lowCost = { m: 8, t: 1, p: 1 }
 const sessionId = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16)))
@@ -59,9 +65,29 @@ async function deviceSide(text: string, device: TestDevice, deviceName = 'iPhone
     hello.signatureMldsa87 = sigs.mldsa87
     hello.mac = bytesToBase64Url(await pairingHelloMac(macKey, transcript))
 
-    const codeFor = async (nonce: string, nonceMac: string) => {
-        const noncePayload: PairingNoncePayload = { helloMac: hello.mac, nonce, v: 1 }
-        expect(bytesToBase64Url(await pairingNonceMac(macKey, noncePayload))).toBe(nonceMac)
+    // The device checks the MAC, and the anchor's signatures over its own hello, with anchor keys that match the pinned fingerprint
+    const codeFor = async (sent: Omit<V2PairingNonceRequest, 'sessionId'>, anchor: AnchorKeyPair) => {
+        const noncePayload: PairingNoncePayload = { helloMac: hello.mac, nonce: sent.nonce, v: 1 }
+        expect(bytesToBase64Url(await pairingNonceMac(macKey, noncePayload))).toBe(sent.nonceMac)
+
+        expect(await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey)).toBe(
+            payload.anchorFingerprint
+        )
+        const msg = canonicalPairingNonceSignatureMessage({
+            userId: payload.userId,
+            sessionId: payload.sessionId,
+            helloMac: hello.mac,
+            nonce: sent.nonce,
+            v: 1,
+        })
+        const signed = await verifyHybridSignature(
+            { es384PublicKeyJwk: anchor.es384.publicKeyJwk, mldsa87PublicKey: anchor.mldsa87.publicKey },
+            msg,
+            sent.signatureEs384,
+            sent.signatureMldsa87
+        )
+        expect(signed).toBe(true)
+
         return pairingCode(macKey, noncePayload)
     }
 
@@ -120,9 +146,9 @@ describe('PairingInvite', () => {
         const { hello, codeFor } = await deviceSide(invite.text, device)
 
         await invite.acceptHello(hello)
-        const { nonce, nonceMac, code } = await invite.newNonce()
-        expect(code).toMatch(/^[0-9]{6}$/)
-        expect(await codeFor(nonce, nonceMac)).toBe(code)
+        const sent = await invite.newNonce(anchor)
+        expect(sent.code).toMatch(/^[0-9]{6}$/)
+        expect(await codeFor(sent, anchor)).toBe(sent.code)
 
         const primaryKey = await generatePrimaryKey()
         const before = Math.floor(Date.now() / 1000)
@@ -195,7 +221,7 @@ describe('PairingInvite', () => {
 
     it('needs a hello before the nonce, and the nonce before completing', async () => {
         const { anchor, invite } = await newInvite()
-        await expect(invite.newNonce()).rejects.toThrow(/No hello/)
+        await expect(invite.newNonce(anchor)).rejects.toThrow(/No hello/)
 
         const { hello } = await deviceSide(invite.text, newTestDevice())
         await invite.acceptHello(hello)
@@ -210,11 +236,34 @@ describe('PairingInvite', () => {
             })
         ).rejects.toThrow(/before the codes/)
 
-        await invite.newNonce()
-        await expect(invite.newNonce()).rejects.toThrow(/already sent/)
+        // Only the anchor the payload pins can sign the nonce
+        await expect(invite.newNonce(await generateAnchorKeyPair())).rejects.toThrow(/doesn't match/)
+
+        await invite.newNonce(anchor)
+        await expect(invite.newNonce(anchor)).rejects.toThrow(/already sent/)
 
         invite.destroy()
-        await expect(invite.newNonce()).rejects.toThrow(/destroyed/)
+        await expect(invite.newNonce(anchor)).rejects.toThrow(/destroyed/)
+    })
+
+    it('signs the nonce for the accepted hello only', async () => {
+        const { anchor, invite } = await newInvite()
+        const { hello } = await deviceSide(invite.text, newTestDevice())
+        // The relay knows the payload secret, and answers the existing client with its own device's hello
+        const relay = await deviceSide(invite.text, newTestDevice())
+        await invite.acceptHello(relay.hello)
+
+        const sent = await invite.newNonce(anchor)
+        const msg = canonicalPairingNonceSignatureMessage({
+            userId: 'user-1',
+            sessionId,
+            helloMac: hello.mac,
+            nonce: sent.nonce,
+            v: 1,
+        })
+        const anchorKeys = { es384PublicKeyJwk: anchor.es384.publicKeyJwk, mldsa87PublicKey: anchor.mldsa87.publicKey }
+        expect(await verifyHybridSignature(anchorKeys, msg, sent.signatureEs384, sent.signatureMldsa87)).toBe(false)
+        expect(await relay.codeFor(sent, anchor)).toBe(sent.code)
     })
 })
 
@@ -222,7 +271,7 @@ describe('PairingInvite', () => {
 function fakeServer(opts: { statuses?: V2PairingSessionResponse['status'][]; epoch?: number } = {}) {
     const calls: string[] = []
     let hello: V2PairingHello | undefined
-    let nonce: { nonce: string; nonceMac: string } | undefined
+    let nonce: V2PairingNonceRequest | undefined
     const queued = [...(opts.statuses ?? [])]
     let completed: unknown
 
@@ -279,13 +328,13 @@ async function newFlow(password: string | null, server: ReturnType<typeof fakeSe
         },
         { api: server.api, server: 'http://localhost:8080' }
     )
-    return { flow, primaryKey }
+    return { flow, primaryKey, anchor }
 }
 
 describe('PairingFlow', () => {
     it('runs the whole flow against a relay', async () => {
         const server = fakeServer({ statuses: ['created'] })
-        const { flow, primaryKey } = await newFlow('hunter2', server)
+        const { flow, primaryKey, anchor } = await newFlow('hunter2', server)
         const device = newTestDevice()
 
         const started = await flow.start()
@@ -296,8 +345,11 @@ describe('PairingFlow', () => {
         const paired = await flow.waitForDevice()
         expect(paired.deviceName).toBe('Test iPhone')
         const sent = server.nonce()
-        expect(sent).toBeDefined()
-        expect(await side.codeFor(sent?.nonce ?? '', sent?.nonceMac ?? '')).toBe(paired.code)
+        if (!sent) {
+            throw new Error('The flow sent no nonce')
+        }
+        expect(sent.sessionId).toBe(sessionId)
+        expect(await side.codeFor(sent, anchor)).toBe(paired.code)
 
         await expect(flow.confirm('')).rejects.toBeInstanceOf(PairingPasswordError)
         await expect(flow.confirm('wrong')).rejects.toBeInstanceOf(PairingPasswordError)

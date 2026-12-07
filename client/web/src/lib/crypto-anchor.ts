@@ -7,24 +7,25 @@ import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
 import { canonicalBody, parseCanonicalBody, parseCanonicalInteger } from '$lib/canonical-body'
 import { asBuf, base64UrlToBytes, bytesToBase64Url, canonicalBase64UrlToBytes } from '$lib/utils'
 
-// Domain-separation prefixes — must match pkg/protocolv2/anchor.go, signing-key-publication.go, and wrapped-key-update.go exactly
+// Domain-separation prefixes — must match internal/protocolv2/anchor.go, signing-key-publication.go, and wrapped-key-update.go exactly
 const CRED_ATTEST_PREFIX = 'revaulter/v2/cred-attest\n'
 const PUBKEY_BUNDLE_PREFIX = 'revaulter/v2/pubkey-bundle\n'
 const SIGNING_KEY_PUBLICATION_PREFIX = 'revaulter/v2/signing-key-publication\n'
 const SIGNING_KEY_POSSESSION_PREFIX = 'revaulter/v2/signing-key-possession\n'
 const WRAPPED_KEY_UPDATE_PREFIX = 'revaulter/v2/wrapped-key-update\n'
+const PAIRING_NONCE_SIGNATURE_PREFIX = 'revaulter/v2/pair/nonce-sig\n'
 
-// Version mirrored from pkg/protocolv2.SigningKeyPublicationVersion
+// Version mirrored from internal/protocolv2.SigningKeyPublicationVersion
 // Bump only when the canonical body shape changes in a backwards-incompatible way
 export const SIGNING_KEY_PUBLICATION_VERSION = 1
 
-// Version mirrored from pkg/protocolv2.WrappedKeyUpdateVersion
+// Version mirrored from internal/protocolv2.WrappedKeyUpdateVersion
 export const WRAPPED_KEY_UPDATE_VERSION = 1
 
 // Mirrors internal/protocolv2.PubkeyBundleVersion
 export const PUBKEY_BUNDLE_VERSION = 3
 
-// Fixed sizes mirrored from pkg/protocolv2.
+// Fixed sizes mirrored from internal/protocolv2
 const P384_COORD_SIZE = 48
 const ES384_SIG_SIZE = 96
 const MLDSA87_PUB_SIZE = 2592
@@ -43,9 +44,9 @@ export type AnchorKeyPair = {
         publicKeyJwk: EcP384PublicJwk
     }
     mldsa87: {
-        // Raw 32-byte seed from which the key is regenerated on every sign/verify.
+        // Raw 32-byte seed from which the key is regenerated on every sign/verify
         seed: Uint8Array
-        // Raw public key bytes (2592 B).
+        // Raw public key bytes (2592 B)
         publicKey: Uint8Array
     }
 }
@@ -101,7 +102,7 @@ export type PubkeyBundlePayload = {
     v: number
 }
 
-// SigningKeyPublicationPayload mirrors pkg/protocolv2.SigningKeyPublicationPayload
+// SigningKeyPublicationPayload mirrors internal/protocolv2.SigningKeyPublicationPayload
 // keyId is the JWK thumbprint already used as the row id, so the proof binds to a single canonical identifier
 export type SigningKeyPublicationPayload = {
     userId: string
@@ -113,7 +114,7 @@ export type SigningKeyPublicationPayload = {
     v: number
 }
 
-// WrappedKeyUpdatePayload mirrors pkg/protocolv2.WrappedKeyUpdatePayload
+// WrappedKeyUpdatePayload mirrors internal/protocolv2.WrappedKeyUpdatePayload
 // The anchor signs it to replace the wrapped keys of the passkey the user signed in with, binding the new wrappers to the challenge of the passkey confirmation
 export type WrappedKeyUpdatePayload = {
     userId: string
@@ -121,6 +122,16 @@ export type WrappedKeyUpdatePayload = {
     wrappedPrimaryKeyHash: string
     wrappedAnchorKeyHash: string
     challenge: string
+    v: number
+}
+
+// PairingNonceSignaturePayload mirrors internal/protocolv2.PairingNonceSignaturePayload
+// The anchor signs it when the existing client sends the pairing nonce, so the new device can check the nonce comes from this client and was chosen for its own hello
+export type PairingNonceSignaturePayload = {
+    userId: string
+    sessionId: string
+    helloMac: string
+    nonce: string
     v: number
 }
 
@@ -523,7 +534,7 @@ export async function signPubkeyBundleHybrid(
 
 /**
  * Serialize the signing-key-publication payload as ordered `key=value` lines separated by `\n`, with no trailing newline
- * Field order must exactly match pkg/protocolv2.SigningKeyPublicationPayload canonical body
+ * Field order must exactly match internal/protocolv2.SigningKeyPublicationPayload canonical body
  */
 export function signingKeyPublicationPayloadCanonicalBody(payload: SigningKeyPublicationPayload): string {
     return [
@@ -563,7 +574,7 @@ export async function signSigningKeyPublicationHybrid(
 
 /**
  * Serialize the wrapped-key-update payload as ordered `key=value` lines separated by `\n`, with no trailing newline
- * Field order must exactly match pkg/protocolv2.WrappedKeyUpdatePayload canonical body
+ * Field order must exactly match internal/protocolv2.WrappedKeyUpdatePayload canonical body
  */
 export function wrappedKeyUpdatePayloadCanonicalBody(payload: WrappedKeyUpdatePayload): string {
     return [
@@ -580,7 +591,7 @@ export function canonicalWrappedKeyUpdateMessage(body: string): Uint8Array {
     return new TextEncoder().encode(WRAPPED_KEY_UPDATE_PREFIX + body)
 }
 
-/** Returns the base64url-encoded SHA-256 hash of a wrapped key, as it's sent to the server, mirroring pkg/protocolv2.WrappedKeyHash */
+/** Returns the base64url-encoded SHA-256 hash of a wrapped key, as it's sent to the server, mirroring internal/protocolv2.WrappedKeyHash */
 export async function wrappedKeyHash(wrapped: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', asBuf(new TextEncoder().encode(wrapped)))
     return bytesToBase64Url(new Uint8Array(digest))
@@ -611,6 +622,30 @@ export async function signWrappedKeyUpdateHybrid(
     return signHybrid(anchor, canonicalWrappedKeyUpdateMessage(body))
 }
 
+/** Serializes the pairing nonce signature payload in the field order of internal/protocolv2.PairingNonceSignaturePayload */
+export function pairingNonceSignaturePayloadCanonicalBody(payload: PairingNonceSignaturePayload): string {
+    return canonicalBody([
+        ['userId', payload.userId],
+        ['sessionId', payload.sessionId],
+        ['helloMac', payload.helloMac],
+        ['nonce', payload.nonce],
+        ['v', payload.v],
+    ])
+}
+
+/** Returns the message that both anchor legs sign when the existing client sends the pairing nonce */
+export function canonicalPairingNonceSignatureMessage(payload: PairingNonceSignaturePayload): Uint8Array {
+    return new TextEncoder().encode(PAIRING_NONCE_SIGNATURE_PREFIX + pairingNonceSignaturePayloadCanonicalBody(payload))
+}
+
+/** Hybrid-signs the pairing nonce, mirroring PairingInvite.NewNonce in internal/clientlib/cryptocore/pairing.go */
+export async function signPairingNonceHybrid(
+    anchor: AnchorKeyPair,
+    payload: PairingNonceSignaturePayload
+): Promise<{ sigEs384: string; sigMldsa87: string }> {
+    return signHybrid(anchor, canonicalPairingNonceSignatureMessage(payload))
+}
+
 async function signHybrid(anchor: AnchorKeyPair, msg: Uint8Array): Promise<{ sigEs384: string; sigMldsa87: string }> {
     const esRaw = new Uint8Array(
         await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-384' }, anchor.es384.privateKey, asBuf(msg))
@@ -618,7 +653,7 @@ async function signHybrid(anchor: AnchorKeyPair, msg: Uint8Array): Promise<{ sig
     if (esRaw.length !== ES384_SIG_SIZE) {
         throw new Error(`ES384 signature has wrong length ${esRaw.length}, expected ${ES384_SIG_SIZE}`)
     }
-    // ml_dsa87.sign expects (msg, secretKey); regenerate the full secret key from the wrapped seed each time.
+    // ml_dsa87.sign expects (msg, secretKey); regenerate the full secret key from the wrapped seed each time
     const mlkp = ml_dsa87.keygen(anchor.mldsa87.seed)
     const mlSig = ml_dsa87.sign(msg, mlkp.secretKey)
     if (mlSig.length !== MLDSA87_SIG_SIZE) {
@@ -632,7 +667,7 @@ async function signHybrid(anchor: AnchorKeyPair, msg: Uint8Array): Promise<{ sig
 
 /**
  * SHA-256 fingerprint of the anchor pubkey pair (SEC1 uncompressed ES384 point || ML-DSA-87 pubkey)
- * This is what the CLI pins and what humans compare; matches pkg/protocolv2.AnchorFingerprint
+ * This is what the CLI pins and what humans compare; matches internal/protocolv2.AnchorFingerprint
  */
 export async function anchorFingerprint(
     anchorEs384PublicKeyJwk: EcP384PublicJwk,
@@ -691,7 +726,7 @@ function readUint32BE(buf: Uint8Array, offset: number): number {
     return buf[offset] * 0x1000000 + (((buf[offset + 1] << 16) | (buf[offset + 2] << 8) | buf[offset + 3]) >>> 0)
 }
 
-// Re-exported sizes for use in tests.
+// Re-exported sizes for use in tests
 export const ANCHOR_SIZES = {
     p384CoordSize: P384_COORD_SIZE,
     es384SigSize: ES384_SIG_SIZE,

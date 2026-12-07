@@ -23,9 +23,9 @@ type Invite struct {
 	invite    *cryptocore.PairingInvite
 	expiresAt time.Time
 
-	lock           sync.Mutex
-	nonce          string
-	nonceMAC       string
+	lock sync.Mutex
+	// Kept so a retry after a failed post sends the same nonce
+	nonce          *cryptocore.PairingNonce
 	code           string
 	noncePosted    bool
 	completionSent bool
@@ -97,7 +97,6 @@ func (i *Invite) WaitForDevice(ctx context.Context) (*InvitedDevice, error) {
 	i.lock.Lock()
 	accepted := i.invite.Hello()
 	nonce := i.nonce
-	nonceMAC := i.nonceMAC
 	code := i.code
 	alreadyPosted := i.noncePosted
 	i.lock.Unlock()
@@ -153,23 +152,29 @@ func (i *Invite) WaitForDevice(ctx context.Context) (*InvitedDevice, error) {
 		}
 		accepted = res.Hello
 
-		nonce, nonceMAC, code, err = i.invite.NewNonce()
+		// The anchor signs the nonce, so the device can check it comes from this client
+		err = a.withKeys(func(keys *cryptocore.UnlockedKeys) error {
+			var nErr error
+			nonce, code, nErr = i.invite.NewNonce(keys.Anchor)
+			return nErr
+		})
 		if err != nil {
 			return nil, err
 		}
 
 		i.lock.Lock()
 		i.nonce = nonce
-		i.nonceMAC = nonceMAC
 		i.code = code
 		i.lock.Unlock()
 	}
 
 	err := a.withSession(ctx, func() error {
 		return a.client.PairingNonce(ctx, &protocolv2.PairingNonceRequest{
-			SessionID: sessionID,
-			Nonce:     nonce,
-			NonceMAC:  nonceMAC,
+			SessionID:        sessionID,
+			Nonce:            nonce.Nonce,
+			NonceMAC:         nonce.NonceMAC,
+			SignatureEs384:   nonce.SignatureEs384,
+			SignatureMldsa87: nonce.SignatureMldsa87,
 		})
 	})
 	if err != nil {
@@ -449,7 +454,12 @@ func (j *Joining) WaitForCode(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("pairing status %q is missing nonce", res.Status)
 	}
 
-	code, err := j.join.VerifyNonce(res.Nonce, res.NonceMAC)
+	code, err := j.join.VerifyNonce(&cryptocore.PairingNonce{
+		Nonce:            res.Nonce,
+		NonceMAC:         res.NonceMAC,
+		SignatureEs384:   res.NonceSignatureEs384,
+		SignatureMldsa87: res.NonceSignatureMldsa87,
+	}, res.AnchorEs384PublicKey, res.AnchorMldsa87PublicKey)
 	if err != nil {
 		return "", err
 	}

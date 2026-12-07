@@ -64,7 +64,7 @@ private struct EnterPairingCodeStep: View {
                     SoftwareKeysNotice()
                 }
 
-                Text("On a device that's already set up, open Revaulter's Settings, then Credentials, then Pair a device. In the web app, open Settings, then Pair a device.")
+                Text("In the web app, or in Revaulter on a device that's already set up, open Settings, then Credentials, then Pair a device.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 

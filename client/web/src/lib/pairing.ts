@@ -5,7 +5,7 @@
  */
 import { canonicalBody, validateCanonicalText } from '$lib/canonical-body'
 import type { AnchorKeyPair } from '$lib/crypto-anchor'
-import { signCredentialAttestationV2Hybrid } from '$lib/crypto-anchor'
+import { anchorFingerprint, signCredentialAttestationV2Hybrid, signPairingNonceHybrid } from '$lib/crypto-anchor'
 import {
     DEVICE_CREDENTIAL_ID_SIZE,
     devicePublicKeysHash,
@@ -191,6 +191,15 @@ export async function pairingCode(macKey: Uint8Array, p: PairingNoncePayload): P
     return String(n % 1_000_000).padStart(6, '0')
 }
 
+/** The nonce the existing client sends with its MAC and the anchor's signatures, and the code to show */
+export type PairingNonce = {
+    nonce: string
+    nonceMac: string
+    signatureEs384: string
+    signatureMldsa87: string
+    code: string
+}
+
 /**
  * Checks a hello's structure and returns its parsed public keys, mirroring protocolv2.PairingHello.Validate
  * It doesn't verify the signatures or the MAC, which need the transcript
@@ -311,10 +320,11 @@ export class PairingInvite {
     }
 
     /**
-     * Picks the nonce for the accepted hello, returning it with its MAC for the server, and the code to show
+     * Picks the nonce for the accepted hello, returning it with its MAC and the anchor's signatures for the server, and the code to show
      * The nonce is chosen after the hello is fixed, so nobody can grind device keys to get a chosen code
+     * The anchor signature lets the device check that the nonce comes from this client and was chosen for its own hello, so a relay that learned the payload secret can't pick it
      */
-    async newNonce(): Promise<{ nonce: string; nonceMac: string; code: string }> {
+    async newNonce(anchor: AnchorKeyPair): Promise<PairingNonce> {
         const macKey = this.requireMacKey()
         if (!this.acceptedHello) {
             throw new Error('No hello was accepted for this pairing session')
@@ -322,17 +332,32 @@ export class PairingInvite {
         if (this.noncePayload) {
             throw new Error('A nonce was already sent for this pairing session')
         }
+        // The device pinned the payload's fingerprint, so only that anchor's signatures verify there
+        const fingerprint = await anchorFingerprint(anchor.es384.publicKeyJwk, anchor.mldsa87.publicKey)
+        if (fingerprint !== this.payload.anchorFingerprint) {
+            throw new Error("The anchor doesn't match the pairing payload")
+        }
 
         const payload: PairingNoncePayload = {
             helloMac: this.acceptedHello.mac,
             nonce: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(PAIRING_NONCE_SIZE))),
             v: PAIRING_VERSION,
         }
+        const sig = await signPairingNonceHybrid(anchor, {
+            userId: this.payload.userId,
+            sessionId: this.payload.sessionId,
+            helloMac: payload.helloMac,
+            nonce: payload.nonce,
+            v: PAIRING_VERSION,
+        })
+        // Set only once signing worked, so a failure can be retried
         this.noncePayload = payload
 
         return {
             nonce: payload.nonce,
             nonceMac: bytesToBase64Url(await pairingNonceMac(macKey, payload)),
+            signatureEs384: sig.sigEs384,
+            signatureMldsa87: sig.sigMldsa87,
             code: await pairingCode(macKey, payload),
         }
     }

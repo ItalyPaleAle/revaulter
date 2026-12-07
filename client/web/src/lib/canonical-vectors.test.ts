@@ -24,6 +24,7 @@ import {
     attestationPayloadCanonicalBody,
     attestationPayloadV2CanonicalBody,
     canonicalAttestationMessage,
+    canonicalPairingNonceSignatureMessage,
     canonicalPubkeyBundleMessage,
     canonicalSigningKeyPossessionMessage,
     canonicalSigningKeyPublicationMessage,
@@ -484,6 +485,18 @@ describe('shared canonical vectors', () => {
                 const macKey = base64UrlToBytes(tc.macKey)
                 expect(bytesToBase64Url(await pairingNonceMac(macKey, tc.payload))).toBe(tc.mac)
                 expect(await pairingCode(macKey, tc.payload)).toBe(tc.code)
+            })
+        }
+    })
+
+    describe('pairingNonceSignature', () => {
+        it('has vectors', () => {
+            expect(vectors.pairingNonceSignature.length).toBeGreaterThan(0)
+        })
+
+        for (const tc of vectors.pairingNonceSignature) {
+            it(tc.name, () => {
+                expect(decoder.decode(canonicalPairingNonceSignatureMessage(tc.payload))).toBe(tc.message)
             })
         }
     })

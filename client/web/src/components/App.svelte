@@ -1083,7 +1083,19 @@ async function doDevicePaired(deviceName: string) {
     settingsSuccess = `${deviceName} is paired. Unlock Revaulter on the device to start using it.`
 }
 
-async function doChangePassword(password: string) {
+// Returns the credential IDs of the paired devices in a list of credentials, sorted so two lists can be compared
+function deviceCredentialIdsOf(list: V2CredentialItem[]): string[] {
+    return list
+        .filter((cred) => cred.type === 'device')
+        .map((cred) => cred.credentialId)
+        .sort()
+}
+
+/**
+ * Changes the password of the passkey the user signed in with, and of the paired devices the user chose in deviceCredentialIds
+ * The user chose from the devices shown in settings, so the change stops if the server now lists different ones, and the user can review them
+ */
+async function doChangePassword(password: string, deviceCredentialIds: string[]) {
     if (!prfSecret || !session || !primaryKey || !sessionCredentialId || !sessionAnchor) {
         settingsError = 'Missing local key material'
         return
@@ -1091,11 +1103,20 @@ async function doChangePassword(password: string) {
 
     // Captured before the change so the success message can tell setting a first password apart from changing it
     const hadPassword = hasPassword
+    const reviewedDevices = deviceCredentialIdsOf(credentials)
 
     settingsBusy = true
     settingsError = null
     settingsSuccess = null
     try {
+        // A device that was paired or removed since the list was shown must be reviewed first, and a device the server adds to the list must not get the keys unseen
+        const listed = (await v2ListCredentials()) ?? []
+        if (deviceCredentialIdsOf(listed).join('\n') !== reviewedDevices.join('\n')) {
+            credentials = listed
+            settingsError = 'Your paired devices changed. Check which devices to update, then try again.'
+            return
+        }
+
         const { wrappedPrimaryKey, wrappedAnchorKey } = await wrapKeysForPasswordChange({
             prfSecret,
             userId: session.userId,
@@ -1104,15 +1125,16 @@ async function doChangePassword(password: string) {
             password: password || undefined,
         })
 
-        // Re-wrap every paired device whose attestation the anchor verifies, so devices get the new password in the same update
-        // Devices that fail the check keep their wrappers and the password they had before, as in the native apps
+        // Re-wrap the chosen devices whose attestation the anchor verifies, so they get the new password in the same update
+        // Devices that weren't chosen or fail the check keep their wrappers and the password they had before, as in the native apps
         const current = await v2Session()
-        const { devices, skipped } = await wrapKeysForDevicesPasswordChange({
-            credentials: (await v2ListCredentials()) ?? [],
+        const { devices, skipped, unselected, expectedDeviceCredentialIds } = await wrapKeysForDevicesPasswordChange({
+            credentials: listed,
             userId: session.userId,
             primaryKey,
             anchor: sessionAnchor,
             password: password || undefined,
+            deviceCredentialIds,
         })
 
         // Confirm with the passkey the user signed in with, then sign the new wrappers with the anchor, binding them to the confirmation
@@ -1141,6 +1163,7 @@ async function doChangePassword(password: string) {
             reauth,
             devices: deviceUpdates.length > 0 ? deviceUpdates : undefined,
             expectedWrappedKeyEpoch: current.wrappedKeyEpoch,
+            expectedDeviceCredentialIds,
         })
         hasPassword = !!password
         // Keep the new password in memory so subsequent add-passkey calls wrap with it (or clear it when removed)
@@ -1168,6 +1191,10 @@ async function doChangePassword(password: string) {
                     ? `Password ${action} for ${scope}.${hasOtherPasskeys ? ' Your other passkeys still unlock with the password they had before.' : ''}`
                     : `Password ${action}.`
         }
+        if (unselected.length > 0) {
+            const names = unselected.map((cred) => cred.displayName || cred.credentialId).join(', ')
+            message += ` These devices weren't selected, and still use the password they had before: ${names}.`
+        }
         if (skipped.length > 0) {
             const names = skipped.map((cred) => cred.displayName || cred.credentialId).join(', ')
             message += ` These devices weren't updated because their keys couldn't be verified, and still use the password they had before: ${names}. Remove them, then pair them again.`
@@ -1180,8 +1207,8 @@ async function doChangePassword(password: string) {
     }
 }
 
-async function doRemovePassword() {
-    await doChangePassword('')
+async function doRemovePassword(deviceCredentialIds: string[]) {
+    await doChangePassword('', deviceCredentialIds)
 }
 
 function startListStream() {

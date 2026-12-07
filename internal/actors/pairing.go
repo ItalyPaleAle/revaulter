@@ -80,10 +80,16 @@ type PairingSession struct {
 	// Set once the new device sends its hello
 	Hello *protocolv2.PairingHello
 	// Set once the existing client accepts the hello
-	Nonce     string
-	NonceMAC  string
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	Nonce    string
+	NonceMAC string
+	// Anchor signatures over the protocolv2.PairingNonceSignaturePayload, which the server verified
+	NonceSignatureEs384   string
+	NonceSignatureMldsa87 string
+	// The user's anchor public keys the signatures were verified with, relayed to the new device
+	AnchorEs384PublicKey   string
+	AnchorMldsa87PublicKey string
+	CreatedAt              time.Time
+	ExpiresAt              time.Time
 	// Database record ID of the added device credential once completed
 	CompletedRecordID string
 	// Token of the signal fired on the session's next change, which long-polls wait on
@@ -151,10 +157,19 @@ type pairingHelloReq struct {
 	Audit     *db.AuditEventInput
 }
 
+// PairingNonce is what the existing client sends once it accepted the hello, with the anchor public keys the server verified its signatures with
+type PairingNonce struct {
+	Nonce                  string
+	NonceMAC               string
+	SignatureEs384         string
+	SignatureMldsa87       string
+	AnchorEs384PublicKey   string
+	AnchorMldsa87PublicKey string
+}
+
 type pairingNonceReq struct {
 	SessionID string
-	Nonce     string
-	NonceMAC  string
+	Nonce     PairingNonce
 }
 
 type pairingCompleteReq struct {
@@ -376,6 +391,10 @@ func (a *pairingActor) create(ctx context.Context, in pairingCreateReq) (pairing
 	st.Hello = nil
 	st.Nonce = ""
 	st.NonceMAC = ""
+	st.NonceSignatureEs384 = ""
+	st.NonceSignatureMldsa87 = ""
+	st.AnchorEs384PublicKey = ""
+	st.AnchorMldsa87PublicKey = ""
 	st.CompletedRecordID = ""
 
 	err = a.save(ctx, &st, prev.ChangeSignal)
@@ -409,7 +428,8 @@ func (a *pairingActor) hello(ctx context.Context, in pairingHelloReq) (pairingRe
 	return pairingRes{Session: st}, nil
 }
 
-// nonce stores the existing client's nonce and MAC after the hello and accepts identical retries while the session is open
+// nonce stores the existing client's nonce, MAC, and anchor signatures after the hello, and accepts retries of the same nonce while the session is open
+// ML-DSA-87 signatures are randomized, so a retry can carry different, equally valid signatures, and the stored ones are kept
 func (a *pairingActor) nonce(ctx context.Context, in pairingNonceReq) (pairingRes, error) {
 	st, code, err := a.load(ctx, in.SessionID, "")
 	if err != nil || code != "" {
@@ -420,14 +440,18 @@ func (a *pairingActor) nonce(ctx context.Context, in pairingNonceReq) (pairingRe
 		return pairingRes{Error: pairingErrState}, nil
 	}
 	if st.Status != protocolv2.PairingStatusHello {
-		if st.Status == protocolv2.PairingStatusNonce && st.Nonce == in.Nonce && st.NonceMAC == in.NonceMAC {
+		if st.Status == protocolv2.PairingStatusNonce && st.Nonce == in.Nonce.Nonce && st.NonceMAC == in.Nonce.NonceMAC {
 			return pairingRes{Session: st}, nil
 		}
 		return pairingRes{Error: pairingErrState}, nil
 	}
 
-	st.Nonce = in.Nonce
-	st.NonceMAC = in.NonceMAC
+	st.Nonce = in.Nonce.Nonce
+	st.NonceMAC = in.Nonce.NonceMAC
+	st.NonceSignatureEs384 = in.Nonce.SignatureEs384
+	st.NonceSignatureMldsa87 = in.Nonce.SignatureMldsa87
+	st.AnchorEs384PublicKey = in.Nonce.AnchorEs384PublicKey
+	st.AnchorMldsa87PublicKey = in.Nonce.AnchorMldsa87PublicKey
 	st.Status = protocolv2.PairingStatusNonce
 
 	err = a.save(ctx, &st, st.ChangeSignal)
@@ -742,13 +766,12 @@ func (c PairingClient) Hello(ctx context.Context, sessionID string, hello protoc
 	})
 }
 
-// Nonce stores the existing client's nonce and MAC
+// Nonce stores the existing client's nonce, MAC, and anchor signatures
 // Returns ErrPairingSessionNotFound for an unknown session, or ErrPairingSessionState if it isn't waiting for a nonce
-func (c PairingClient) Nonce(ctx context.Context, sessionID string, nonce string, nonceMAC string) (*PairingSession, error) {
+func (c PairingClient) Nonce(ctx context.Context, sessionID string, nonce PairingNonce) (*PairingSession, error) {
 	return c.call(ctx, pairingMethodNonce, pairingNonceReq{
 		SessionID: sessionID,
 		Nonce:     nonce,
-		NonceMAC:  nonceMAC,
 	})
 }
 

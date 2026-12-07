@@ -139,13 +139,29 @@ public struct SigningKeyDetail: Codable, Sendable, Hashable {
     public var pem: String?
 }
 
-/// A signing key derived on this device, in PEM and OpenSSH formats
+/// A signing key derived on this device, as a JWK and in PEM and OpenSSH formats
 public struct DerivedSigningKey: Codable, Sendable, Hashable {
     public var id: String
     public var keyLabel: String
     public var algorithm: String
+    /// Every signing JWK (EC, OKP, and AKP for ML-DSA) has only string members
+    public var jwk: [String: String]?
     public var pem: String
+    /// Empty for algorithms that have no OpenSSH form, such as ML-DSA
     public var sshPublicKey: String?
+
+    /// The JWK as indented JSON with sorted members, for copying
+    public var jwkJSON: String? {
+        guard let jwk, !jwk.isEmpty else {
+            return nil
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(jwk) else {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 public struct AuditEvent: Codable, Sendable, Hashable, Identifiable {

@@ -10,6 +10,7 @@
 //   - {"cmd":"invite"} opens a pairing session from the existing client and prints "invite" with the payload and link, then "code" with the 6-digit code once the app's hello arrives
 //   - {"cmd":"confirm","password":"..."} completes the pairing, with the account password unless one is given, and prints "paired"
 //   - {"cmd":"request","operation":"...","keyLabel":"...","algorithm":"...","value":"..."} submits a request as the CLI does and prints "request" with its state and verification code
+//     For ML-DSA sign requests, pass "message" instead of "value": like the CLI, the harness computes μ from the message and the public key the server stores, so the key must exist first
 //     Once the request ends, it prints "result" with the status: "approved" with the decrypted payload, "declined" when it was declined, canceled, or expired on the server, "expired" when the CLI stopped waiting first, or "failed"
 //     For sign requests, "verified" tells whether the signature verifies with the key the existing client derives on its own
 //   - {"cmd":"changePassword","password":"..."} changes the password from the existing client, re-wrapping every other device, and prints "passwordChanged"
@@ -24,10 +25,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -89,7 +92,9 @@ type command struct {
 	Nonce          string  `json:"nonce,omitempty"`
 	Tag            string  `json:"tag,omitempty"`
 	AdditionalData string  `json:"additionalData,omitempty"`
-	Note           string  `json:"note,omitempty"`
+	// Base64url message of an ML-DSA sign request, which the harness turns into μ
+	Message string `json:"message,omitempty"`
+	Note    string `json:"note,omitempty"`
 	// Request timeout as a Go duration, 2m by default
 	Timeout string `json:"timeout,omitempty"`
 }
@@ -462,10 +467,9 @@ func (h *harness) startJoin(cmd command) error {
 }
 
 // request submits a request as the CLI does, then reports its outcome in the background
-func (h *harness) request(cmd command) error {
+func (h *harness) request(cmd command) (err error) {
 	timeout := 2 * time.Minute
 	if cmd.Timeout != "" {
-		var err error
 		timeout, err = time.ParseDuration(cmd.Timeout)
 		if err != nil {
 			return fmt.Errorf("invalid timeout: %w", err)
@@ -486,6 +490,25 @@ func (h *harness) request(cmd command) error {
 
 	// The CLI's own deadline is a little longer than the request's, so the server's expiry comes first
 	ctx, cancel := context.WithTimeout(h.ctx, timeout+30*time.Second)
+
+	// ML-DSA requests carry μ, which the CLI computes from the message and the key's public key on the server
+	var message []byte
+	if cmd.Message != "" {
+		message, err = base64.RawURLEncoding.DecodeString(cmd.Message)
+		if err != nil {
+			cancel()
+			return fmt.Errorf("invalid message: %w", err)
+		}
+
+		mu, err := h.cli.ComputeMLDSAMu(ctx, cmd.KeyLabel, cmd.Algorithm, bytes.NewReader(message))
+		if err != nil {
+			cancel()
+			return err
+		}
+
+		req.Value = base64.RawURLEncoding.EncodeToString(mu)
+	}
+
 	submitted, err := server.StartCLIRequest(ctx, h.cli, req)
 	if err != nil {
 		cancel()
@@ -508,7 +531,7 @@ func (h *harness) request(cmd command) error {
 			payload := <-submitted.Result
 			e := event{Event: "result", State: submitted.State, Status: "approved", Result: payload}
 			if req.Operation == protocolv2.OperationSign {
-				verified := h.verifySignature(req, payload)
+				verified := h.verifySignature(req, payload, message)
 				e.Verified = &verified
 			}
 			h.emit(e)
@@ -525,14 +548,19 @@ func (h *harness) request(cmd command) error {
 }
 
 // isDeclined reports whether the CLI stopped waiting because the request was declined, canceled, or expired on the server
-// The server answers the result call of those requests with 409 Conflict
+// The server answers the result call of those requests with 409 Conflict, which the CLI reports with its own errors
 func isDeclined(err error) bool {
+	if errors.Is(err, clientcore.ErrRequestDeclined) || errors.Is(err, clientcore.ErrRequestExpired) {
+		return true
+	}
+
 	msg := err.Error()
 	return strings.Contains(msg, "status code: 409") || strings.Contains(msg, "(status 409)") || strings.Contains(msg, "canceled, denied, or failed")
 }
 
 // verifySignature checks a sign result with the key the existing client derives from the primary key on its own
-func (h *harness) verifySignature(req clientcore.Request, payload []byte) bool {
+// message is the signed message of an ML-DSA request, whose value is μ
+func (h *harness) verifySignature(req clientcore.Request, payload []byte, message []byte) bool {
 	var res struct {
 		SigningKeyID string `json:"signingKeyId"`
 		Signature    string `json:"signature"`
@@ -549,6 +577,27 @@ func (h *harness) verifySignature(req clientcore.Request, payload []byte) bool {
 		return false
 	}
 
+	signature, err := base64.RawURLEncoding.DecodeString(res.Signature)
+	if err != nil {
+		return false
+	}
+
+	// ML-DSA signatures over μ are pure ML-DSA signatures of the message
+	params, isMLDSA := protocolv2.MLDSAParameters(req.Algorithm)
+	if isMLDSA {
+		raw, err := protocolv2.ParseMLDSASigningPEM([]byte(derived.PEM), req.Algorithm)
+		if err != nil {
+			return false
+		}
+
+		key, err := mldsa.NewPublicKey(params, raw)
+		if err != nil {
+			return false
+		}
+
+		return mldsa.Verify(key, message, signature, nil) == nil
+	}
+
 	block, _ := pem.Decode([]byte(derived.PEM))
 	if block == nil {
 		return false
@@ -557,10 +606,7 @@ func (h *harness) verifySignature(req clientcore.Request, payload []byte) bool {
 	if err != nil {
 		return false
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(res.Signature)
-	if err != nil {
-		return false
-	}
+
 	input, err := base64.RawURLEncoding.DecodeString(req.Value)
 	if err != nil {
 		return false
@@ -573,6 +619,7 @@ func (h *harness) verifySignature(req clientcore.Request, payload []byte) bool {
 		if !ok || key.Curve != params.Curve || len(signature) != params.SignatureSize() {
 			return false
 		}
+
 		r := new(big.Int).SetBytes(signature[:params.CoordinateSize])
 		s := new(big.Int).SetBytes(signature[params.CoordinateSize:])
 		return ecdsa.Verify(key, input, r, s)
@@ -581,6 +628,7 @@ func (h *harness) verifySignature(req clientcore.Request, payload []byte) bool {
 			err = ed25519.VerifyWithOptions(key, input, signature, &ed25519.Options{Hash: crypto.SHA512})
 			return err == nil
 		}
+
 		return ed25519.Verify(key, input, signature)
 	default:
 		return false

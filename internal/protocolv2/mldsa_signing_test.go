@@ -29,6 +29,19 @@ func newTestMLDSAKey(t *testing.T, algorithm string) *mldsa.PrivateKey {
 	return key
 }
 
+func TestSigningAlgorithms(t *testing.T) {
+	algorithms := SigningAlgorithms()
+	require.Len(t, algorithms, 8)
+	require.Subset(t, algorithms, testMLDSAAlgorithms)
+
+	// Every listed name is already canonical, so apps can send it as is
+	for _, alg := range algorithms {
+		canonical, ok := NormalizeSigningAlgorithm(alg)
+		require.True(t, ok, alg)
+		require.Equal(t, alg, canonical)
+	}
+}
+
 func TestNormalizeSigningAlgorithmMLDSA(t *testing.T) {
 	for _, alg := range testMLDSAAlgorithms {
 		// Accept names without hypens, e.g. MLDSA44

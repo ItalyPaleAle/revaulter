@@ -1,6 +1,6 @@
 ---
 title: "Cryptography Architecture"
-weight: 30
+weight: 31
 ---
 
 This document describes the cryptography Revaulter v3 uses in the browser client, the CLI protocol, and the server's storage model.
@@ -266,8 +266,8 @@ For Ed25519 and Ed25519ph:
 For ML-DSA (FIPS 204):
 
 1. HKDF derives 256 bits, which become the key generation seed
-2. The browser signs the 64-byte message representative μ (see [Request encryption path](#request-encryption-path)) using hedged (randomized) pure ML-DSA with an empty context, producing a standard signature over the message
-3. The requester fetches the public key from the server to compute μ, so the key must be created in the web UI before signing
+2. The web app or the native app signs the 64-byte message representative μ (see [Request encryption path](#request-encryption-path)) using hedged (randomized) pure ML-DSA with an empty context, producing a standard signature over the message
+3. The requester fetches the public key from the server to compute μ, so the key must be created in the web app or the native app before signing
 
 This `info` string differs from `revaulter/v2/requestEncKey` and the operation-key format, so signing keys are independent of every other kind of key.
 Deriving the same scalar as another kind of key is computationally infeasible.
@@ -497,7 +497,7 @@ This means you don't need every passkey at hand to change the password, at the c
 
 Native apps can't use passkeys because every Revaulter server has its own domain.
 
-Instead, each app install gets a device credential with four device-only keys. On iOS and macOS, the ML-DSA-87 and ML-KEM-1024 keys live in the Secure Enclave, and the two P-384 keys are stored as device-only Keychain items with the same access control flags.
+Instead, each account paired on a device gets a device credential with four device-only keys. On iOS and macOS, the ML-DSA-87 and ML-KEM-1024 keys live in the Secure Enclave, and the two P-384 keys are stored as device-only Keychain items with the same access control flags.
 
 | Key | Algorithm | Used to |
 | --- | --- | --- |
@@ -609,8 +609,9 @@ sequenceDiagram
     D->>S: hello (public keys, signatures, MAC)
     S-->>E: hello
     Note over E: verify MAC and signatures
-    E->>S: nonce and MAC
-    S-->>D: nonce and MAC
+    E->>S: nonce, MAC, and anchor signature
+    S-->>D: nonce, MAC, anchor signature, and anchor public keys
+    Note over D: check anchor keys against the pinned fingerprint, verify MAC and signature
     Note over E,D: derive and compare 6-digit code
     Note over E: wrap primaryKey and anchor key, sign attestation
     E->>S: complete
@@ -637,6 +638,15 @@ code      = first 4 bytes of HMAC-SHA-256(macKey, "revaulter/v2/pair/code\n" || 
 ```
 
 Choosing the nonce after receiving `helloMac` commits the device's keys first, so an attacker who captures the payload cannot grind keys to match the code.
+
+The MAC alone doesn't stop a server that also learned the payload secret: it could answer the signed-in client with its own hello, then try nonces for the real device until its code matched. So the signed-in client also signs the nonce with the anchor:
+
+```text
+nonceSigBody = "userId={userId}\nsessionId={sessionId}\nhelloMac={base64url(helloMac)}\nnonce={base64url(nonce)}\nv=1"
+nonceSig     = ES384 and ML-DSA-87 signatures over "revaulter/v2/pair/nonce-sig\n" || nonceSigBody
+```
+
+The server verifies the signatures with the user's stored anchor keys, and relays them to the new device with those keys. The device accepts the keys only if they match the fingerprint pinned from the payload, and builds `nonceSigBody` from its own hello, so it only shows a code for a nonce the signed-in client chose for that hello.
 
 After the user confirms the codes match, the signed-in client wraps the `primaryKey` and anchor key for the device and signs its anchor attestation:
 

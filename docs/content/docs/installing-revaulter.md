@@ -1,6 +1,6 @@
 ---
 title: "Installing Revaulter"
-weight: 25
+weight: 26
 ---
 
 Revaulter is distributed as a container image and runs as a single-container service. With PostgreSQL, you can also run [multiple replicas](/docs/multiple-replicas/).

@@ -304,11 +304,24 @@ func PairFromPasskey(ctx context.Context, server string, transport api.Transport
 		return nil, err
 	}
 
-	nonce, nonceMAC, code, err := invite.NewNonce()
+	keys, err := u.UnlockedKeys()
 	if err != nil {
 		return nil, err
 	}
-	err = web.PairingNonce(ctx, &protocolv2.PairingNonceRequest{SessionID: created.SessionID, Nonce: nonce, NonceMAC: nonceMAC})
+	defer keys.Destroy()
+
+	nonce, code, err := invite.NewNonce(keys.Anchor)
+	if err != nil {
+		return nil, err
+	}
+
+	err = web.PairingNonce(ctx, &protocolv2.PairingNonceRequest{
+		SessionID:        created.SessionID,
+		Nonce:            nonce.Nonce,
+		NonceMAC:         nonce.NonceMAC,
+		SignatureEs384:   nonce.SignatureEs384,
+		SignatureMldsa87: nonce.SignatureMldsa87,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -324,15 +337,11 @@ func PairFromPasskey(ctx context.Context, server string, transport api.Transport
 	if err != nil {
 		return nil, err
 	}
-	keys, err := u.UnlockedKeys()
-	if err != nil {
-		return nil, err
-	}
-	defer keys.Destroy()
 	complete, err := invite.Complete(keys, deviceName, u.password, cost, info.CredentialWrappedKeyEpoch, time.Now())
 	if err != nil {
 		return nil, err
 	}
+
 	_, err = web.PairingComplete(ctx, complete)
 	if err != nil {
 		return nil, err

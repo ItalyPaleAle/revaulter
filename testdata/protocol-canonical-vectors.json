@@ -602,6 +602,19 @@
             "code": "217059"
         }
     ],
+    "pairingNonceSignature": [
+        {
+            "name": "pairing nonce signature",
+            "payload": {
+                "userId": "user-vec-1",
+                "sessionId": "oKGio6SlpqeoqaqrrK2urw",
+                "helloMac": "OMIUW3afWu_IQEOXHIU6GOMXfEg350DEvAaz_Oh4zm0",
+                "nonce": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+                "v": 1
+            },
+            "message": "revaulter/v2/pair/nonce-sig\nuserId=user-vec-1\nsessionId=oKGio6SlpqeoqaqrrK2urw\nhelloMac=OMIUW3afWu_IQEOXHIU6GOMXfEg350DEvAaz_Oh4zm0\nnonce=YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8\nv=1"
+        }
+    ],
     "wrappingKey": [
         {
             "name": "without a password",

@@ -1,6 +1,6 @@
 ---
 title: "Post-Quantum Cryptography"
-weight: 31
+weight: 32
 ---
 
 Revaulter protects almost everything with post-quantum (PQ) cryptography by default. End-to-end encrypted requests and responses, account identity keys, paired devices, and direct TLS connections all combine a standardized PQ algorithm (ML-KEM or ML-DSA) with a classical one, so an attacker would have to break both. Symmetric encryption and password protection use 256-bit keys, which remain resistant to quantum attacks.

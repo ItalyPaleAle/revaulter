@@ -384,6 +384,8 @@ export type DeviceWrappers = {
 /**
  * Re-wraps the primary key and anchor for every device whose attestation the anchor verifies, mirroring ChangePassword in internal/clientlib/session/settings.go
  * Devices that fail the check, or that go over the limit, are returned as skipped: they keep their wrappers and the password they had before
+ * expectedDeviceCredentialIds lists every device the server returned, skipped ones included, so the server can reject the update if a device was paired or removed in the meantime
+ * deviceCredentialIds are the devices the user chose to update; the others are returned as unselected, and keep their wrappers and password too
  */
 export async function wrapKeysForDevicesPasswordChange(params: {
     credentials: V2CredentialItem[]
@@ -391,11 +393,19 @@ export async function wrapKeysForDevicesPasswordChange(params: {
     primaryKey: Uint8Array
     anchor: AnchorKeyPair
     password?: string
-}): Promise<{ devices: DeviceWrappers[]; skipped: V2CredentialItem[] }> {
+    deviceCredentialIds: string[]
+}): Promise<{
+    devices: DeviceWrappers[]
+    skipped: V2CredentialItem[]
+    unselected: V2CredentialItem[]
+    expectedDeviceCredentialIds: string[]
+}> {
     const { credentials, userId, primaryKey, anchor, password } = params
+    const chosen = new Set(params.deviceCredentialIds)
 
     const devices: DeviceWrappers[] = []
     const skipped: V2CredentialItem[] = []
+    const unselected: V2CredentialItem[] = []
     const seen = new Set<string>()
     for (const cred of credentials) {
         if (cred.type !== 'device' || !cred.credentialId) {
@@ -405,6 +415,12 @@ export async function wrapKeysForDevicesPasswordChange(params: {
             throw new Error(`The server returned the device credential ${cred.credentialId} twice`)
         }
         seen.add(cred.credentialId)
+
+        // Only wrap for devices the user reviewed and chose, so a device the server adds to the list doesn't get the keys
+        if (!chosen.has(cred.credentialId)) {
+            unselected.push(cred)
+            continue
+        }
 
         // Only wrap for device keys that the user's anchor attested, so the server can't substitute its own
         try {
@@ -430,7 +446,7 @@ export async function wrapKeysForDevicesPasswordChange(params: {
         devices.push({ credentialId: cred.credentialId, ...wrapped })
     }
 
-    return { devices, skipped }
+    return { devices, skipped, unselected, expectedDeviceCredentialIds: Array.from(seen) }
 }
 
 /** Signs each device's new wrappers with the anchor, bound to the challenge of the passkey confirmation */

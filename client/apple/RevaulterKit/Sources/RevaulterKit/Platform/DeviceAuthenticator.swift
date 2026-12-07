@@ -15,6 +15,10 @@ public final class DeviceAuthenticator: @unchecked Sendable {
     private let evaluationLock = NSLock()
     private var context: LAContext?
     private var evaluatedAt: Date?
+    // Incremented by invalidate, so an evaluation that finishes afterwards isn't kept
+    private var generation: UInt64 = 0
+    // Contexts whose prompt is on screen, so invalidate can cancel them
+    private var inFlight: [ObjectIdentifier: LAContext] = [:]
     private let now: @Sendable () -> Date
     private let evaluateAsync: @Sendable (LAContext, String) async throws -> Void
     private let evaluateSync: @Sendable (LAContext, String) throws -> Void
@@ -60,12 +64,14 @@ public final class DeviceAuthenticator: @unchecked Sendable {
         }
 
         let context = LAContext()
+        let started = begin(context)
         do {
             try await evaluateAsync(context, reason)
         } catch {
+            end(context)
             throw RevaulterError(error)
         }
-        store(context)
+        try finish(context, startedAt: started)
     }
 
     /// Evaluates a new context unless the current one is still within the reuse window
@@ -98,32 +104,70 @@ public final class DeviceAuthenticator: @unchecked Sendable {
         }
 
         let context = LAContext()
+        let started = begin(context)
         do {
             try evaluateSync(context, reason)
         } catch {
+            end(context)
             throw RevaulterError(error).bridgeError
         }
-        store(context)
+        do throws(RevaulterError) {
+            try finish(context, startedAt: started)
+        } catch {
+            throw error.bridgeError
+        }
         return context
     }
 
-    /// Drops the context, so the next key operation prompts again
+    /// Drops the context and cancels any prompt still on screen, so the next key operation prompts again
+    /// A prompt that completes after this isn't kept, so locking can't leave a usable context behind
     public func invalidate() {
-        let old = lock.withLock {
-            let old = context
+        let dropped = lock.withLock {
+            generation &+= 1
+            var dropped = Array(inFlight.values)
+            inFlight.removeAll()
+            if let context {
+                dropped.append(context)
+            }
             context = nil
             evaluatedAt = nil
-            return old
+            return dropped
         }
-        old?.invalidate()
+        for context in dropped {
+            context.invalidate()
+        }
     }
 
-    private func store(_ newContext: LAContext) {
-        let old = lock.withLock {
+    /// Records a context whose evaluation is starting and returns the generation it started in
+    private func begin(_ context: LAContext) -> UInt64 {
+        lock.withLock {
+            inFlight[ObjectIdentifier(context)] = context
+            return generation
+        }
+    }
+
+    /// Forgets a context whose evaluation failed
+    private func end(_ context: LAContext) {
+        _ = lock.withLock {
+            inFlight.removeValue(forKey: ObjectIdentifier(context))
+        }
+    }
+
+    /// Keeps a context that was evaluated, unless invalidate ran since its evaluation started
+    private func finish(_ newContext: LAContext, startedAt started: UInt64) throws(RevaulterError) {
+        let (kept, old) = lock.withLock { () -> (Bool, LAContext?) in
+            inFlight.removeValue(forKey: ObjectIdentifier(newContext))
+            guard generation == started else {
+                return (false, nil)
+            }
             let old = context
             context = newContext
             evaluatedAt = now()
-            return old
+            return (true, old)
+        }
+        guard kept else {
+            newContext.invalidate()
+            throw RevaulterError(code: .canceled, detail: "")
         }
         if old !== newContext {
             old?.invalidate()

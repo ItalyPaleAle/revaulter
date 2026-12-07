@@ -55,8 +55,8 @@ interface Props {
     onDeleteRequestOIDCIssuer: (id: string) => Promise<void>
     onAllowedIpsTextInput: (value: string) => void
     onUpdateAllowedIps: () => Promise<void>
-    onChangePassword: (password: string) => Promise<void>
-    onRemovePassword: () => Promise<void>
+    onChangePassword: (password: string, deviceCredentialIds: string[]) => Promise<void>
+    onRemovePassword: (deviceCredentialIds: string[]) => Promise<void>
     onAddPasskey: (name: string) => Promise<void>
     onRenameCredential: (id: string, name: string) => Promise<void>
     onDeleteCredential: (id: string) => Promise<void>
@@ -274,7 +274,7 @@ function tabStateClass(id: SettingsTab): string {
             <PasswordTab
                 {hasPassword}
                 hasOtherPasskeys={passkeyCount > 1}
-                hasDevices={passkeyCount < credentials.length}
+                devices={credentials.filter((cred) => cred.type === 'device')}
                 {busy}
                 {onChangePassword}
                 {onRemovePassword}

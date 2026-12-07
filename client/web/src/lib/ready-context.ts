@@ -45,7 +45,8 @@ export interface ReadyViewContext {
         jwksUrl: string
     }) => Promise<boolean>
     onAllowedIpsTextInput: (value: string) => void
-    onChangePassword: (password: string) => Promise<void>
+    // deviceCredentialIds are the paired devices the user chose to update too
+    onChangePassword: (password: string, deviceCredentialIds: string[]) => Promise<void>
     // Creates a pairing session's flow from the unlocked keys
     createPairingFlow: () => PairingFlow
     onDeleteCredential: (id: string) => Promise<void>
@@ -56,7 +57,7 @@ export interface ReadyViewContext {
     onPublishSigningKey: (derived: DerivedSigningKey) => Promise<void>
     onRegenerateRequestKey: () => Promise<void>
     onRemoveItem: (state: string) => void
-    onRemovePassword: () => Promise<void>
+    onRemovePassword: (deviceCredentialIds: string[]) => Promise<void>
     onRenameCredential: (id: string, name: string) => Promise<void>
     onRetryStoredKeysCheck: () => Promise<void>
     onSetRequestAuthMethods: (methods: V2RequestAuthMethods) => Promise<void>

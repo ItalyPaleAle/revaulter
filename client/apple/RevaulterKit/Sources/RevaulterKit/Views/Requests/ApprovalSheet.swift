@@ -39,6 +39,11 @@ struct ApprovalSheet: View {
                             if case .failed(let error) = account.openStates[request.id] {
                                 ErrorMessage(error: error)
                             }
+                            if account.canRetryOpen(latest) {
+                                Button("Load again") {
+                                    account.retryOpen(latest)
+                                }
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)

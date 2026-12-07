@@ -186,6 +186,8 @@ struct AllowedIPsView: View {
     let account: AccountModel
 
     @State private var ranges: [String] = []
+    /// False until the current ranges loaded from the server, so saving can't replace ranges the view never showed
+    @State private var isLoaded = false
     @State private var newRange = ""
     @State private var isSaving = false
     @State private var error: RevaulterError?
@@ -193,41 +195,11 @@ struct AllowedIPsView: View {
 
     var body: some View {
         Form {
-            Section {
-                ForEach(ranges, id: \.self) { range in
-                    HStack {
-                        Text(range)
-                            .font(.system(.body, design: .monospaced))
-                        Spacer()
-                        Button(role: .destructive) {
-                            removeRange(range)
-                        } label: {
-                            Image(systemName: "minus.circle.fill")
-                                .foregroundStyle(.red)
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(Text("Remove \(range)"))
-                    }
-                    .contextMenu {
-                        Button("Remove", role: .destructive) {
-                            removeRange(range)
-                        }
-                    }
-                }
-                .onDelete { offsets in
-                    ranges.remove(atOffsets: offsets)
-                    saved = false
-                }
-                HStack {
-                    TextField("IP address or range, like 10.0.0.0/8", text: $newRange)
-                        .font(.system(.body, design: .monospaced))
-                        .plainTextEntry()
-                        .onSubmit(add)
-                    Button("Add", action: add)
-                        .disabled(newRange.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            } footer: {
-                Text("Requests from other addresses are refused. With no ranges, requests can come from any address.")
+            if isLoaded {
+                rangesSection
+            } else if error == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
             }
 
             if let error {
@@ -246,11 +218,62 @@ struct AllowedIPsView: View {
                         await save()
                     }
                 }
-                .disabled(isSaving)
+                .disabled(isSaving || !isLoaded)
             }
         }
-        .onAppear {
-            ranges = account.info?.allowedIps ?? []
+        .task {
+            await load()
+        }
+    }
+
+    private var rangesSection: some View {
+        Section {
+            ForEach(ranges, id: \.self) { range in
+                HStack {
+                    Text(range)
+                        .font(.system(.body, design: .monospaced))
+                    Spacer()
+                    Button(role: .destructive) {
+                        removeRange(range)
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text("Remove \(range)"))
+                }
+                .contextMenu {
+                    Button("Remove", role: .destructive) {
+                        removeRange(range)
+                    }
+                }
+            }
+            .onDelete { offsets in
+                ranges.remove(atOffsets: offsets)
+                saved = false
+            }
+            HStack {
+                TextField("IP address or range, like 10.0.0.0/8", text: $newRange)
+                    .font(.system(.body, design: .monospaced))
+                    .plainTextEntry()
+                    .onSubmit(add)
+                Button("Add", action: add)
+                    .disabled(newRange.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        } footer: {
+            Text("Requests from other addresses are refused. With no ranges, requests can come from any address.")
+        }
+    }
+
+    private func load() async {
+        do throws(RevaulterError) {
+            ranges = try await account.refreshInfo().allowedIps ?? []
+            isLoaded = true
+            error = nil
+        } catch {
+            if !error.isCancellation {
+                self.error = error
+            }
         }
     }
 
@@ -270,6 +293,9 @@ struct AllowedIPsView: View {
     }
 
     private func save() async {
+        guard isLoaded else {
+            return
+        }
         add()
         isSaving = true
         error = nil
@@ -336,7 +362,7 @@ struct AccountDeviceView: View {
                 }
                 .disabled(isWorking)
             } footer: {
-                Text("Signing out keeps this device's keys, so signing back in only takes \(model.biometry.name). Removing deletes the device credential and its keys, and adding the account back needs pairing.")
+                Text("Signing out keeps this device's keys, so signing back in only takes \(model.biometry.name), and your account password if you set one. Removing deletes the device credential and its keys, and adding the account back needs pairing.")
             }
         }
         .formStyle(.grouped)

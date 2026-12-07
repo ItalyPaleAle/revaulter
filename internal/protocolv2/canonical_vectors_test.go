@@ -331,6 +331,15 @@ func TestCanonicalVectorsMatchGoImplementation(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("pairingNonceSignature", func(t *testing.T) {
+		require.NotEmpty(t, v.PairingNonceSignature)
+		for _, tc := range v.PairingNonceSignature {
+			t.Run(tc.Name, func(t *testing.T) {
+				require.Equal(t, tc.Message, string(protocolv2.CanonicalPairingNonceSignatureMessage(&tc.Payload)))
+			})
+		}
+	})
 }
 
 func TestCanonicalVectorsPrefixesAreStable(t *testing.T) {
@@ -345,6 +354,7 @@ func TestCanonicalVectorsPrefixesAreStable(t *testing.T) {
 	require.Equal(t, "revaulter/v2/deviceUnlock\n", protocolv2.DeviceUnlockInfoPrefix)
 	require.Equal(t, "revaulter/v2/pair/hello\n", protocolv2.PairingHelloPrefix)
 	require.Equal(t, "revaulter/v2/pair/nonce\n", protocolv2.PairingNoncePrefix)
+	require.Equal(t, "revaulter/v2/pair/nonce-sig\n", protocolv2.PairingNonceSignaturePrefix)
 	require.Equal(t, "revaulter/v2/pair/code\n", protocolv2.PairingCodePrefix)
 	require.Equal(t, "revaulter/v2/pair/mac\nsessionId=%s\nv=1", protocolv2.PairingMACKeyInfoFmt)
 	require.Equal(t, "revaulter-pair:", protocolv2.PairingPayloadPrefix)

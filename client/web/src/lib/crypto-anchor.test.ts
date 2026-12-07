@@ -35,7 +35,7 @@ import {
 } from '$lib/crypto-anchor'
 import { bytesToBase64Url } from '$lib/utils'
 
-// Shared wrapping key for wrap/unwrap round-trip tests.
+// Shared wrapping key for wrap/unwrap round-trip tests
 const WRAP_KEY = new Uint8Array(32).fill(0x11)
 
 describe('anchor secret serialize/parse', () => {
@@ -259,7 +259,7 @@ describe('hybrid attestation signatures', () => {
     })
 
     it('produces a stable canonical publication body matching the Go fixture', () => {
-        // This must byte-match the expected body in pkg/protocolv2/signing-key-publication_test.go::TestSigningKeyPublicationCanonicalBody
+        // This must byte-match the expected body in internal/protocolv2/signing-key-publication_test.go::TestSigningKeyPublicationCanonicalBody
         const payload: SigningKeyPublicationPayload = {
             userId: 'user-pub-1',
             algorithm: 'ES256',
@@ -314,7 +314,7 @@ describe('wrapped key update signatures', () => {
     })
 
     it('hashes wrapped keys as unpadded base64url SHA-256', async () => {
-        // Must match pkg/protocolv2/wrapped-key-update_test.go::TestWrappedKeyHash
+        // Must match internal/protocolv2/wrapped-key-update_test.go::TestWrappedKeyHash
         expect(await wrappedKeyHash('abc')).toBe('ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0')
     })
 })

@@ -469,6 +469,45 @@ type DerivedSigningKey struct {
 // DeriveSigningKey derives a signing key locally, registers it unpublished if not yet stored, and verifies stored server metadata matches
 // Mirrors doDeriveSigningKey in client/web/src/components/App.svelte
 func (a *Account) DeriveSigningKey(ctx context.Context, keyLabel string, algorithm string) (*DerivedSigningKey, error) {
+	derived, err := a.SigningPublicKey(keyLabel, algorithm)
+	if err != nil {
+		return nil, err
+	}
+	req := &api.CreateSigningKeyRequest{
+		Algorithm: derived.Algorithm,
+		KeyLabel:  derived.KeyLabel,
+		JWK:       derived.JWK,
+		PEM:       derived.PEM,
+		Published: false,
+	}
+
+	err = a.withSession(ctx, func() error {
+		_, cErr := a.client.CreateSigningKey(ctx, req)
+		if api.StatusCode(cErr) == http.StatusConflict {
+			return nil
+		}
+		return cErr
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	keys, err := a.ListSigningKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range keys {
+		if keys[i].Algorithm == derived.Algorithm && keys[i].KeyLabel == derived.KeyLabel && keys[i].ID != derived.ID {
+			return nil, fmt.Errorf("stored %s key %q has mismatched ID %q (expected %q)", derived.Algorithm, derived.KeyLabel, keys[i].ID, derived.ID)
+		}
+	}
+
+	return derived, nil
+}
+
+// SigningPublicKey derives a signing key's public forms from the unlocked primary key, without contacting the server
+// Showing these instead of the server's copy means a compromised server can't substitute its own public key
+func (a *Account) SigningPublicKey(keyLabel string, algorithm string) (*DerivedSigningKey, error) {
 	canonicalLabel, ok := protocolv2.NormalizeAndValidateKeyLabel(keyLabel)
 	if !ok {
 		return nil, fmt.Errorf("keyLabel must be 1-%d bytes and contain only [A-Za-z0-9_.+-]", protocolv2.MaxKeyLabelLength)
@@ -478,10 +517,7 @@ func (a *Account) DeriveSigningKey(ctx context.Context, keyLabel string, algorit
 		return nil, fmt.Errorf("unsupported signing algorithm %q", algorithm)
 	}
 
-	var (
-		derived *DerivedSigningKey
-		req     *api.CreateSigningKeyRequest
-	)
+	var derived *DerivedSigningKey
 	err := a.withKeys(func(keys *cryptocore.UnlockedKeys) error {
 		key, dErr := cryptocore.DeriveSigningKey(keys.PrimaryKey, a.userID, canonicalLabel, canonicalAlg)
 		if dErr != nil {
@@ -510,38 +546,10 @@ func (a *Account) DeriveSigningKey(ctx context.Context, keyLabel string, algorit
 			PEM:          pub.PEM,
 			SSHPublicKey: sshPub,
 		}
-		req = &api.CreateSigningKeyRequest{
-			Algorithm: canonicalAlg,
-			KeyLabel:  canonicalLabel,
-			JWK:       pub.JWK,
-			PEM:       pub.PEM,
-			Published: false,
-		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-
-	err = a.withSession(ctx, func() error {
-		_, cErr := a.client.CreateSigningKey(ctx, req)
-		if api.StatusCode(cErr) == http.StatusConflict {
-			return nil
-		}
-		return cErr
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	keys, err := a.ListSigningKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range keys {
-		if keys[i].Algorithm == derived.Algorithm && keys[i].KeyLabel == derived.KeyLabel && keys[i].ID != derived.ID {
-			return nil, fmt.Errorf("stored %s key %q has mismatched ID %q (expected %q)", derived.Algorithm, derived.KeyLabel, keys[i].ID, derived.ID)
-		}
 	}
 
 	return derived, nil

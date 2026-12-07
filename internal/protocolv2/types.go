@@ -65,6 +65,20 @@ const (
 	SigningAlgMLDSA87 = "ML-DSA-87"
 )
 
+// SigningAlgorithms returns the canonical forms of every signing algorithm NormalizeSigningAlgorithm accepts, in the order apps list them
+func SigningAlgorithms() []string {
+	return []string{
+		SigningAlgES256,
+		SigningAlgES384,
+		SigningAlgES512,
+		SigningAlgEd25519,
+		SigningAlgEd25519ph,
+		SigningAlgMLDSA44,
+		SigningAlgMLDSA65,
+		SigningAlgMLDSA87,
+	}
+}
+
 // IsSupportedSigningAlgorithm reports whether alg is a signing algorithm supported by the server for the "sign" operation
 // Comparison is case-insensitive; callers that need the canonical (uppercase) form should use NormalizeSigningAlgorithm
 func IsSupportedSigningAlgorithm(alg string) bool {

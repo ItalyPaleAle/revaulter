@@ -14,6 +14,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/clientlib/api"
 	"github.com/italypaleale/revaulter/internal/clientlib/cryptocore"
 	"github.com/italypaleale/revaulter/internal/clientlib/session"
+	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
 // Canceler cancels any blocking calls it is passed to
@@ -64,6 +65,16 @@ func FormatAnchorFingerprint(fingerprint string) (string, error) {
 	}
 
 	return clientcore.FormatFingerprint(normalized, 0), nil
+}
+
+// SigningAlgorithmsJSON returns the signing algorithms a signing key can be derived for, as a JSON array of their canonical names
+func SigningAlgorithmsJSON() string {
+	out, err := json.Marshal(protocolv2.SigningAlgorithms())
+	if err != nil {
+		// Marshaling a slice of strings can't fail
+		return "[]"
+	}
+	return string(out)
 }
 
 // Client opens and pairs accounts using platform-provided storage, networking, and device keys
@@ -505,6 +516,13 @@ func (a *Account) GetSigningKeyJSON(id string, canceler *Canceler) (string, erro
 // DeriveSigningKeyJSON derives a signing key locally (JWK, PEM, and OpenSSH public key) and ensures an unpublished server record exists
 func (a *Account) DeriveSigningKeyJSON(keyLabel string, algorithm string, canceler *Canceler) (string, error) {
 	out, err := a.account.DeriveSigningKey(canceler.context(), keyLabel, algorithm)
+	return jsonResult(out, err)
+}
+
+// SigningPublicKeyJSON derives a signing key's public forms (JWK, PEM, and OpenSSH public key) from the unlocked keys, without contacting the server
+// Apps show these instead of the server's copy
+func (a *Account) SigningPublicKeyJSON(keyLabel string, algorithm string) (string, error) {
+	out, err := a.account.SigningPublicKey(keyLabel, algorithm)
 	return jsonResult(out, err)
 }
 

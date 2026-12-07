@@ -179,8 +179,8 @@ export class PairingFlow {
             )
         }
 
-        const { nonce, nonceMac, code } = await invite.newNonce()
-        await this.api.nonce({ sessionId, nonce, nonceMac })
+        const { nonce, nonceMac, signatureEs384, signatureMldsa87, code } = await invite.newNonce(this.keys.anchor)
+        await this.api.nonce({ sessionId, nonce, nonceMac, signatureEs384, signatureMldsa87 })
 
         return { deviceName: res.hello.deviceName, credentialId: res.hello.credentialId, code }
     }

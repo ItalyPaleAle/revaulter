@@ -294,6 +294,9 @@ export type V2PairingNonceRequest = {
     sessionId: string
     nonce: string
     nonceMac: string
+    // Anchor signatures over the pairing nonce signature payload
+    signatureEs384: string
+    signatureMldsa87: string
 }
 
 export type V2PairingCompleteRequest = {

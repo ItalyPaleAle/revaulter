@@ -1,12 +1,11 @@
 <script lang="ts">
-import { formatDistanceToNowStrict } from 'date-fns'
-
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import TextField from '$components/TextField.svelte'
 
 import { SIGNING_ALGORITHMS, signingAlgorithmHasSshKey } from '$lib/crypto'
 import { MAX_KEY_LABEL_LENGTH } from '$lib/key-label'
+import { formatRelativeTimestamp } from '$lib/relative-time'
 import type { DerivedSigningKey, V2PublishedSigningKey } from '$lib/v2-types'
 
 type SigningKeyDownloadKind = 'jwk' | 'pem' | 'ssh'
@@ -67,19 +66,6 @@ $effect(() => {
         document.removeEventListener('keydown', handleKeyDown, true)
     }
 })
-
-function formatTimestamp(value: number | string): string {
-    if (!value) {
-        return 'Never'
-    }
-
-    const date = typeof value === 'string' ? new Date(value) : new Date(value * 1000)
-    if (Number.isNaN(date.getTime())) {
-        return 'Never'
-    }
-
-    return formatDistanceToNowStrict(date, { addSuffix: true })
-}
 
 function shortenId(id: string): string {
     if (id.length <= 16) {
@@ -374,9 +360,9 @@ function isDerivedPublished(): boolean {
                                     {/if}
                                 </div>
                                 <div class="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                                    {sk.published ? 'Published' : 'Stored'} {formatTimestamp(sk.createdAt)}
+                                    {sk.published ? 'Published' : 'Stored'} {formatRelativeTimestamp(sk.createdAt)}
                                     {#if sk.updatedAt && sk.updatedAt !== sk.createdAt}
-                                        · Updated {formatTimestamp(sk.updatedAt)}
+                                        · Updated {formatRelativeTimestamp(sk.updatedAt)}
                                     {/if}
                                 </div>
                                 <div class="mono mt-1 break-all text-xs text-neutral-600 dark:text-neutral-400" title={sk.id}>

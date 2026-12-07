@@ -162,7 +162,7 @@ private struct SigningKeyDetailView: View {
     let onDelete: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var pem: String?
+    @State private var derived: DerivedSigningKey?
     @State private var isWorking = false
     @State private var error: RevaulterError?
     @State private var confirmDelete = false
@@ -187,15 +187,25 @@ private struct SigningKeyDetailView: View {
                 Toggle("Published", isOn: Binding(get: { key.published }, set: { setPublished($0) }))
                     .disabled(isWorking)
             } footer: {
-                Text("Published keys can be fetched by anyone who knows your user ID, with a proof signed by your anchor.")
+                Text("Published keys can be fetched by anyone who knows their key ID, with a proof signed by your anchor.")
             }
 
-            if let pem {
-                Section("Public key") {
-                    Text(pem)
+            if let derived {
+                Section {
+                    Text(derived.pem)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
-                    CopyButton(title: "Copy PEM", value: pem)
+                    CopyButton(title: "Copy PEM", value: derived.pem)
+                    if let jwk = derived.jwkJSON {
+                        CopyButton(title: "Copy JWK", value: jwk)
+                    }
+                    if let ssh = derived.sshPublicKey, !ssh.isEmpty {
+                        CopyButton(title: "Copy OpenSSH public key", value: ssh)
+                    }
+                } header: {
+                    Text("Public key")
+                } footer: {
+                    Text("Derived on this device from your account keys.")
                 }
             }
 
@@ -229,7 +239,18 @@ private struct SigningKeyDetailView: View {
 
     private func loadDetail() async {
         do throws(RevaulterError) {
-            pem = try await account.signingKeyDetail(id: key.id).pem
+            // Show the key derived here rather than the server's copy, which a compromised server could replace with its own
+            let local = try await account.signingPublicKey(label: key.keyLabel, algorithm: key.algorithm)
+            guard local.id == key.id else {
+                throw RevaulterError(code: .other, detail: String(localized: "This key's ID on the server doesn't match the key derived on this device, so the server may be compromised. Don't use this key."))
+            }
+            derived = local
+
+            // Verifiers fetch the server's copy, so warn if it differs from the derived key
+            let stored = try await account.signingKeyDetail(id: key.id)
+            if let pem = stored.pem, pem != local.pem {
+                throw RevaulterError(code: .other, detail: String(localized: "The server's copy of this public key doesn't match the key derived on this device, so the server may be compromised. Use the public key shown here, not the one the server publishes."))
+            }
         } catch {
             if !error.isCancellation {
                 self.error = error
@@ -270,7 +291,7 @@ private struct SigningKeyDetailView: View {
 
 /// Derives a signing key on this device and registers it, unpublished, on the server
 private struct DeriveSigningKeySheet: View {
-    static let algorithms = ["ES256", "ES384", "ES512", "Ed25519", "Ed25519ph"]
+    static let algorithms = Go.signingAlgorithms
 
     let account: AccountModel
     let onDerived: () -> Void
@@ -303,6 +324,9 @@ private struct DeriveSigningKeySheet: View {
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
                         CopyButton(title: "Copy PEM", value: derived.pem)
+                        if let jwk = derived.jwkJSON {
+                            CopyButton(title: "Copy JWK", value: jwk)
+                        }
                         if let ssh = derived.sshPublicKey, !ssh.isEmpty {
                             CopyButton(title: "Copy OpenSSH public key", value: ssh)
                         }

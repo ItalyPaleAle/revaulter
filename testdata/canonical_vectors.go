@@ -214,6 +214,12 @@ type PairingNonceVector struct {
 	Code    string                         `json:"code"`
 }
 
+type PairingNonceSignatureVector struct {
+	Name    string                                  `json:"name"`
+	Payload protocolv2.PairingNonceSignaturePayload `json:"payload"`
+	Message string                                  `json:"message"`
+}
+
 // WrappingKeyVector is a credential secret and optional password, and the wrapping key the web client derives from them
 // Argon2id is nil without a password, and binary values are base64url-encoded
 type WrappingKeyVector struct {
@@ -310,6 +316,8 @@ type CanonicalVectors struct {
 	PairingMACKey     []PairingMACKeyVector     `json:"pairingMacKey"`
 	PairingTranscript []PairingTranscriptVector `json:"pairingTranscript"`
 	PairingNonce      []PairingNonceVector      `json:"pairingNonce"`
+	// Anchor signatures are randomized, so this covers only the message the anchor signs
+	PairingNonceSignature []PairingNonceSignatureVector `json:"pairingNonceSignature"`
 
 	// The key hierarchy sections are made by client/web/scripts/client-lib-vectors.gen.test.ts
 	WrappingKey       []WrappingKeyVector       `json:"wrappingKey"`

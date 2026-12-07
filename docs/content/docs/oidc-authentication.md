@@ -1,6 +1,6 @@
 ---
 title: "Authenticating with OIDC tokens"
-weight: 27
+weight: 28
 ---
 
 By default, the CLI authenticates the requests it sends you with a static request key. That key never expires, so wherever it's stored (a CI secret, a file on a server) it's a long-lived credential that someone could steal.

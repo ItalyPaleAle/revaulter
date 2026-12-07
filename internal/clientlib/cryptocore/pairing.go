@@ -2,12 +2,14 @@ package cryptocore
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/clientlib/devicekeys"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils"
@@ -15,7 +17,7 @@ import (
 
 // Pairing adds a device credential from an already unlocked client, through the server as an untrusted relay
 // The existing client shows a payload whose secret never reaches the server, and a key derived from it authenticates every relayed message
-// The new device replies with a hello, the existing client fixes it by sending a nonce, and both screens show a code derived from the two
+// The new device replies with a hello, the existing client fixes it by sending a nonce signed with its anchor, and both screens show a code derived from the two
 
 // PairingInvite is the existing client's side of a pairing session
 type PairingInvite struct {
@@ -24,6 +26,14 @@ type PairingInvite struct {
 	macKey  []byte
 	hello   *protocolv2.PairingHello
 	nonce   *protocolv2.PairingNoncePayload
+}
+
+// PairingNonce is what the existing client sends once it accepted the hello: the nonce, its MAC, and the anchor's signatures over its protocolv2.PairingNonceSignaturePayload
+type PairingNonce struct {
+	Nonce            string
+	NonceMAC         string
+	SignatureEs384   string
+	SignatureMldsa87 string
 }
 
 // NewPairingInvite starts the existing client's side of a pairing session that the server created
@@ -131,26 +141,39 @@ func (p *PairingInvite) Hello() *protocolv2.PairingHello {
 	return &hello
 }
 
-// NewNonce picks the nonce for the accepted hello, returning it with its MAC for the server, and the code to show
+// NewNonce picks the nonce for the accepted hello, returning it with its MAC and the anchor's signatures for the server, and the code to show
 // The nonce is chosen after the hello is fixed, so nobody can grind device keys to get a chosen code
-func (p *PairingInvite) NewNonce() (nonce string, nonceMAC string, code string, err error) {
+// The anchor signature lets the device check that the nonce comes from this client and was chosen for its own hello, so a relay that learned the payload secret can't pick it
+func (p *PairingInvite) NewNonce(anchor *Anchor) (*PairingNonce, string, error) {
+	if anchor == nil {
+		return nil, "", errors.New("the anchor is missing")
+	}
+	fingerprint, err := anchor.Fingerprint()
+	if err != nil {
+		return nil, "", err
+	}
+
 	p.lock.Lock()
 	defer p.lock.Unlock()
 
 	if p.macKey == nil {
-		return "", "", "", errors.New("the pairing session was destroyed")
+		return nil, "", errors.New("the pairing session was destroyed")
 	}
 	if p.hello == nil {
-		return "", "", "", errors.New("no hello was accepted for this pairing session")
+		return nil, "", errors.New("no hello was accepted for this pairing session")
 	}
 	if p.nonce != nil {
-		return "", "", "", errors.New("a nonce was already sent for this pairing session")
+		return nil, "", errors.New("a nonce was already sent for this pairing session")
+	}
+	// The device pinned the payload's fingerprint, so only that anchor's signatures verify there
+	if fingerprint != p.payload.AnchorFingerprint {
+		return nil, "", errors.New("the anchor doesn't match the pairing payload")
 	}
 
 	nonceBytes := make([]byte, protocolv2.PairingNonceSize)
 	_, err = rand.Read(nonceBytes)
 	if err != nil {
-		return "", "", "", fmt.Errorf("failed to generate the pairing nonce: %w", err)
+		return nil, "", fmt.Errorf("failed to generate the pairing nonce: %w", err)
 	}
 
 	payload := &protocolv2.PairingNoncePayload{
@@ -158,10 +181,19 @@ func (p *PairingInvite) NewNonce() (nonce string, nonceMAC string, code string, 
 		Nonce:    base64.RawURLEncoding.EncodeToString(nonceBytes),
 		V:        protocolv2.PairingVersion,
 	}
+	sigPayload := protocolv2.NewPairingNonceSignaturePayload(p.payload.UserID, p.payload.SessionID, payload)
+	sig, err := anchor.sign(protocolv2.CanonicalPairingNonceSignatureMessage(&sigPayload))
+	if err != nil {
+		return nil, "", err
+	}
 	p.nonce = payload
 
-	mac := protocolv2.PairingNonceMAC(p.macKey, payload)
-	return payload.Nonce, base64.RawURLEncoding.EncodeToString(mac), protocolv2.PairingCode(p.macKey, payload), nil
+	return &PairingNonce{
+		Nonce:            payload.Nonce,
+		NonceMAC:         base64.RawURLEncoding.EncodeToString(protocolv2.PairingNonceMAC(p.macKey, payload)),
+		SignatureEs384:   sig.ES384,
+		SignatureMldsa87: sig.MLDSA87,
+	}, protocolv2.PairingCode(p.macKey, payload), nil
 }
 
 // Complete wraps the user's keys for the device and signs its attestation with the anchor, once the user confirmed that both screens show the same code
@@ -353,7 +385,13 @@ func (j *PairingJoin) Hello(keys devicekeys.DeviceKeys, credentialID string, dev
 }
 
 // VerifyNonce checks the existing client's nonce for this device's hello, and returns the code to show
-func (j *PairingJoin) VerifyNonce(nonce string, nonceMAC string) (string, error) {
+// The anchor public keys come from the server, so they must match the fingerprint pinned from the payload before their signatures count
+// The signatures cover this device's own hello MAC, so they prove the existing client chose the nonce after accepting this device's hello and not someone else's
+func (j *PairingJoin) VerifyNonce(nonce *PairingNonce, anchorEs384PublicKey string, anchorMldsa87PublicKey string) (string, error) {
+	if nonce == nil {
+		return "", errors.New("the nonce is missing")
+	}
+
 	j.lock.Lock()
 	defer j.lock.Unlock()
 
@@ -366,11 +404,11 @@ func (j *PairingJoin) VerifyNonce(nonce string, nonceMAC string) (string, error)
 
 	payload := &protocolv2.PairingNoncePayload{
 		HelloMAC: j.hello.MAC,
-		Nonce:    nonce,
+		Nonce:    nonce.Nonce,
 		V:        protocolv2.PairingVersion,
 	}
 
-	mac, err := utils.DecodeBase64URLCanonical(nonceMAC)
+	mac, err := utils.DecodeBase64URLCanonical(nonce.NonceMAC)
 	if err != nil {
 		return "", errors.New("the nonce MAC is not valid base64url")
 	}
@@ -378,6 +416,29 @@ func (j *PairingJoin) VerifyNonce(nonce string, nonceMAC string) (string, error)
 	err = protocolv2.VerifyPairingNonceMAC(j.macKey, payload, mac)
 	if err != nil {
 		return "", err
+	}
+
+	// Only trust the anchor public keys the server sent if they're the ones the payload pinned
+	anchorEs384Pub, mldsa87PubBytes, err := clientcore.ParseAnchorPubkeysFromWire(anchorEs384PublicKey, anchorMldsa87PublicKey)
+	if err != nil {
+		return "", fmt.Errorf("invalid anchor public key: %w", err)
+	}
+	fingerprint, err := protocolv2.AnchorFingerprint(anchorEs384Pub, mldsa87PubBytes)
+	if err != nil {
+		return "", fmt.Errorf("invalid anchor public key: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(fingerprint), []byte(j.payload.AnchorFingerprint)) != 1 {
+		return "", errors.New("the anchor public keys don't match the pairing payload")
+	}
+
+	sigEs, sigMl, err := clientcore.DecodeHybridSignatures(nonce.SignatureEs384, nonce.SignatureMldsa87)
+	if err != nil {
+		return "", fmt.Errorf("invalid nonce signature: %w", err)
+	}
+	sigPayload := protocolv2.NewPairingNonceSignaturePayload(j.payload.UserID, j.payload.SessionID, payload)
+	err = protocolv2.VerifyHybridPairingNonce(anchorEs384Pub, mldsa87PubBytes, &sigPayload, sigEs, sigMl)
+	if err != nil {
+		return "", fmt.Errorf("the nonce isn't signed by the pinned anchor: %w", err)
 	}
 
 	j.nonceVerified = true

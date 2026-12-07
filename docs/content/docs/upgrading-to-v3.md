@@ -1,6 +1,6 @@
 ---
 title: "Upgrading to v3"
-weight: 28
+weight: 29
 ---
 
 This page explains how to upgrade a Revaulter server, and the clients that use it, from v2 to v3.

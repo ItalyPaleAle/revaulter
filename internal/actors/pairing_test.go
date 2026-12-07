@@ -53,7 +53,7 @@ func openTestPairingSession(t *testing.T, pairing PairingClient, credentialID st
 	require.NoError(t, err)
 	_, err = pairing.Hello(t.Context(), p.SessionID, testPairingHello(credentialID), nil)
 	require.NoError(t, err)
-	p, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+	p, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac"})
 	require.NoError(t, err)
 
 	return p
@@ -98,17 +98,17 @@ func TestPairingActor(t *testing.T) {
 		require.ErrorIs(t, err, ErrPairingSessionState)
 
 		// An exact nonce retry leaves the session and its change signal alone
-		got, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+		got, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac"})
 		require.NoError(t, err)
 		assert.Equal(t, protocolv2.PairingStatusNonce, got.Status)
 		assert.Equal(t, "nonce", got.Nonce)
 		assert.Equal(t, "nonce-mac", got.NonceMAC)
-		retried, err := pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+		retried, err := pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac"})
 		require.NoError(t, err)
 		assert.Equal(t, got.ChangeSignal, retried.ChangeSignal)
-		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce-2", "nonce-mac")
+		_, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce-2", NonceMAC: "nonce-mac"})
 		require.ErrorIs(t, err, ErrPairingSessionState)
-		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac-2")
+		_, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac-2"})
 		require.ErrorIs(t, err, ErrPairingSessionState)
 
 		// Completing adds the credential and closes the session
@@ -139,7 +139,7 @@ func TestPairingActor(t *testing.T) {
 		p, err := pairing.Create(t.Context(), newTestPairingSessionID(t), "https://vault.example.com", protocolv2.PairingTTL, nil)
 		require.NoError(t, err)
 
-		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+		_, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac"})
 		require.ErrorIs(t, err, ErrPairingSessionState)
 		_, err = pairing.Complete(t.Context(), p.SessionID, testPairingCredential(userID, "device-skip"), nil)
 		require.ErrorIs(t, err, ErrPairingSessionState)
@@ -362,7 +362,7 @@ func TestPairingWaitForChange(t *testing.T) {
 		// The new device waits for the nonce
 		ch = waitAsync(p.SessionID, protocolv2.PairingStatusHello)
 		requireBlocked(t, ch)
-		_, err = pairing.Nonce(t.Context(), p.SessionID, "nonce", "nonce-mac")
+		_, err = pairing.Nonce(t.Context(), p.SessionID, PairingNonce{Nonce: "nonce", NonceMAC: "nonce-mac"})
 		require.NoError(t, err)
 		got = requireResult(t, ch)
 		require.NotNil(t, got)

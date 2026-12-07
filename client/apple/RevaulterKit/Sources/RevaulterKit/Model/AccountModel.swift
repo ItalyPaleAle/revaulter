@@ -94,6 +94,8 @@ public final class AccountModel: Identifiable {
     public var wantsUnlockPrompt = false
 
     @ObservationIgnored private var streamTask: Task<Void, Never>?
+    // Incremented whenever a stream starts or stops, so a stopped stream's late events are dropped
+    @ObservationIgnored private var streamGeneration = 0
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var pendingStreamUpdates: [String]?
     @ObservationIgnored private var openTasks: [String: Task<Void, Never>] = [:]
@@ -151,10 +153,14 @@ public final class AccountModel: Identifiable {
             }
         }
 
+        // Captured before the prompt, so a lock while it's on screen also cancels this unlock
+        let generation = unlockGeneration
         try await services.authenticator.authenticateIfNeeded(reason: String(localized: "Unlock \(title)"))
+        guard generation == unlockGeneration else {
+            throw RevaulterError(code: .locked, detail: "")
+        }
 
         let account = self.account
-        let generation = unlockGeneration
         let result: MobileUnlockResult
         do {
             result = try await Go.run(canceler: canceler) { canceler in
@@ -276,10 +282,16 @@ public final class AccountModel: Identifiable {
             return
         }
 
+        // Events from a stream that was stopped, or replaced by a newer one, are dropped
+        streamGeneration += 1
+        let generation = streamGeneration
         let account = self.account
         let handler = RequestStreamHandler { [weak self] json in
             Task { @MainActor in
-                self?.receiveStreamEvent(json)
+                guard let self, self.streamGeneration == generation else {
+                    return
+                }
+                self.receiveStreamEvent(json)
             }
         }
         streamTask = Task { [weak self] in
@@ -300,15 +312,23 @@ public final class AccountModel: Identifiable {
                         let listJSON = try await Go.run { canceler in
                             try Go.string { error in account.listRequestsJSON(canceler, error: error) }
                         }
-                        self?.finishInitialSync(listJSON: listJSON)
+                        if let self, self.streamGeneration == generation {
+                            self.finishInitialSync(listJSON: listJSON)
+                        }
                     } catch {
                         watchCanceler.cancel()
                         watchTask.cancel()
                         throw error
                     }
 
+                    // watchTask is unstructured, so cancelling this task doesn't reach it: stop its Go call explicitly, or the connection stays open
                     do {
-                        try await watchTask.value
+                        try await withTaskCancellationHandler {
+                            try await watchTask.value
+                        } onCancel: {
+                            watchCanceler.cancel()
+                            watchTask.cancel()
+                        }
                     } catch {
                         throw RevaulterError(error)
                     }
@@ -334,6 +354,7 @@ public final class AccountModel: Identifiable {
     }
 
     func stopStream() {
+        streamGeneration += 1
         streamTask?.cancel()
         streamTask = nil
         pendingStreamUpdates = nil
@@ -454,15 +475,47 @@ public final class AccountModel: Identifiable {
 
     // MARK: - Approving
 
-    /// False when the request has expired or failed its decryption or verification-code checks
+    /// Failures that opening the request again won't fix
+    private static let permanentOpenFailures: Set<RevaulterError.Code> = [.requestUndecryptable, .invalidVerificationCode, .requestMismatch]
+
+    /// True only once the request was decrypted and its verification code can be shown, and before it expires
+    /// Approving earlier would skip the code the user must compare, as the web app also requires
     public func canApprove(_ request: ListedRequest, at now: Date = Date()) -> Bool {
-        guard request.summary.expiresAt > now else {
+        guard request.summary.expiresAt > now, case .ready = openStates[request.id] else {
             return false
         }
-        if case .failed(let error) = openStates[request.id] {
-            return ![.requestUndecryptable, .invalidVerificationCode, .requestMismatch].contains(error.code)
-        }
         return true
+    }
+
+    /// True when every pending request finished opening and at least one can be approved
+    public func canApproveAll(at now: Date = Date()) -> Bool {
+        let pending = pendingRequests.filter { actionStates[$0.id]?.isDone != true }
+        for request in pending {
+            switch openStates[request.id] {
+            case .loading, nil:
+                return false
+            case .ready, .failed:
+                continue
+            }
+        }
+        return pending.contains { actionStates[$0.id]?.isWorking != true && canApprove($0, at: now) }
+    }
+
+    /// True when opening the request failed for a reason that may go away, such as a timeout
+    public func canRetryOpen(_ request: ListedRequest) -> Bool {
+        guard case .failed(let error) = openStates[request.id] else {
+            return false
+        }
+        return !Self.permanentOpenFailures.contains(error.code)
+    }
+
+    /// Fetches and decrypts a request again after a failure that may go away
+    public func retryOpen(_ request: ListedRequest) {
+        guard canRetryOpen(request) else {
+            return
+        }
+        openStates[request.id] = nil
+        open(request)
     }
 
     private func openAllRequests() {
@@ -557,21 +610,29 @@ public final class AccountModel: Identifiable {
             return
         }
         bulkActionError = nil
-        do throws(RevaulterError) {
-            if settings.requiresApprovalConfirmation {
+        if settings.requiresApprovalConfirmation {
+            do throws(RevaulterError) {
                 try await ApprovalGate.confirm(reason: String(localized: "Approve the request for \(request.summary.keyLabel)"))
-            }
-            try await performApprove(request)
-        } catch {
-            if !error.isCancellation {
-                actionStates[request.id] = .failed(error)
+            } catch {
+                if !error.isCancellation {
+                    actionStates[request.id] = .failed(error)
+                }
+                return
             }
         }
+        // performApprove records its own failures
+        try? await performApprove(request)
     }
 
     private func performApprove(_ request: ListedRequest) async throws(RevaulterError) {
         actionStates[request.id] = .approving
-        let opened = try await opened(request)
+        let opened: OpenedRequest
+        do {
+            opened = try await self.opened(request)
+        } catch {
+            settle(request, after: error)
+            throw error
+        }
         // Approve what's listed now, which the Go core checks against what it decrypted
         let current = requests.first { $0.id == request.id }?.json ?? request.json
         let account = self.account
@@ -580,10 +641,19 @@ public final class AccountModel: Identifiable {
                 try account.approve(current, request: opened.pending, canceler: canceler)
             }
         } catch {
-            actionStates[request.id] = .failed(error)
+            settle(request, after: error)
             throw error
         }
         finish(request, with: .approved)
+    }
+
+    /// Ends an approval or decline that failed: a cancellation clears it, so the request can be acted on again without an error, and anything else is shown
+    private func settle(_ request: ListedRequest, after error: RevaulterError) {
+        // Locking or a stream update may have cleared the state already
+        guard actionStates[request.id]?.isWorking == true else {
+            return
+        }
+        actionStates[request.id] = error.isCancellation ? nil : .failed(error)
     }
 
     public func decline(_ request: ListedRequest) async {
@@ -600,7 +670,7 @@ public final class AccountModel: Identifiable {
             }
             finish(request, with: .declined)
         } catch {
-            actionStates[request.id] = .failed(error)
+            settle(request, after: error)
         }
     }
 
@@ -813,6 +883,15 @@ public final class AccountModel: Identifiable {
         let account = self.account
         return try await Go.run { canceler in
             try Go.decode(SigningKeyDetail.self) { error in account.getSigningKeyJSON(id, canceler: canceler, error: error) }
+        }
+    }
+
+    /// Derives a signing key's public forms on this device, without contacting the server
+    /// Show these rather than the server's copy, which a compromised server could replace with its own key
+    public func signingPublicKey(label: String, algorithm: String) async throws(RevaulterError) -> DerivedSigningKey {
+        let account = self.account
+        return try await Go.run { _ in
+            try Go.decode(DerivedSigningKey.self) { error in account.signingPublicKeyJSON(label, algorithm: algorithm, error: error) }
         }
     }
 

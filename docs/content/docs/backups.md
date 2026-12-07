@@ -1,6 +1,6 @@
 ---
 title: "Backups"
-weight: 29
+weight: 30
 ---
 
 Revaulter's database is critical state and must be backed up.

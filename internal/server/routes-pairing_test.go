@@ -110,8 +110,8 @@ func (pt *pairingTest) sendHello(t *testing.T, hello protocolv2.PairingHello) (i
 	return doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/hello", protocolv2.PairingHelloRequest{UserID: pt.userID, SessionID: pt.sessionID, Hello: hello}, nil)
 }
 
-// sendNonce sends a nonce for the accepted hello as the existing client and returns the status and the comparison code
-func (pt *pairingTest) sendNonce(t *testing.T, hello protocolv2.PairingHello) (int, string) {
+// nonceRequest builds a nonce for hello as the existing client, MAC'd and signed by the given anchor, and returns it with the comparison code
+func (pt *pairingTest) nonceRequest(t *testing.T, hello protocolv2.PairingHello, anchor *testAnchorKeyPair) (protocolv2.PairingNonceRequest, string) {
 	t.Helper()
 
 	nonce := make([]byte, protocolv2.PairingNonceSize)
@@ -122,14 +122,26 @@ func (pt *pairingTest) sendNonce(t *testing.T, hello protocolv2.PairingHello) (i
 		Nonce:    base64.RawURLEncoding.EncodeToString(nonce),
 		V:        protocolv2.PairingVersion,
 	}
+	sigPayload := protocolv2.NewPairingNonceSignaturePayload(pt.userID, pt.sessionID, &payload)
+	sigEs, sigMl := signHybridMessage(t, anchor, protocolv2.CanonicalPairingNonceSignatureMessage(&sigPayload))
 
-	status, _ := doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/nonce", protocolv2.PairingNonceRequest{
-		SessionID: pt.sessionID,
-		Nonce:     payload.Nonce,
-		NonceMAC:  base64.RawURLEncoding.EncodeToString(protocolv2.PairingNonceMAC(pt.macKey, &payload)),
-	}, withCookie(pt.cookie))
+	return protocolv2.PairingNonceRequest{
+		SessionID:        pt.sessionID,
+		Nonce:            payload.Nonce,
+		NonceMAC:         base64.RawURLEncoding.EncodeToString(protocolv2.PairingNonceMAC(pt.macKey, &payload)),
+		SignatureEs384:   sigEs,
+		SignatureMldsa87: sigMl,
+	}, protocolv2.PairingCode(pt.macKey, &payload)
+}
 
-	return status, protocolv2.PairingCode(pt.macKey, &payload)
+// sendNonce sends a nonce for the accepted hello as the existing client and returns the status and the comparison code
+func (pt *pairingTest) sendNonce(t *testing.T, hello protocolv2.PairingHello) (int, string) {
+	t.Helper()
+
+	req, code := pt.nonceRequest(t, hello, pt.anchor)
+	status, _ := doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/nonce", req, withCookie(pt.cookie))
+
+	return status, code
 }
 
 // completeRequest builds a valid completion for device, and mutate can change the attestation payload before signing
@@ -255,6 +267,17 @@ func TestServerV2PairingFlow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, clientCode, protocolv2.PairingCode(pt.macKey, &noncePayload))
 
+	// The device also gets the user's anchor public keys and the anchor's signatures over the nonce
+	assert.Equal(t, pt.anchor.Es384JWKBody, out["anchorEs384PublicKey"])
+	assert.Equal(t, pt.anchor.Mldsa87PubBase64, out["anchorMldsa87PublicKey"])
+	nonceSigEs, _ := out["nonceSignatureEs384"].(string)
+	nonceSigMl, _ := out["nonceSignatureMldsa87"].(string)
+	sigEs, sigMl, err := parseHybridSignatures(nonceSigEs, nonceSigMl)
+	require.NoError(t, err)
+	sigPayload := protocolv2.NewPairingNonceSignaturePayload(pt.userID, pt.sessionID, &noncePayload)
+	err = protocolv2.VerifyHybridPairingNonce(&pt.anchor.Es384Priv.PublicKey, pt.anchor.Mldsa87PubBytes, &sigPayload, sigEs, sigMl)
+	require.NoError(t, err)
+
 	// Existing client completes the pairing
 	completeReq := pt.completeRequest(t, pt.device, nil)
 	status, out = pt.complete(t, completeReq)
@@ -301,6 +324,50 @@ func TestServerV2PairingFlow(t *testing.T) {
 	rows := auditByType(t, pt.srv, pt.userID, db.AuditAuthPairingComplete)
 	require.NotNil(t, rows[0].CredentialID)
 	assert.Equal(t, pt.device.credentialID, *rows[0].CredentialID)
+}
+
+func TestServerV2PairingNonceSignature(t *testing.T) {
+	pt := newPairingTest(t, "v2-pairing-nonce-sig.db")
+	pt.create(t)
+	hello := pt.hello(t, pt.device)
+	status, out := pt.sendHello(t, hello)
+	require.Equal(t, http.StatusOK, status, out)
+
+	sendNonce := func(req protocolv2.PairingNonceRequest) int {
+		status, _ := doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/nonce", req, withCookie(pt.cookie))
+		return status
+	}
+
+	// Signatures are required
+	req, _ := pt.nonceRequest(t, hello, pt.anchor)
+	req.SignatureEs384 = ""
+	req.SignatureMldsa87 = ""
+	require.Equal(t, http.StatusBadRequest, sendNonce(req))
+
+	// Another anchor's signatures are rejected
+	req, _ = pt.nonceRequest(t, hello, newTestAnchorKeyPair(t))
+	require.Equal(t, http.StatusBadRequest, sendNonce(req))
+
+	// A nonce signed for another hello is rejected, since the server builds the payload from the stored hello
+	other := pt.hello(t, newTestDeviceKeys(t))
+	req, _ = pt.nonceRequest(t, other, pt.anchor)
+	require.Equal(t, http.StatusBadRequest, sendNonce(req))
+
+	// Signatures over a different nonce are rejected
+	req, _ = pt.nonceRequest(t, hello, pt.anchor)
+	otherReq, _ := pt.nonceRequest(t, hello, pt.anchor)
+	req.SignatureEs384 = otherReq.SignatureEs384
+	req.SignatureMldsa87 = otherReq.SignatureMldsa87
+	require.Equal(t, http.StatusBadRequest, sendNonce(req))
+
+	// None of these moved the session on
+	status, out = pt.deviceStatus(t, pt.sessionID)
+	require.Equal(t, http.StatusOK, status, out)
+	assert.Equal(t, protocolv2.PairingStatusHello, out["status"])
+
+	// The right anchor's signatures over the stored hello work
+	req, _ = pt.nonceRequest(t, hello, pt.anchor)
+	require.Equal(t, http.StatusOK, sendNonce(req))
 }
 
 func TestServerV2PairingStepOrder(t *testing.T) {
@@ -608,16 +675,13 @@ func TestServerV2PairingOtherUsersSession(t *testing.T) {
 
 	// Bob can't see or drive Alice's session
 	bobCookie, _ := seedV2SessionCookie(t, pt.srv, "user-bob", "Bob")
-	_ = seedV2AnchorForUser(t, pt.srv, "user-bob")
+	bobAnchor := seedV2AnchorForUser(t, pt.srv, "user-bob")
 
 	status, _ = doV2JSON(t, pt.client, http.MethodGet, "/v2/auth/pairing/"+pt.sessionID, nil, withCookie(bobCookie))
 	require.Equal(t, http.StatusNotFound, status)
 
-	status, _ = doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/nonce", protocolv2.PairingNonceRequest{
-		SessionID: pt.sessionID,
-		Nonce:     base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.PairingNonceSize)),
-		NonceMAC:  base64.RawURLEncoding.EncodeToString(make([]byte, protocolv2.PairingMACSize)),
-	}, withCookie(bobCookie))
+	bobNonce, _ := pt.nonceRequest(t, hello, bobAnchor)
+	status, _ = doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/nonce", bobNonce, withCookie(bobCookie))
 	require.Equal(t, http.StatusNotFound, status)
 
 	status, _ = doV2JSON(t, pt.client, http.MethodPost, "/v2/auth/pairing/complete", pt.completeRequest(t, pt.device, nil), withCookie(bobCookie))

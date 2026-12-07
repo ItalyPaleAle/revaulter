@@ -1,10 +1,8 @@
 <script lang="ts">
-import { formatDistanceToNowStrict } from 'date-fns'
-
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import TextField from '$components/TextField.svelte'
-
+import { formatRelativeTimestamp } from '$lib/relative-time'
 import type { V2CredentialItem } from '$lib/v2-types'
 
 interface Props {
@@ -56,19 +54,6 @@ async function handleAddPasskey() {
     addPasskeyName = ''
     showAddPasskey = false
 }
-
-function formatTimestamp(value: number | string): string {
-    if (!value) {
-        return 'Never'
-    }
-
-    const date = typeof value === 'string' ? new Date(value) : new Date(value * 1000)
-    if (Number.isNaN(date.getTime())) {
-        return 'Never'
-    }
-
-    return formatDistanceToNowStrict(date, { addSuffix: true })
-}
 </script>
 
 {#snippet credentialRow(cred: V2CredentialItem, kind: 'passkey' | 'device', canDelete: boolean)}
@@ -96,9 +81,9 @@ function formatTimestamp(value: number | string): string {
                 </div>
                 <div class="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
                     {#if kind === 'device'}
-                        Device · Paired {formatTimestamp(cred.createdAt)} · Last used {formatTimestamp(cred.lastUsedAt)}
+                        Device · Paired {formatRelativeTimestamp(cred.createdAt)} · Last used {formatRelativeTimestamp(cred.lastUsedAt)}
                     {:else}
-                        Passkey · Created {formatTimestamp(cred.createdAt)} · Last used {formatTimestamp(cred.lastUsedAt)}
+                        Passkey · Created {formatRelativeTimestamp(cred.createdAt)} · Last used {formatRelativeTimestamp(cred.lastUsedAt)}
                     {/if}
                 </div>
                 {#if cred.wrappedKeyStale}

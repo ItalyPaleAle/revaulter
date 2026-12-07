@@ -26,7 +26,7 @@ struct PasswordSettingsView: View {
                 Text("With a password, unlocking needs it in addition to \(biometryName) or a passkey. The server never sees it.")
             }
 
-            Section(isOn ? "Change password" : "Turn on password") {
+            Section {
                 SecureField("New password", text: $newPassword)
                     .textContentType(.newPassword)
                 SecureField("Confirm password", text: $confirmPassword)
@@ -37,6 +37,10 @@ struct PasswordSettingsView: View {
                     }
                 }
                 .disabled(!devicesLoaded || isWorking || newPassword.isEmpty || newPassword != confirmPassword)
+            } header: {
+                Text(isOn ? "Change password" : "Turn on password")
+            } footer: {
+                Text("Your passkeys keep their current password until you sign in with each of them in the web app and change it there. If your password may have leaked, do that with every passkey.")
             }
 
             if isLoadingDevices {
@@ -74,7 +78,7 @@ struct PasswordSettingsView: View {
                 } header: {
                     Text("Also update these devices")
                 } footer: {
-                    Text("Devices you don't update keep unlocking with the old password. Passkeys are updated when you next unlock with them in the web app.")
+                    Text("Devices you don't update keep unlocking with the old password.")
                 }
             }
 
@@ -160,7 +164,9 @@ struct PasswordSettingsView: View {
             newPassword = ""
             confirmPassword = ""
             var message = password.isEmpty ? String(localized: "Password turned off.") : String(localized: "Password saved.")
-            if !outcome.skipped.isEmpty {
+            if outcome.skipped.count == 1 {
+                message += " " + String(localized: "1 device wasn't updated.")
+            } else if outcome.skipped.count > 1 {
                 message += " " + String(localized: "\(outcome.skipped.count) devices weren't updated.")
             }
             result = message

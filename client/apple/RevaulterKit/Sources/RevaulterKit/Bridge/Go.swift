@@ -44,6 +44,12 @@ enum Go {
         }
     }
 
+    /// Signing algorithms a signing key can be derived for, taken from the Go core so the list always matches what it accepts
+    static let signingAlgorithms: [String] = {
+        // The core always returns a valid JSON array; the fallback only guards against a broken build
+        (try? JSONCoding.decode([String].self, from: MobileSigningAlgorithmsJSON())) ?? ["ES256"]
+    }()
+
     /// Runs a fast, non-blocking façade call on a background thread
     static func detached(_ body: @escaping @Sendable () -> Void) {
         queue.async(execute: body)

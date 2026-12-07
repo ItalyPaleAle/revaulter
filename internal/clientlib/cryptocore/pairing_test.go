@@ -54,6 +54,23 @@ func newPairingTest(t *testing.T) *pairingTest {
 	}
 }
 
+// anchorWire returns the anchor's public keys in the form the server relays them to the device
+func anchorWire(t *testing.T, anchor *Anchor) (string, string) {
+	t.Helper()
+
+	jwk, err := anchor.ES384PublicJWK()
+	require.NoError(t, err)
+	return jwk.CanonicalBody(), b64(anchor.MLDSA87PublicKey())
+}
+
+// verifyNonce checks a nonce on the device with the test's anchor public keys, as the server relays them
+func (pt *pairingTest) verifyNonce(t *testing.T, nonce *PairingNonce) (string, error) {
+	t.Helper()
+
+	es384, mldsa87 := anchorWire(t, pt.keys.Anchor)
+	return pt.join.VerifyNonce(relay(t, nonce), es384, mldsa87)
+}
+
 // relay sends a value through JSON, as the server stores and returns it
 func relay[T any](t *testing.T, in *T) *T {
 	t.Helper()
@@ -89,11 +106,11 @@ func TestPairing(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, hello, pt.invite.Hello())
 
-			nonce, nonceMAC, inviteCode, err := pt.invite.NewNonce()
+			nonce, inviteCode, err := pt.invite.NewNonce(pt.keys.Anchor)
 			require.NoError(t, err)
 
 			// The device checks the nonce, and both screens show the same code
-			deviceCode, err := pt.join.VerifyNonce(nonce, nonceMAC)
+			deviceCode, err := pt.verifyNonce(t, nonce)
 			require.NoError(t, err)
 			assert.Equal(t, inviteCode, deviceCode)
 			assert.Len(t, deviceCode, 6)
@@ -212,33 +229,107 @@ func TestPairingTampering(t *testing.T) {
 	t.Run("nonce", func(t *testing.T) {
 		pt := newPairingTest(t)
 
-		_, err := pt.join.VerifyNonce(b64(randomBytes(t, protocolv2.PairingNonceSize)), b64(randomBytes(t, protocolv2.PairingMACSize)))
+		_, err := pt.verifyNonce(t, &PairingNonce{Nonce: b64(randomBytes(t, protocolv2.PairingNonceSize)), NonceMAC: b64(randomBytes(t, protocolv2.PairingMACSize))})
 		require.ErrorContains(t, err, "no hello")
 
 		hello, err := pt.join.Hello(pt.device, pt.credential, "Test iPhone")
 		require.NoError(t, err)
 
-		_, _, _, err = pt.invite.NewNonce()
+		_, _, err = pt.invite.NewNonce(pt.keys.Anchor)
 		require.ErrorContains(t, err, "no hello")
 
 		err = pt.invite.AcceptHello(hello)
 		require.NoError(t, err)
-		nonce, nonceMAC, code, err := pt.invite.NewNonce()
+
+		// Only the anchor the payload pins can sign the nonce
+		otherAnchor, err := GenerateAnchor()
+		require.NoError(t, err)
+		_, _, err = pt.invite.NewNonce(otherAnchor)
+		require.ErrorContains(t, err, "doesn't match")
+
+		nonce, code, err := pt.invite.NewNonce(pt.keys.Anchor)
 		require.NoError(t, err)
 
-		_, _, _, err = pt.invite.NewNonce()
+		_, _, err = pt.invite.NewNonce(pt.keys.Anchor)
 		require.Error(t, err)
 
-		_, err = pt.join.VerifyNonce(flipByte(t, nonce, 0), nonceMAC)
+		tampered := *nonce
+		tampered.Nonce = flipByte(t, nonce.Nonce, 0)
+		_, err = pt.verifyNonce(t, &tampered)
 		require.ErrorContains(t, err, "MAC")
-		_, err = pt.join.VerifyNonce(nonce, flipByte(t, nonceMAC, 0))
+		tampered = *nonce
+		tampered.NonceMAC = flipByte(t, nonce.NonceMAC, 0)
+		_, err = pt.verifyNonce(t, &tampered)
 		require.ErrorContains(t, err, "MAC")
-		_, err = pt.join.VerifyNonce(nonce, nonceMAC+"=")
+		tampered = *nonce
+		tampered.NonceMAC += "="
+		_, err = pt.verifyNonce(t, &tampered)
 		require.Error(t, err)
+		tampered = *nonce
+		tampered.SignatureEs384 = flipByte(t, nonce.SignatureEs384, 0)
+		_, err = pt.verifyNonce(t, &tampered)
+		require.ErrorContains(t, err, "pinned anchor")
+		tampered = *nonce
+		tampered.SignatureMldsa87 = flipByte(t, nonce.SignatureMldsa87, 0)
+		_, err = pt.verifyNonce(t, &tampered)
+		require.ErrorContains(t, err, "pinned anchor")
+		tampered = *nonce
+		tampered.SignatureMldsa87 = ""
+		_, err = pt.verifyNonce(t, &tampered)
+		require.ErrorContains(t, err, "signature")
 
-		got, err := pt.join.VerifyNonce(nonce, nonceMAC)
+		// Anchor public keys that don't match the pinned fingerprint are rejected, even with valid signatures from that anchor
+		otherES384, otherMLDSA87 := anchorWire(t, otherAnchor)
+		_, err = pt.join.VerifyNonce(nonce, otherES384, otherMLDSA87)
+		require.ErrorContains(t, err, "don't match")
+		_, err = pt.join.VerifyNonce(nonce, "", "")
+		require.ErrorContains(t, err, "anchor public key")
+
+		got, err := pt.verifyNonce(t, nonce)
 		require.NoError(t, err)
 		assert.Equal(t, code, got)
+	})
+
+	t.Run("relay that knows the payload secret", func(t *testing.T) {
+		pt := newPairingTest(t)
+
+		// The device sends its hello, which the relay keeps
+		_, err := pt.join.Hello(pt.device, pt.credential, "Test iPhone")
+		require.NoError(t, err)
+
+		// The relay learned the secret from the payload, so it answers the existing client with a hello for its own device keys
+		attacker, err := NewPairingJoin(pt.invite.Payload().String())
+		require.NoError(t, err)
+		attackerDevice, attackerCredential := newTestDevice(t)
+		attackerHello, err := attacker.Hello(attackerDevice, attackerCredential, "Test iPhone")
+		require.NoError(t, err)
+		err = pt.invite.AcceptHello(relay(t, attackerHello))
+		require.NoError(t, err)
+
+		// The existing client signs a nonce for the relay's hello
+		nonce, inviteCode, err := pt.invite.NewNonce(pt.keys.Anchor)
+		require.NoError(t, err)
+
+		// Passing that nonce on fails on the device, since the signature covers another hello
+		_, err = pt.verifyNonce(t, nonce)
+		require.Error(t, err)
+
+		// With the secret, the relay can MAC any nonce it picks for the device's hello, but can't sign it
+		// Without a signature check, trying nonces until the device's code matches inviteCode would take about a million MACs
+		forged := *nonce
+		forged.Nonce = b64(randomBytes(t, protocolv2.PairingNonceSize))
+		macKey, err := pt.invite.Payload().MACKey()
+		require.NoError(t, err)
+		deviceHelloMAC := pt.join.hello.MAC
+		forged.NonceMAC = b64(protocolv2.PairingNonceMAC(macKey, &protocolv2.PairingNoncePayload{
+			HelloMAC: deviceHelloMAC,
+			Nonce:    forged.Nonce,
+			V:        protocolv2.PairingVersion,
+		}))
+		_, err = pt.verifyNonce(t, &forged)
+		require.ErrorContains(t, err, "pinned anchor")
+		assert.False(t, pt.join.NonceVerified())
+		assert.NotEmpty(t, inviteCode)
 	})
 
 	t.Run("code changes with the nonce", func(t *testing.T) {

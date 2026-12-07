@@ -175,4 +175,35 @@ struct DeviceKeysTests {
             #expect(RevaulterError(error).isCancellation)
         }
     }
+
+    @Test func authenticatorDropsPromptsThatFinishAfterInvalidate() async throws {
+        final class Box: @unchecked Sendable {
+            var authenticator: DeviceAuthenticator?
+        }
+
+        // Each prompt is interrupted by a lock, then completes as if the user authenticated anyway
+        let box = Box()
+        let authenticator = DeviceAuthenticator(
+            requiresUserPresence: true,
+            evaluateAsync: { _, _ in box.authenticator?.invalidate() },
+            evaluateSync: { _, _ in box.authenticator?.invalidate() }
+        )
+        box.authenticator = authenticator
+
+        do throws(RevaulterError) {
+            try await authenticator.authenticate(reason: "Unlock")
+            Issue.record("expected cancellation")
+        } catch {
+            #expect(error.isCancellation)
+        }
+        #expect(!authenticator.isFresh)
+
+        do {
+            _ = try authenticator.contextForKeyOperation(reason: "Sign")
+            Issue.record("expected cancellation")
+        } catch {
+            #expect(RevaulterError(error).isCancellation)
+        }
+        #expect(!authenticator.isFresh)
+    }
 }

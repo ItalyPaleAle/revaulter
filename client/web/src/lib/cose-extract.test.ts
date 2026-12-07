@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { extractCredentialPublicKeyCose } from '$lib/cose-extract'
 import { bytesToBase64Url } from '$lib/utils'
 
-// Shared cross-language fixture: the same raw COSE bytes must hash to the same base64url digest on the browser (this file) and in pkg/protocolv2/credential_pubkey_test.go
+// Shared cross-language fixture: the same raw COSE bytes must hash to the same base64url digest on the browser (this file) and in internal/protocolv2/credential_pubkey_test.go
 // If these constants change they must change in both places together
 // cose_es256_hex is a hand-encoded ES256 (kty=EC2, alg=-7, crv=P-256) COSE key with x=32*0xAA and y=32*0xBB
 const COSE_ES256_HEX =

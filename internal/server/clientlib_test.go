@@ -1602,14 +1602,20 @@ func TestClientLibMobile(t *testing.T) {
 	require.NoError(t, err)
 	err = invite.AcceptHello(res.Hello)
 	require.NoError(t, err)
-	nonce, nonceMAC, webCode, err := invite.NewNonce()
+	keys := u.keys(t)
+	defer keys.Destroy()
+	nonce, webCode, err := invite.NewNonce(keys.Anchor)
 	require.NoError(t, err)
-	err = web.PairingNonce(ctx, &protocolv2.PairingNonceRequest{SessionID: created.SessionID, Nonce: nonce, NonceMAC: nonceMAC})
+	err = web.PairingNonce(ctx, &protocolv2.PairingNonceRequest{
+		SessionID:        created.SessionID,
+		Nonce:            nonce.Nonce,
+		NonceMAC:         nonce.NonceMAC,
+		SignatureEs384:   nonce.SignatureEs384,
+		SignatureMldsa87: nonce.SignatureMldsa87,
+	})
 	require.NoError(t, err)
 	info, err := web.Session(ctx)
 	require.NoError(t, err)
-	keys := u.keys(t)
-	defer keys.Destroy()
 	complete, err := invite.Complete(keys, "Alice's iPhone", password, testClientLibArgon2idCost, info.CredentialWrappedKeyEpoch, time.Now())
 	require.NoError(t, err)
 	_, err = web.PairingComplete(ctx, complete)

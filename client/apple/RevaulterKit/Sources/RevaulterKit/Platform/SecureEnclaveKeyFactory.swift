@@ -66,8 +66,18 @@ final class SecureEnclaveKeyFactory: NSObject, MobileKeyFactoryProtocol, @unchec
         // Secure Enclave keys made with CryptoKit aren't stored in the Keychain
         // Each of their handles is the key encrypted by the Secure Enclave, so dropping it with the account state deletes the key
         // The P-384 keys are Keychain items, which must be removed explicitly
-        try keychain.remove(decoded.signES384.key)
-        try keychain.remove(decoded.kaP384.key)
+        // Try both even if the first fails, so one failure doesn't leave the other key behind
+        var firstError: (any Error)?
+        for name in [decoded.signES384.key, decoded.kaP384.key] {
+            do {
+                try keychain.remove(name)
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+        if let firstError {
+            throw firstError
+        }
     }
 
     /// Keys are usable only on this device, while a passcode is set, after the user authenticates

@@ -268,6 +268,8 @@ export async function v2UpdateWrappedKey(args: {
     devices?: V2DeviceWrappedKeyUpdate[]
     // Rejects the update if another client changed the password since this one read the epoch
     expectedWrappedKeyEpoch?: number
+    // Rejects the update if a device was paired or removed since this one listed them, since pairing doesn't change the epoch
+    expectedDeviceCredentialIds?: string[]
 }) {
     const res = await Request<{ ok: boolean }>('/v2/auth/update-wrapped-key', {
         postData: args,

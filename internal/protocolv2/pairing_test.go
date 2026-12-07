@@ -1,6 +1,9 @@
 package protocolv2
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -343,6 +346,70 @@ func TestPairingNonceAndCode(t *testing.T) {
 		otherHello.HelloMAC = b64(make([]byte, PairingMACSize))
 		differs := PairingCode(macKey, &otherNonce) != code || PairingCode(macKey, &otherHello) != code
 		require.True(t, differs)
+	})
+}
+
+func TestPairingNonceSignature(t *testing.T) {
+	payload := testPairingPayload(t)
+	hello, _ := testPairingHello(t, payload, newTestDevice(t))
+	nonce := &PairingNoncePayload{
+		HelloMAC: hello.MAC,
+		Nonce:    randomB64(t, PairingNonceSize),
+		V:        PairingVersion,
+	}
+
+	esPriv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	mlPub := mlPriv.PublicKey().Bytes()
+
+	sigPayload := NewPairingNonceSignaturePayload(payload.UserID, payload.SessionID, nonce)
+	msg := CanonicalPairingNonceSignatureMessage(&sigPayload)
+	sigEs := signES384Raw(t, esPriv, msg)
+	sigMl := signMLDSA87(t, mlPriv, msg)
+
+	t.Run("valid signatures", func(t *testing.T) {
+		require.True(t, strings.HasPrefix(string(msg), PairingNonceSignaturePrefix))
+		err := VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &sigPayload, sigEs, sigMl)
+		require.NoError(t, err)
+	})
+
+	// Every field is bound, so a signature can't be moved to another session, hello, or nonce
+	mutations := map[string]func(p *PairingNonceSignaturePayload){
+		"user":    func(p *PairingNonceSignaturePayload) { p.UserID = "someone-else" },
+		"session": func(p *PairingNonceSignaturePayload) { p.SessionID = randomB64(t, PairingSessionIDSize) },
+		"hello":   func(p *PairingNonceSignaturePayload) { p.HelloMAC = randomB64(t, PairingMACSize) },
+		"nonce":   func(p *PairingNonceSignaturePayload) { p.Nonce = randomB64(t, PairingNonceSize) },
+	}
+	for name, mutate := range mutations {
+		t.Run("other "+name, func(t *testing.T) {
+			other := sigPayload
+			mutate(&other)
+			err := VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &other, sigEs, sigMl)
+			require.Error(t, err)
+		})
+	}
+
+	t.Run("one leg missing", func(t *testing.T) {
+		err := VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &sigPayload, sigEs, make([]byte, len(sigMl)))
+		require.ErrorContains(t, err, "ML-DSA-87")
+		err = VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &sigPayload, make([]byte, len(sigEs)), sigMl)
+		require.ErrorContains(t, err, "ES384")
+	})
+
+	t.Run("wrong version", func(t *testing.T) {
+		other := sigPayload
+		other.V = 2
+		err := VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &other, sigEs, sigMl)
+		require.ErrorContains(t, err, "unsupported pairing version")
+	})
+
+	t.Run("injected line", func(t *testing.T) {
+		other := sigPayload
+		other.UserID = "user\nv=1"
+		err := VerifyHybridPairingNonce(&esPriv.PublicKey, mlPub, &other, sigEs, sigMl)
+		require.Error(t, err)
 	})
 }
 

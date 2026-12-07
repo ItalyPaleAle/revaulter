@@ -235,12 +235,12 @@ private struct CredentialRow: View {
             return String(localized: "Passkey · added \(added)")
         }
         if isThisDevice {
-            return String(localized: "This device · Secure Enclave")
+            return String(localized: "This device")
         }
         if let lastUsed = credential.lastUsedAt, lastUsed > 0 {
             let used = Date(timeIntervalSince1970: TimeInterval(lastUsed)).relative(to: Date())
-            return String(localized: "Secure Enclave · used \(used)")
+            return String(localized: "Device · used \(used)")
         }
-        return String(localized: "Secure Enclave · added \(added)")
+        return String(localized: "Device · added \(added)")
     }
 }

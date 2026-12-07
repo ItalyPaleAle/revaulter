@@ -282,6 +282,7 @@ func (s *Server) RouteV2PairingGet(c *gin.Context) {
 
 // RouteV2PairingNonce is the handler for POST /v2/auth/pairing/nonce
 // Only the new device, which has the payload secret, can verify the nonce MAC
+// The server checks the anchor signatures over the nonce, and relays them to the device with the user's anchor public keys
 func (s *Server) RouteV2PairingNonce(c *gin.Context) {
 	userID := c.GetString(contextKeyUserID)
 	if userID == "" {
@@ -307,8 +308,19 @@ func (s *Server) RouteV2PairingNonce(c *gin.Context) {
 		AbortWithErrorJSON(c, NewResponseError(http.StatusBadRequest, "Invalid nonceMac"))
 		return
 	}
+	sigEs, sigMl, err := parseHybridSignatures(req.SignatureEs384, req.SignatureMldsa87)
+	if err != nil {
+		AbortWithErrorJSON(c, NewResponseErrorf(http.StatusBadRequest, "invalid signature: %v", err))
+		return
+	}
 
-	_, err = s.actors.Pairing(userID).Nonce(c.Request.Context(), req.SessionID, req.Nonce, req.NonceMAC)
+	nonce, err := s.verifyPairingNonce(c, userID, &req, sigEs, sigMl)
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	_, err = s.actors.Pairing(userID).Nonce(c.Request.Context(), req.SessionID, nonce)
 	err = pairingResponseError(err, "Pairing session is not waiting for a nonce")
 	if err != nil {
 		AbortWithErrorJSON(c, err)
@@ -318,6 +330,53 @@ func (s *Server) RouteV2PairingNonce(c *gin.Context) {
 	c.JSON(http.StatusOK, v2AuthOKResponse{
 		OK: true,
 	})
+}
+
+// verifyPairingNonce checks the anchor signatures over the nonce of the hello the session stores, and returns what the actor stores
+// The device verifies the same signatures against the anchor it pinned, so this check only rejects a broken client early
+func (s *Server) verifyPairingNonce(c *gin.Context, userID string, req *protocolv2.PairingNonceRequest, sigEs []byte, sigMl []byte) (actors.PairingNonce, error) {
+	p, err := s.getOwnPairingSession(c, userID, req.SessionID)
+	if err != nil {
+		return actors.PairingNonce{}, err
+	}
+
+	// The actor re-checks the status, but the signatures can only be verified once there's a hello
+	if p.Hello == nil {
+		return actors.PairingNonce{}, NewResponseError(http.StatusConflict, "Pairing session is not waiting for a nonce")
+	}
+
+	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
+	if err != nil {
+		return actors.PairingNonce{}, err
+	}
+	if user == nil {
+		return actors.PairingNonce{}, NewResponseError(http.StatusNotFound, "User not found")
+	}
+
+	anchorEs384Pub, mldsa87PubBytes, err := parseAnchorPubkeys(user.AnchorEs384PublicKey, user.AnchorMldsa87PublicKey)
+	if err != nil {
+		return actors.PairingNonce{}, NewResponseErrorf(http.StatusInternalServerError, "stored anchor public key is invalid: %v", err)
+	}
+
+	payload := protocolv2.NewPairingNonceSignaturePayload(userID, req.SessionID, &protocolv2.PairingNoncePayload{
+		HelloMAC: p.Hello.MAC,
+		Nonce:    req.Nonce,
+		V:        protocolv2.PairingVersion,
+	})
+
+	err = protocolv2.VerifyHybridPairingNonce(anchorEs384Pub, mldsa87PubBytes, &payload, sigEs, sigMl)
+	if err != nil {
+		return actors.PairingNonce{}, NewResponseErrorf(http.StatusBadRequest, "nonce signature verification failed: %v", err)
+	}
+
+	return actors.PairingNonce{
+		Nonce:                  req.Nonce,
+		NonceMAC:               req.NonceMAC,
+		SignatureEs384:         req.SignatureEs384,
+		SignatureMldsa87:       req.SignatureMldsa87,
+		AnchorEs384PublicKey:   user.AnchorEs384PublicKey,
+		AnchorMldsa87PublicKey: user.AnchorMldsa87PublicKey,
+	}, nil
 }
 
 // RouteV2PairingDeviceStatus is the handler for POST /v2/auth/pairing/device-status
@@ -359,10 +418,14 @@ func (s *Server) RouteV2PairingDeviceStatus(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, protocolv2.PairingDeviceStatusResponse{
-		Status:    p.ReportedStatus(time.Now()),
-		ExpiresAt: p.ExpiresAt.Unix(),
-		Nonce:     p.Nonce,
-		NonceMAC:  p.NonceMAC,
+		Status:                 p.ReportedStatus(time.Now()),
+		ExpiresAt:              p.ExpiresAt.Unix(),
+		Nonce:                  p.Nonce,
+		NonceMAC:               p.NonceMAC,
+		NonceSignatureEs384:    p.NonceSignatureEs384,
+		NonceSignatureMldsa87:  p.NonceSignatureMldsa87,
+		AnchorEs384PublicKey:   p.AnchorEs384PublicKey,
+		AnchorMldsa87PublicKey: p.AnchorMldsa87PublicKey,
 	})
 }
 
