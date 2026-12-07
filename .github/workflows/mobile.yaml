@@ -6,31 +6,65 @@ on:
     branches:
       - main
       - v3
-    paths:
-      - "client/lib/**"
-      - "internal/**"
-      - "go.mod"
-      - "go.sum"
-      - "Makefile"
-      - ".github/workflows/mobile.yaml"
   pull_request:
     branches:
       - main
       - v3
-    paths:
-      - "client/lib/**"
-      - "internal/**"
-      - "go.mod"
-      - "go.sum"
-      - "Makefile"
-      - ".github/workflows/mobile.yaml"
 
 permissions:
   contents: read
 
 jobs:
+  # The path filters live in this job instead of the workflow triggers, so the workflow always runs
+  # A job skipped by its condition counts as passing, while a workflow that never starts leaves its checks pending on pull requests
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-26.04
+    outputs:
+      mobile: ${{ steps.filter.outputs.mobile }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The full history is needed to compare with the commit a push started from
+          fetch-depth: 0
+
+      - name: Check changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE_SHA" ;;
+            *) base="" ;;
+          esac
+
+          # Run everything when there's nothing to compare with, such as manual runs, new branches, and force pushes
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "No base commit to compare with, so all jobs run"
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Renames are listed as a deletion and an addition, so both paths are matched
+          changed="$(git diff --name-only --no-renames "$base" HEAD)"
+          echo "Changed files:"
+          echo "$changed"
+
+          if echo "$changed" | grep -qE '^(client/lib/|internal/|go\.mod$|go\.sum$|Makefile$|\.github/workflows/mobile\.yaml$)'; then
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mobile=false" >> "$GITHUB_OUTPUT"
+          fi
+
   xcframework:
     name: XCFramework and Swift smoke test
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
     # macOS 26 SDK is required for CryptoKit ML-KEM and ML-DSA
     runs-on: macos-26
 

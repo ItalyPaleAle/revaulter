@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -57,15 +57,22 @@ test('ssh-agent serves the public key and approves SSH auth through Revaulter', 
         await expect(userTab).toHaveAttribute('aria-current', 'page')
         const trustCommand = await page.getByTestId('cli-trust-command').textContent()
         expect(trustCommand).toContain(`--user-id ${auth.session.userId}`)
+        expect(trustCommand).toContain(`--request-key ${auth.session.requestKey}`)
         await page.getByRole('button', { name: 'Close settings' }).click()
         await waitForListStream(page)
 
         // Trust the anchor key locally with the copied command
-        // It pins the fingerprint without connecting, and the agent checks the server's anchor against it when it starts
+        // It includes the request key, so the CLI checks the server's anchor against the fingerprint right away, and saves everything the pin needs
         await runCLITrustCommand({
             command: trustCommand,
             trustStorePath,
         })
+        const trustStoreEntries = Object.values(JSON.parse(readFileSync(trustStorePath, 'utf8')).entries)
+        expect(trustStoreEntries).toHaveLength(1)
+        expect(trustStoreEntries[0].fingerprint).toBeTruthy()
+        expect(trustStoreEntries[0].anchorEs384PublicKey).toBeTruthy()
+        expect(trustStoreEntries[0].anchorMldsa87PublicKey).toBeTruthy()
+        expect(trustStoreEntries[0].requestKeyHash).toBeTruthy()
 
         // Start the SSH agent
         agentRun = await startSshAgent({

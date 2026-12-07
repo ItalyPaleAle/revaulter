@@ -28,7 +28,8 @@ In the web UI, open **Settings → User**, and copy the `revaulter-cli trust` co
 revaulter-cli trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
-  --fingerprint 3f9a...e41c
+  --fingerprint 3f9a...e41c \
+  --request-key AbCdEf0123456789GhIj
 ```
 
 ## 3. Start the SSH agent

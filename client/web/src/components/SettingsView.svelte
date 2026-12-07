@@ -221,6 +221,8 @@ function tabStateClass(id: SettingsTab): string {
                 {userId}
                 {displayName}
                 {anchorFingerprint}
+                {requestKey}
+                {requestKeyEnabled}
                 {storedKeysCheck}
                 {busy}
                 {onUpdateDisplayName}

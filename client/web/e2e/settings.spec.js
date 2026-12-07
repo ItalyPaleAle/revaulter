@@ -257,6 +257,31 @@ test('request auth tab enables OIDC tokens and the request key independently', a
     }
 })
 
+test('user tab includes the request key in the trust command only while it is enabled', async ({ page }) => {
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        // Settings open on the User tab
+        await openSettings(page)
+        const settingsNav = page.getByRole('navigation', { name: 'Settings' })
+        const trustCommand = page.getByTestId('cli-trust-command')
+        await expect(trustCommand).toContainText(`--request-key ${auth.session.requestKey}`)
+
+        // Disable the request key
+        // The key is hidden once the server has saved the change
+        await settingsNav.getByRole('button', { name: 'Request auth', exact: true }).click()
+        await page.getByRole('checkbox', { name: /^Request key/ }).uncheck()
+        await expect(page.getByRole('button', { name: 'Regenerate Regenerate' })).toBeHidden()
+
+        // Without the request key, the command only pins the fingerprint
+        await settingsNav.getByRole('button', { name: 'User', exact: true }).click()
+        await expect(trustCommand).toContainText('--fingerprint ')
+        await expect(trustCommand).not.toContainText('--request-key')
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
 test.describe('request auth toggle', () => {
     test.use({ serviceWorkers: 'block' })
 

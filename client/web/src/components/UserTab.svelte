@@ -9,6 +9,8 @@ interface Props {
     userId: string
     displayName: string
     anchorFingerprint: string
+    requestKey: string
+    requestKeyEnabled: boolean
     storedKeysCheck: StoredKeysCheck
     busy: boolean
     onUpdateDisplayName: (name: string) => Promise<void>
@@ -19,6 +21,8 @@ let {
     userId,
     displayName,
     anchorFingerprint,
+    requestKey,
+    requestKeyEnabled,
     storedKeysCheck,
     busy,
     onUpdateDisplayName,
@@ -29,7 +33,10 @@ let editingDisplayName = $state(false)
 let editDisplayNameValue = $state('')
 
 // The command is built from values the browser can vouch for: the address it loaded the app from, the user ID that unlocked the keys, and the fingerprint of the unwrapped anchor
-let cliTrustCommand = $derived(anchorFingerprint ? trustCommand(window.location.origin, userId, anchorFingerprint) : '')
+let cliTrustRequestKey = $derived(requestKeyEnabled ? requestKey : '')
+let cliTrustCommand = $derived(
+    anchorFingerprint ? trustCommand(window.location.origin, userId, anchorFingerprint, cliTrustRequestKey) : ''
+)
 let trustCommandCopied = $state(false)
 let trustCommandCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -115,14 +122,18 @@ async function saveDisplayName() {
             Anchor fingerprint
         </div>
         {#if anchorFingerprint}
-            <pre class="mono rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-100 whitespace-pre inline-block">{formatFingerprint(anchorFingerprint)}</pre>
             <p class="text-xs text-neutral-500 dark:text-neutral-400">
                 If the CLI asks you to confirm a fingerprint, check that it matches this one.
             </p>
+            <pre class="mono rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-900 dark:border-neutral-800 dark:bg-neutral-950/40 dark:text-neutral-100 whitespace-pre inline-block">{formatFingerprint(anchorFingerprint)}</pre>
         {/if}
         {#if storedKeysCheck.status === 'ok' && cliTrustCommand}
             <p class="text-xs text-neutral-500 dark:text-neutral-400 pt-4">
-                To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint, instead of trusting whatever it presents on first contact.
+                {#if cliTrustRequestKey}
+                    Run this command to trust your account in the CLI. Note this includes the request key, so keep it private.
+                {:else}
+                    Run this command to trust your account in the CLI offline. The CLI will check the server next time it connects to it.
+                {/if}
             </p>
             <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 max-w-3/4 dark:border-neutral-800 dark:bg-neutral-950/40">
                 <code class="mono min-w-0 flex-1 wrap-break-word px-3 py-2 text-xs leading-5 text-neutral-900 dark:text-neutral-100" data-testid="cli-trust-command">{cliTrustCommand}</code>

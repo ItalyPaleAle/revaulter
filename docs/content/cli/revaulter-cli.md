@@ -32,7 +32,8 @@ docker run --rm \
   ghcr.io/italypaleale/revaulter-cli:3 trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
-  --fingerprint 3f9a...e41c
+  --fingerprint 3f9a...e41c \
+  --request-key AbCdEf0123456789GhIj
 ```
 
 Every later command reuses that pin:
@@ -304,7 +305,7 @@ revaulter-cli trust [flags]
 
 Commands that talk to the server (`encrypt`, `decrypt`, `sign`, `ssh-agent`) check that the server presents the pinned anchor, and refuse to proceed if it changes unexpectedly. This stops a compromised server from swapping in keys of its own.
 
-Run this once per account and machine. The recommended way is to copy the command shown in the web UI under **Settings → User**, which passes your anchor fingerprint with `--fingerprint`. The CLI pins that fingerprint without connecting to the server, and checks the server against it the next time it connects. Add `--request-key` to check the server right away.
+Run this once per account and machine. The recommended way is to copy the command shown in the web UI under **Settings → User**, which passes your anchor fingerprint with `--fingerprint`. When the request key is enabled, the CLI checks the server against the fingerprint right away. Without it, the CLI pins the fingerprint without connecting to the server, and checks the server against it the next time it connects.
 
 Without `--fingerprint`, the CLI fetches the anchor from the server and pins it on first use (TOFU). In interactive use it shows the fingerprint and asks you to confirm it matches the one in the web UI. `--yes` pins it without asking, which trusts the server on first contact.
 
