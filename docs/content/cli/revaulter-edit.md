@@ -214,7 +214,8 @@ docker run --rm \
   ghcr.io/italypaleale/revaulter-cli:3 trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
-  --fingerprint 3f9a...e41c
+  --fingerprint 3f9a...e41c \
+  --request-key "$REVAULTER_REQUEST_KEY"
 ```
 
 Then read and write files. These commands need no terminal, so they work in scripts:

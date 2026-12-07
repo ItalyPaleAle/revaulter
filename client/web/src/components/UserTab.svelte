@@ -9,6 +9,8 @@ interface Props {
     userId: string
     displayName: string
     anchorFingerprint: string
+    requestKey: string
+    requestKeyEnabled: boolean
     storedKeysCheck: StoredKeysCheck
     busy: boolean
     onUpdateDisplayName: (name: string) => Promise<void>
@@ -19,6 +21,8 @@ let {
     userId,
     displayName,
     anchorFingerprint,
+    requestKey,
+    requestKeyEnabled,
     storedKeysCheck,
     busy,
     onUpdateDisplayName,
@@ -29,7 +33,11 @@ let editingDisplayName = $state(false)
 let editDisplayNameValue = $state('')
 
 // The command is built from values the browser can vouch for: the address it loaded the app from, the user ID that unlocked the keys, and the fingerprint of the unwrapped anchor
-let cliTrustCommand = $derived(anchorFingerprint ? trustCommand(window.location.origin, userId, anchorFingerprint) : '')
+// With the request key, the CLI can fetch the keys and check them against the fingerprint in the same run, instead of waiting for the next time it connects
+let cliTrustRequestKey = $derived(requestKeyEnabled ? requestKey : '')
+let cliTrustCommand = $derived(
+    anchorFingerprint ? trustCommand(window.location.origin, userId, anchorFingerprint, cliTrustRequestKey) : ''
+)
 let trustCommandCopied = $state(false)
 let trustCommandCopiedTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -122,7 +130,11 @@ async function saveDisplayName() {
         {/if}
         {#if storedKeysCheck.status === 'ok' && cliTrustCommand}
             <p class="text-xs text-neutral-500 dark:text-neutral-400 pt-4">
-                To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint, instead of trusting whatever it presents on first contact.
+                {#if cliTrustRequestKey}
+                    To trust your account in the CLI, run this command. The CLI checks the server against this fingerprint right away, instead of trusting whatever it presents on first contact. The command includes your request key, so keep it private.
+                {:else}
+                    To trust your account in the CLI, run this command. The CLI then checks the server against this fingerprint the next time it connects, instead of trusting whatever it presents on first contact.
+                {/if}
             </p>
             <div class="flex min-w-0 items-start rounded-lg border border-neutral-200 bg-neutral-50 max-w-3/4 dark:border-neutral-800 dark:bg-neutral-950/40">
                 <code class="mono min-w-0 flex-1 wrap-break-word px-3 py-2 text-xs leading-5 text-neutral-900 dark:text-neutral-100" data-testid="cli-trust-command">{cliTrustCommand}</code>

@@ -22,13 +22,14 @@ Create the signing key before using the SSH agent:
 
 ## 2. Trust your anchor
 
-In the web UI, open **Settings → User**, and copy the `revaulter-cli trust` command shown under **Anchor fingerprint**. Run it once. It pins your anchor fingerprint locally, so the CLI and SSH agent refuse to work with a server that presents keys that aren't yours.
+In the web UI, open **Settings → User**, and copy the `revaulter-cli trust` command shown under **Anchor fingerprint**. Run it once. It pins your anchor fingerprint locally, so the CLI and SSH agent refuse to work with a server that presents keys that aren't yours. The command includes your request key, so the CLI checks the server right away.
 
 ```sh
 revaulter-cli trust \
   --server https://revaulter.example.com \
   --user-id 00000000-0000-0000-0000-000000000000 \
-  --fingerprint 3f9a...e41c
+  --fingerprint 3f9a...e41c \
+  --request-key AbCdEf0123456789GhIj
 ```
 
 ## 3. Start the SSH agent
