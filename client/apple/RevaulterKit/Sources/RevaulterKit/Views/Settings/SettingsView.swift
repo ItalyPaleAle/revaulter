@@ -350,9 +350,8 @@ struct AccountDeviceView: View {
                 Button("Sign out") {
                     Task {
                         isWorking = true
-                        await account.signOut()
+                        await model.signOut(account)
                         isWorking = false
-                        model.lockActiveAccount()
                     }
                 }
                 .disabled(isWorking || !account.hasSession)

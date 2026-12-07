@@ -122,6 +122,13 @@ public final class AppModel {
         services?.authenticator.invalidate()
     }
 
+    /// Signs an account out, dropping the Face ID or Touch ID context first
+    /// Otherwise the context could sign the account back in without a prompt while the logout call runs
+    public func signOut(_ account: AccountModel) async {
+        services?.authenticator.invalidate()
+        await account.signOut()
+    }
+
     func remove(_ account: AccountModel) {
         account.stopStream()
         accounts.removeAll { $0.key == account.key }
@@ -152,8 +159,8 @@ public final class AppModel {
         guard let services else {
             return
         }
-        // Never abort an in-progress key generation or code check when an external URL arrives
-        if payload != nil, let join, join.isBusy {
+        // Never abort an in-progress key generation or code check, or replace a payload under review, when an external URL arrives
+        if payload != nil, let join, join.ignoresIncomingLinks {
             return
         }
 

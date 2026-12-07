@@ -145,6 +145,12 @@ struct ApprovalSheet: View {
                     }
                 }
             }
+            // The requester canceled the request, or it expired, so there's nothing left to approve or decline
+            .onChange(of: isListed) { _, listed in
+                if !listed {
+                    dismiss()
+                }
+            }
         }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 560)
@@ -154,5 +160,10 @@ struct ApprovalSheet: View {
     /// The latest listed version of the request
     private var current: ListedRequest {
         account.requests.first { $0.id == request.id } ?? request
+    }
+
+    /// False once the request left the list
+    private var isListed: Bool {
+        account.requests.contains { $0.id == request.id }
     }
 }

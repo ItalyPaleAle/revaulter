@@ -268,7 +268,14 @@ describe('PairingInvite', () => {
 })
 
 /** A fake server that relays between the flow and a test device */
-function fakeServer(opts: { statuses?: V2PairingSessionResponse['status'][]; epoch?: number } = {}) {
+function fakeServer(
+    opts: {
+        statuses?: V2PairingSessionResponse['status'][]
+        epoch?: number
+        // create waits for it, so tests can act while the session is being created
+        createGate?: Promise<void>
+    } = {}
+) {
     const calls: string[] = []
     let hello: V2PairingHello | undefined
     let nonce: V2PairingNonceRequest | undefined
@@ -278,6 +285,7 @@ function fakeServer(opts: { statuses?: V2PairingSessionResponse['status'][]; epo
     const api: PairingApi = {
         create: async (server) => {
             calls.push(`create ${server}`)
+            await opts.createGate
             return { sessionId, expiresAt: Math.floor(Date.now() / 1000) + 300 }
         },
         get: async (id, options) => {
@@ -428,6 +436,26 @@ describe('PairingFlow', () => {
         const second = await newFlow(null, replaced)
         await second.flow.start()
         await expect(second.flow.waitForDevice()).rejects.toThrow(/another one was started/)
+    })
+
+    it('ends a session canceled while it was being created', async () => {
+        let release = () => {}
+        const server = fakeServer({ createGate: new Promise<void>((resolve) => (release = resolve)) })
+        const { flow } = await newFlow(null, server)
+
+        // The dialog closes while create is in flight
+        const started = flow.start()
+        await flow.cancel()
+        expect(server.calls).toEqual(['create http://localhost:8080'])
+
+        release()
+        await expect(started).rejects.toBeInstanceOf(PairingEndedError)
+        expect(server.calls).toEqual(['create http://localhost:8080', 'cancel'])
+        expect(flow.sessionId).toBeNull()
+
+        // Canceling again doesn't call the server twice
+        await flow.cancel()
+        expect(server.calls).toEqual(['create http://localhost:8080', 'cancel'])
     })
 
     it('cancels an open session, and stops waiting when aborted', async () => {

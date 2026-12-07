@@ -90,6 +90,8 @@ export class PairingFlow {
     private readonly server: string
     private invite: PairingInvite | null = null
     private ended = false
+    // Set by cancel, including before start finished creating the session
+    private canceled = false
 
     constructor(keys: PairingFlowKeys, options: { api?: PairingApi; server?: string } = {}) {
         this.keys = keys
@@ -109,8 +111,9 @@ export class PairingFlow {
         }
 
         const created = await this.api.create(this.server)
+        let invite: PairingInvite
         try {
-            this.invite = await PairingInvite.create({
+            invite = await PairingInvite.create({
                 server: this.server,
                 userId: this.keys.userId,
                 sessionId: created.sessionId,
@@ -121,7 +124,16 @@ export class PairingFlow {
             throw err
         }
 
-        return { text: this.invite.text, link: this.invite.link, expiresAt: created.expiresAt }
+        // Canceled while the session was being created: end it now, or it stays open and blocks password changes until it expires
+        if (this.canceled) {
+            invite.destroy()
+            this.ended = true
+            await this.api.cancel(created.sessionId).catch(() => {})
+            throw new PairingEndedError('canceled')
+        }
+
+        this.invite = invite
+        return { text: invite.text, link: invite.link, expiresAt: created.expiresAt }
     }
 
     /**
@@ -232,6 +244,8 @@ export class PairingFlow {
 
     /** Ends the session on the server, unless it already ended, and forgets the payload secret */
     async cancel(): Promise<void> {
+        this.canceled = true
+        // Before the session exists, start sees the flag and ends it once it's created
         const invite = this.invite
         if (!invite) {
             return

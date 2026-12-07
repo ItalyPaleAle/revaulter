@@ -399,15 +399,22 @@ public final class AccountModel: Identifiable {
         // Keep the stream's exact JSON for requests that didn't change
         let existing = Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var listed: [ListedRequest] = []
+        var changed: [String] = []
         for summary in summaries where summary.isPending {
             if let old = existing[summary.id], old.summary == summary {
                 listed.append(old)
             } else if let request = try? ListedRequest(summary: summary) {
                 listed.append(request)
+                if existing[summary.id] != nil {
+                    changed.append(summary.id)
+                }
             }
         }
         requests = listed.sorted { $0.summary.date > $1.summary.date }
         dropStaleState()
+        for id in changed {
+            summaryChanged(id)
+        }
         scheduleExpirySweep()
         openAllRequests()
     }
@@ -417,9 +424,13 @@ public final class AccountModel: Identifiable {
             return
         }
         if update.summary.isPending {
+            let previous = requests.first { $0.id == update.id }
             requests.removeAll { $0.id == update.id }
             requests.append(update)
             requests.sort { $0.summary.date > $1.summary.date }
+            if let previous, previous.summary != update.summary {
+                summaryChanged(update.id)
+            }
             scheduleExpirySweep()
             open(update)
         } else if actionStates[update.id]?.isDone == true {
@@ -429,6 +440,20 @@ public final class AccountModel: Identifiable {
             openStates[update.id] = nil
             actionStates[update.id] = nil
             scheduleExpirySweep()
+        }
+    }
+
+    /// Drops what was opened for a request whose summary changed, so its code is shown and approved only for the current version
+    /// An open still in flight checks the summary when it finishes instead, and an approval in progress is left to the Go core, which rejects a mismatch
+    private func summaryChanged(_ id: String) {
+        guard actionStates[id]?.isWorking != true else {
+            return
+        }
+        switch openStates[id] {
+        case .ready, .failed:
+            openStates[id] = nil
+        case .loading, nil:
+            break
         }
     }
 
@@ -572,6 +597,11 @@ public final class AccountModel: Identifiable {
                 self.activeOpenCount = max(0, self.activeOpenCount - 1)
                 self.openStates[request.id] = state
                 self.openTasks[request.id] = nil
+                // The request changed while it opened, so open its current version instead
+                if let current = self.requests.first(where: { $0.id == request.id }), current.summary != request.summary {
+                    self.summaryChanged(request.id)
+                    self.open(current)
+                }
                 self.pumpOpenQueue()
             }
         }

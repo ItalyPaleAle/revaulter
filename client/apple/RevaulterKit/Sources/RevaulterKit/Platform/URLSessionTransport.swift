@@ -151,8 +151,8 @@ extension URLSessionTransport: URLSessionDataDelegate {
             completionHandler(.cancel)
             return
         }
-        state.response = response as? HTTPURLResponse
-        if state.response == nil {
+        // A second response, as multipart/x-mixed-replace sends, would change how the body is handled while it's being read
+        guard let response = response as? HTTPURLResponse, state.setResponse(response) else {
             state.fail(TransportError.invalidResponse)
             completionHandler(.cancel)
             return
@@ -234,7 +234,7 @@ private final class TaskState: @unchecked Sendable {
 
     private let stateLock = NSLock()
     var canceled = false
-    var response: HTTPURLResponse?
+    private var storedResponse: HTTPURLResponse?
     private var failure: (any Error)?
     private var body = Data()
     private var pending = Data()
@@ -248,6 +248,21 @@ private final class TaskState: @unchecked Sendable {
 
     var hasFailed: Bool {
         stateLock.withLock { failure != nil }
+    }
+
+    var response: HTTPURLResponse? {
+        stateLock.withLock { storedResponse }
+    }
+
+    /// Records the response, and returns false if one was already received
+    func setResponse(_ response: HTTPURLResponse) -> Bool {
+        stateLock.withLock {
+            guard storedResponse == nil else {
+                return false
+            }
+            storedResponse = response
+            return true
+        }
     }
 
     /// Lines go to the handler only for 2xx responses; other responses are returned whole

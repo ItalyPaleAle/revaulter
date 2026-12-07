@@ -47,6 +47,15 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             respond(200, chunks: [Data(count: URLSessionTransport.maxResponseSize), Data([1])])
         case "/big-line":
             respond(200, headers: ["Content-Type": "application/x-ndjson"], chunks: [Data(repeating: UInt8(ascii: "a"), count: URLSessionTransport.maxLineSize + 1)])
+        case "/two-responses":
+            // As multipart/x-mixed-replace does, a second part replaces the response after the first part streamed
+            let first = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-ndjson"])!
+            client.urlProtocol(self, didReceive: first, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(self, didLoad: Data("first\n".utf8))
+            let second = HTTPURLResponse(url: url, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client.urlProtocol(self, didReceive: second, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(self, didLoad: Data("{\"error\":\"boom\"}".utf8))
+            client.urlProtocolDidFinishLoading(self)
         case "/slow":
             // Never answers; the test cancels it
             break
@@ -145,6 +154,13 @@ struct TransportTests {
             try transport.stream(request("/stream"), handler: handler)
         }
         #expect(handler.lines == ["first"])
+    }
+
+    @Test func failsOnASecondResponse() {
+        let handler = CollectingLineHandler()
+        #expect(throws: TransportError.self) {
+            try transport.stream(request("/two-responses"), handler: handler)
+        }
     }
 
     @Test func capsResponseSize() {

@@ -226,6 +226,11 @@ struct ClientTests {
         let otherToken = Self.pairingPayload(userID: "attacker").dropFirst("revaulter-pair:".count)
         model.handleOpenURL(URL(string: "revaulter://pair/\(otherToken)")!)
         #expect(join.step == .checkCode(details, code: "123 456"))
+
+        // Nor do they replace the server and anchor the user is reviewing
+        join.preview(.review(details))
+        model.handleOpenURL(URL(string: "revaulter://pair/\(otherToken)")!)
+        #expect(join.step == .review(details))
     }
 }
 

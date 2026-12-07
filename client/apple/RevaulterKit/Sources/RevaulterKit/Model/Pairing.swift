@@ -217,6 +217,18 @@ public final class JoinModel {
         }
     }
 
+    /// True when an incoming pairing link must not replace the flow: while it's busy, and while the user reviews a server and anchor
+    /// Otherwise a link opened from elsewhere could swap what the user is about to confirm
+    public var ignoresIncomingLinks: Bool {
+        if isBusy {
+            return true
+        }
+        if case .review = step {
+            return true
+        }
+        return false
+    }
+
     /// Reads a scanned, pasted, or opened pairing payload without contacting the server
     public func inspect(_ payload: String) async {
         inputError = nil

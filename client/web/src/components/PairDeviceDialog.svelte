@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onMount } from 'svelte'
+import { onMount, tick } from 'svelte'
 
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
@@ -45,6 +45,34 @@ let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
 let remainingSeconds = $derived(Math.max(0, Math.ceil(expiresAt - now / 1000)))
 let formattedCode = $derived(device ? `${device.code.slice(0, 3)} ${device.code.slice(3)}` : '')
+
+// What screen readers announce: each step and the code's expiry, but not the countdown, which changes every second
+let announcement = $derived.by(() => {
+    switch (step) {
+        case 'scan':
+            return remainingSeconds > 0 ? 'Scan the QR code with the new device.' : 'The pairing code expired.'
+        case 'confirm':
+            // Spelled out digit by digit, so it's read as a code rather than a number
+            return device ? `The device joined. Check that it shows the code ${device.code.split('').join(' ')}.` : ''
+        case 'pairing':
+            return 'Pairing the device.'
+        default:
+            return ''
+    }
+})
+
+// Each step replaces the dialog's content, which would drop focus to the page, so keep it in the dialog
+$effect(() => {
+    const current = step
+    if (current === 'starting') {
+        return
+    }
+    void tick().then(() => {
+        const passwordField =
+            current === 'confirm' && passwordRequired ? document.getElementById('pair-device-password') : null
+        ;(passwordField ?? dialogElement)?.focus()
+    })
+})
 
 onMount(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -187,6 +215,7 @@ function formatRemaining(seconds: number): string {
         aria-labelledby="pair-device-title"
         tabindex="-1"
     >
+        <p class="sr-only" aria-live="polite">{announcement}</p>
         {#if step === 'starting' || step === 'scan'}
             <div>
                 <h2 id="pair-device-title" class="text-base font-semibold text-neutral-950 dark:text-neutral-50">Pair a device</h2>
@@ -204,7 +233,7 @@ function formatRemaining(seconds: number): string {
             </div>
 
             {#if step === 'scan'}
-                <div class="text-center text-xs text-neutral-500 dark:text-neutral-400" aria-live="polite">
+                <div class="text-center text-xs text-neutral-500 dark:text-neutral-400">
                     {#if remainingSeconds > 0}
                         Expires in <span class="mono">{formatRemaining(remainingSeconds)}</span> · single use
                     {:else}
