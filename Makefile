@@ -45,7 +45,7 @@ client-lint:
 test-client:
 	(cd client/web && pnpm run test)
 
-# Build Revaulter.xcframework for iOS, iOS Simulator, and macOS
+# Build Revaulter.xcframework for iOS, iOS Simulator, and macOS (arm64-only)
 # Requires macOS with Xcode, targets OS 26+
 # The default path is inside the Apple app's Swift package, which links it
 MOBILE_XCFRAMEWORK ?= client/apple/RevaulterKit/Revaulter.xcframework
@@ -56,7 +56,7 @@ mobile-xcframework:
 	rm -rf $(MOBILE_XCFRAMEWORK)
 # Build the pinned gobind first because gomobile resolves it from PATH
 	go build -o .bin/tools/gobind golang.org/x/mobile/cmd/gobind
-	PATH="$(CURDIR)/.bin/tools:$$PATH" go tool gomobile bind -target=ios,iossimulator,macos -iosversion=$(MOBILE_IOS_VERSION) -macosversion=$(MOBILE_MACOS_VERSION) -trimpath -o $(MOBILE_XCFRAMEWORK) ./client/lib/mobile
+	PATH="$(CURDIR)/.bin/tools:$$PATH" go tool gomobile bind -target=ios,iossimulator,macos/arm64 -iosversion=$(MOBILE_IOS_VERSION) -macosversion=$(MOBILE_MACOS_VERSION) -trimpath -o $(MOBILE_XCFRAMEWORK) ./client/lib/mobile
 
 # Verify that gobind does not skip any exported symbol in client/lib/mobile
 .PHONY: check-mobile-bindings

@@ -173,7 +173,7 @@ public struct RevaulterError: LocalizedError, Sendable, Equatable {
         case .authenticationFailed:
             return String(localized: "Authentication failed. \(detail)")
         case .secureEnclaveUnavailable:
-            return String(localized: "Revaulter needs the Secure Enclave for its device keys, and this device doesn't have one. Use an iPhone, an iPad, or a Mac with Apple silicon or a T2 chip.")
+            return String(localized: "Revaulter needs the Secure Enclave for its device keys, and this device doesn't have one. Use an iPhone, an iPad, or a Mac with Apple silicon.")
         case .keychain:
             return String(localized: "The app couldn't access the Keychain: \(detail)")
         case .other:

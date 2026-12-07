@@ -9,7 +9,7 @@ Accounts and passkeys are created in the web app. Everything else works in both 
 
 ## Requirements
 
-- iOS 26 or iPadOS 26, or macOS 26 on a Mac with Apple silicon or a T2 chip
+- iOS 26 or iPadOS 26, or macOS 26 on a Mac with Apple silicon
 - An account on a Revaulter v3 server
 
 ## Adding an account
