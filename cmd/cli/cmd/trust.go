@@ -71,7 +71,7 @@ func newTrustCmd() *cobra.Command {
 		Long: `Pins the hybrid anchor public keys (ES384 + ML-DSA-87) of a Revaulter user in the local trust store.
 
 The recommended way is to copy the command shown in the web UI, under Settings → User, which pins the anchor fingerprint with --fingerprint.
-When the request key is enabled, that command also passes it, so the CLI checks the server's anchor against the fingerprint right away. The anchor is also checked on each CLI command.
+If you also pass a request key, the CLI checks the server's anchor against the fingerprint right away. The anchor is also checked on each CLI command.
 
 Without --fingerprint, the CLI connects to the server, fetches the anchor, verifies the bundle signatures, and pins the anchor using TOFU (Trust On First Use) after asking for confirmation.
 

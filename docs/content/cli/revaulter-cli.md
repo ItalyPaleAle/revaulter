@@ -305,7 +305,7 @@ revaulter-cli trust [flags]
 
 Commands that talk to the server (`encrypt`, `decrypt`, `sign`, `ssh-agent`) check that the server presents the pinned anchor, and refuse to proceed if it changes unexpectedly. This stops a compromised server from swapping in keys of its own.
 
-Run this once per account and machine. The recommended way is to copy the command shown in the web UI under **Settings → User**, which passes your anchor fingerprint with `--fingerprint`. When the request key is enabled, the command also includes it, so the CLI checks the server against the fingerprint right away. Without a request key, the CLI pins the fingerprint without connecting to the server, and checks the server against it the next time it connects.
+Run this once per account and machine. The recommended way is to copy the command shown in the web UI under **Settings → User**, which passes your anchor fingerprint with `--fingerprint`. When the request key is enabled, the CLI checks the server against the fingerprint right away. Without it, the CLI pins the fingerprint without connecting to the server, and checks the server against it the next time it connects.
 
 Without `--fingerprint`, the CLI fetches the anchor from the server and pins it on first use (TOFU). In interactive use it shows the fingerprint and asks you to confirm it matches the one in the web UI. `--yes` pins it without asking, which trusts the server on first contact.
 
