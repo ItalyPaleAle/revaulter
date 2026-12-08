@@ -53,4 +53,22 @@ ensure_go
 echo "\033[0;1mGo version\033[0;0m"
 go version
 
+# Write /latest from REVAULTER_LATEST (set by .github/workflows/docs.yaml)
+rm -f static/latest
+if [ -n "$REVAULTER_LATEST" ]; then
+    # Sanity-check that REVAULTER_LATEST is a single-line JSON object starting with "version"
+    version=$(printf '%s' "$REVAULTER_LATEST" | sed -nE 's/^\{"version":"(v[0-9]+\.[0-9]+\.[0-9]+)"(,.*)?\}$/\1/p')
+    if [ -z "$version" ]; then
+        echo "REVAULTER_LATEST is not a valid latest version document" >&2
+        exit 1
+    fi
+    printf '%s\n' "$REVAULTER_LATEST" > static/latest
+    echo "\033[0;1mLatest version: \033[0;1;35m$version\033[0;0m"
+elif [ "$VERCEL_ENV" = "production" ]; then
+    echo "REVAULTER_LATEST is not set: deploy the docs with the Deploy docs workflow" >&2
+    exit 1
+else
+    echo "REVAULTER_LATEST is not set, so /latest is not published"
+fi
+
 go run github.com/italypaleale/hugo-assets/cmd/vercel-docs-build

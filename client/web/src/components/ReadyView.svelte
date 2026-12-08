@@ -13,6 +13,7 @@ import { PendingRequestCards } from '$lib/pending-request-cards.svelte'
 import { setReadyViewContext } from '$lib/ready-context'
 import { defaultSettingsTab, isSettingsTab, settingsTabPath } from '$lib/settings-tabs'
 import type { StoredKeysCheck } from '$lib/stored-keys'
+import { UpdateCheck } from '$lib/update-check.svelte'
 import type {
     DerivedSigningKey,
     V2CredentialItem,
@@ -120,12 +121,18 @@ $effect(() => {
     pendingRequestCards.retain(pendingItems.map((item) => item.state))
 })
 
+const updateCheck = new UpdateCheck()
+$effect(() => updateCheck.start())
+
 setReadyViewContext({
     get allowedIpsText() {
         return allowedIpsText
     },
     get anchorFingerprint() {
         return anchorFingerprint
+    },
+    get availableVersion() {
+        return updateCheck.notifiedVersion
     },
     get credentials() {
         return credentials
@@ -177,6 +184,7 @@ setReadyViewContext({
         return userId
     },
     onAddPasskey: (name) => onAddPasskey(name),
+    onDismissUpdate: () => updateCheck.dismiss(),
     onAddRequestOIDCIssuer: (issuer) => onAddRequestOIDCIssuer(issuer),
     onAllowedIpsTextInput: (value) => onAllowedIpsTextInput(value),
     onChangePassword: (password) => onChangePassword(password),
@@ -302,13 +310,20 @@ async function closeSettingsPage() {
                             bind:ref={settingsButton}
                             variant="icon"
                             size="icon"
-                            ariaLabel="Open settings"
+                            class="relative"
+                            ariaLabel={updateCheck.notifiedVersion ? 'Open settings, update available' : 'Open settings'}
                             onclick={() => void openSettingsPage()}
                         >
                             <Icon icon="settings" title="Settings" size="4" />
+                            {#if updateCheck.notifiedVersion}
+                                <span
+                                    class="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-yellow-500 ring-2 ring-white dark:ring-neutral-900"
+                                    aria-hidden="true"
+                                ></span>
+                            {/if}
                         </Button>
                         <span class="pointer-events-none absolute top-full left-1/2 z-10 mt-2 -translate-x-1/2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-                            Settings
+                            {updateCheck.notifiedVersion ? 'Settings · Update available' : 'Settings'}
                         </span>
                     </span>
                     <span class="group relative">

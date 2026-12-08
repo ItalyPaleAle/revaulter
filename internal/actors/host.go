@@ -42,6 +42,9 @@ type Host struct {
 	// Nil when notifications are not enabled
 	notifier Notifier
 
+	// Nil when update checks are disabled
+	fetchLatestVersion LatestVersionFetcher
+
 	// Signals that wake the long-polls waiting for a result, and the list streams waiting for changes
 	waiters *signal.SignalService
 	inbox   *signal.SignalService
@@ -66,6 +69,9 @@ type NewHostOptions struct {
 	// Sends the notifications for new requests
 	// It's optional, and when it's nil, no notification is sent
 	Notifier Notifier
+
+	// Optional; when nil, update checks are disabled
+	FetchLatestVersion LatestVersionFetcher
 }
 
 // NewHost creates the Francis host from the configuration, and registers the actor types and the signal sets on it
@@ -121,6 +127,8 @@ func NewHost(opts NewHostOptions) (*Host, error) {
 		notifier:     opts.Notifier,
 		pairingPolls: make(map[string]pairingPollEntry),
 		ready:        make(chan struct{}),
+
+		fetchLatestVersion: opts.FetchLatestVersion,
 	}
 
 	err = h.register()
@@ -203,6 +211,13 @@ func (h *Host) register() error {
 	err = h.host.RegisterSingletonActor(actorTypeAudit, h.newAuditActor, auditOpts...)
 	if err != nil {
 		return fmt.Errorf("failed to register actor type '%s': %w", actorTypeAudit, err)
+	}
+
+	// Register the revaulter.updatecheck singleton actor
+	// Registered even when update checks are disabled so Bootstrap can clear any previously scheduled alarm
+	err = h.host.RegisterSingletonActor(actorTypeUpdateCheck, h.newUpdateCheckActor)
+	if err != nil {
+		return fmt.Errorf("failed to register actor type '%s': %w", actorTypeUpdateCheck, err)
 	}
 
 	return nil

@@ -84,6 +84,142 @@ test('each settings tab has its own URL', async ({ page }) => {
     }
 })
 
+// Dev builds disable update checks, so the update fields on /info and /v2/api/latest-version are stubbed
+async function mockAvailableUpdate(page, releaseNotes) {
+    await page.route('**/info', async (route) => {
+        const response = await route.fetch()
+        const info = await response.json()
+        await route.fulfill({ response, json: { ...info, latestVersion: 'v99.0.0', updateAvailable: true } })
+    })
+    await page.route('**/v2/api/latest-version', async (route) => {
+        const response = await route.fetch()
+        const latest = await response.json()
+        await route.fulfill({
+            response,
+            json: { ...latest, latestVersion: 'v99.0.0', updateAvailable: true, releaseNotes },
+        })
+    })
+}
+
+test('a new version is shown on the Settings button and in the settings', async ({ page }) => {
+    await mockAvailableUpdate(page, '## Changes')
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await expect(page.getByRole('button', { name: 'Open settings, update available' })).toBeVisible()
+
+        await openSettings(page)
+        await expect(page.getByRole('status').filter({ hasText: 'is available' })).toContainText(
+            'Revaulter v99.0.0 is available'
+        )
+
+        // The notice is shown on every tab
+        await page
+            .getByRole('navigation', { name: 'Settings' })
+            .getByRole('button', { name: 'Passkeys', exact: true })
+            .click()
+        await expect(page.getByText('Revaulter v99.0.0 is available')).toBeVisible()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('release notes open in a modal', async ({ page }) => {
+    await mockAvailableUpdate(
+        page,
+        [
+            '## Changes',
+            '',
+            '- Sign with `ssh-agent`, see the [docs](https://revaulter.italypaleale.me/docs/)',
+            '',
+            '<img src=x onerror="window.releaseNotesScriptRan = true">',
+            '',
+            '[Not a link](javascript:window.releaseNotesScriptRan=true)',
+        ].join('\n')
+    )
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettings(page)
+        const notesButton = page.getByRole('button', { name: 'Release notes' })
+        await notesButton.click()
+
+        const dialog = page.getByRole('dialog', { name: "What's new in v99.0.0" })
+        await expect(dialog).toBeVisible()
+        await expect(dialog.getByRole('heading', { name: 'Changes', exact: true })).toBeVisible()
+        await expect(dialog.getByRole('listitem').filter({ hasText: 'Sign with ssh-agent' })).toBeVisible()
+        await expect(dialog.getByRole('link', { name: 'docs', exact: true })).toHaveAttribute('target', '_blank')
+        await expect(dialog.getByRole('link', { name: 'View the release on GitHub' })).toHaveAttribute(
+            'href',
+            'https://github.com/ItalyPaleAle/revaulter/releases/tag/v99.0.0'
+        )
+
+        // Raw HTML is escaped and javascript: links are stripped
+        await expect(dialog.getByText('<img src=x onerror="window.releaseNotesScriptRan = true">')).toBeVisible()
+        await expect(dialog.getByRole('link', { name: 'Not a link' })).toHaveAttribute('href', '')
+        expect(await page.evaluate(() => window.releaseNotesScriptRan)).toBeUndefined()
+
+        // Escape closes the modal and gives the focus back to the button that opened it
+        await page.keyboard.press('Escape')
+        await expect(dialog).toHaveCount(0)
+        await expect(notesButton).toBeFocused()
+
+        await notesButton.click()
+        await dialog.getByRole('button', { name: 'Close release notes' }).click()
+        await expect(dialog).toHaveCount(0)
+
+        // The settings stay open
+        await expect(page.getByRole('button', { name: 'Close settings' })).toBeVisible()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('the new version notice can be dismissed', async ({ page }) => {
+    await mockAvailableUpdate(page, '## Changes')
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        await openSettings(page)
+        const notice = page.getByRole('status').filter({ hasText: 'is available' })
+        await expect(notice).toBeVisible()
+
+        await page.getByRole('button', { name: 'Dismiss' }).click()
+        await expect(notice).toHaveCount(0)
+
+        // It stays hidden on other tabs, and the Settings button loses its dot
+        await page
+            .getByRole('navigation', { name: 'Settings' })
+            .getByRole('button', { name: 'Passkeys', exact: true })
+            .click()
+        await expect(notice).toHaveCount(0)
+        await page.getByRole('button', { name: 'Close settings' }).click()
+        await expect(page.getByRole('button', { name: 'Open settings', exact: true })).toBeVisible()
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
+test('nothing is shown when there is no new version', async ({ page }) => {
+    // Dev builds have update checks disabled by default
+    const serverInfo = page.waitForResponse('**/info')
+    const auth = await registerAndReachReady(page, 'Settings User')
+
+    try {
+        const res = await serverInfo
+        expect(res.status()).toBe(200)
+        const info = await res.json()
+        expect(info.latestVersion).toBeUndefined()
+        expect(info.updateAvailable).toBe(false)
+
+        await expect(page.getByRole('button', { name: 'Open settings', exact: true })).toBeVisible()
+        await openSettings(page)
+        await expect(page.getByRole('status').filter({ hasText: 'is available' })).toHaveCount(0)
+    } finally {
+        await auth.passkey.dispose()
+    }
+})
+
 test('settings page navigates back to / and collapses menu on mobile', async ({ page }) => {
     const auth = await registerAndReachReady(page, 'Settings User')
 

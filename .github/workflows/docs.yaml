@@ -53,6 +53,19 @@ jobs:
           # The working tree is uploaded to Vercel, and nothing here needs Git credentials
           persist-credentials: false
 
+      # Install the Node.js version pinned in client/web/package.json
+      - name: Setup Node.js
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          package-json-file: 'client/web/package.json'
+
+      # Sets LATEST_DOCUMENT to the JSON payload published at /latest
+      - name: Build the latest version document
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/latest-version.ts --github-env LATEST_DOCUMENT
+
       # Installed before authenticating, so no package install script runs while the Vercel token is in the environment
       - name: Install Vercel CLI
         run: |
@@ -70,7 +83,7 @@ jobs:
       - name: Deploy to ${{ env.VERCEL_TARGET }}
         run: |
           # Without --prod, the CLI makes a preview deployment
-          deploy_args=(--yes)
+          deploy_args=(--yes --build-env "REVAULTER_LATEST=${LATEST_DOCUMENT}")
           if [[ "${VERCEL_TARGET}" == "production" ]]; then
             deploy_args+=(--prod)
           fi

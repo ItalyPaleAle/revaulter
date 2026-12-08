@@ -80,6 +80,9 @@ type Server struct {
 	// Verifies the JWTs that users with OIDC tokens enabled send as request credentials, and caches the issuers' signing keys
 	requestJWT *requestjwt.Verifier
 
+	// Short-lived cache of the latest release version for GET /info
+	latestVersion *latestVersionCache
+
 	// Per-user rate limiter for wrapped primary key delivery
 	// Protects delivery of the wrapped root-key blob to a WebAuthn-authenticated client
 	// and reduces abuse of the password-gated unwrap flow
@@ -145,6 +148,15 @@ func NewServer(opts NewServerOpts) (*Server, error) {
 			Logger: opts.Log,
 		}),
 	}
+
+	s.latestVersion = newLatestVersionCache(func(ctx context.Context) (string, error) {
+		res, err := s.actors.LatestVersion(ctx)
+		if err != nil {
+			return "", err
+		}
+
+		return res.LatestVersion, nil
+	})
 
 	// Init the object
 	err := s.init(opts.Log, opts.TraceExporter)
@@ -356,6 +368,7 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2APIGroup.POST("/signing-keys/:id", s.RouteV2APISigningKeyUpdate)
 	v2APIGroup.DELETE("/signing-keys/:id", s.RouteV2APISigningKeyDelete)
 	v2APIGroup.GET("/audit-events", s.RouteV2APIAuditEvents)
+	v2APIGroup.GET("/latest-version", s.RouteV2APILatestVersion)
 
 	v2AuthGroup := v2RouteGroup.Group("/auth")
 	v2AuthGroup.Use(csrfMw)

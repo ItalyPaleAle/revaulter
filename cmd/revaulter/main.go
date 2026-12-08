@@ -23,6 +23,7 @@ import (
 	"github.com/italypaleale/revaulter/internal/db"
 	revaultermetrics "github.com/italypaleale/revaulter/internal/metrics"
 	"github.com/italypaleale/revaulter/internal/server"
+	"github.com/italypaleale/revaulter/internal/updatecheck"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
@@ -162,13 +163,21 @@ func main() {
 	shutdownFns = append(shutdownFns, traceExporter.Shutdown)
 
 	// Create the Francis host which runs the actors that hold short-lived state
-	actorsHost, err := actors.NewHost(actors.NewHostOptions{
+	actorsOpts := actors.NewHostOptions{
 		Log:     log,
 		DB:      dbConn,
 		Metrics: metrics,
 		// Notifications for new requests are sent as jobs, which are retried when they fail
 		Notifier: server.NewWebhookNotifier(whc),
-	})
+	}
+
+	if !conf.DisableUpdateChecks && updatecheck.IsRelease(buildinfo.AppVersion) {
+		actorsOpts.FetchLatestVersion = updatecheck.NewFetcher().LatestRelease
+	} else {
+		log.Debug("Update checks are disabled")
+	}
+
+	actorsHost, err := actors.NewHost(actorsOpts)
 	if err != nil {
 		slogkit.FatalError(log, "Failed to create the Francis host", err)
 		return

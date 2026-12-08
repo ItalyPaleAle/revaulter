@@ -1,10 +1,12 @@
 import path from 'node:path'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import tailwindcss from '@tailwindcss/vite'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import { analyzer } from 'vite-bundle-analyzer'
 import { VitePWA } from 'vite-plugin-pwa'
 import sri from 'vite-plugin-sri-gen'
+
+const devServerBackend = 'http://localhost:8080'
 
 export default defineConfig(({ mode }) => {
     console.log('Building for mode', mode)
@@ -36,6 +38,12 @@ export default defineConfig(({ mode }) => {
                 })
             },
         })
+    }
+
+    // Set DEV_LATEST_VERSION (e.g. v3.0.0) in dev to simulate an available update using GitHub's release notes
+    const latestVersion = process.env.DEV_LATEST_VERSION
+    if (latestVersion) {
+        additionalPlugins.push(devLatestVersion(latestVersion))
     }
 
     // Argon2id cost baked into the bundle at build time
@@ -125,14 +133,79 @@ export default defineConfig(({ mode }) => {
             proxy: {
                 // Proxy API routes for development
                 '/info': {
-                    target: 'http://localhost:8080',
+                    target: devServerBackend,
                     changeOrigin: true,
                 },
                 '/v2': {
-                    target: 'http://localhost:8080',
+                    target: devServerBackend,
                     changeOrigin: true,
                 },
             },
         },
     }
 })
+
+// Dev-only Vite plugin that injects simulated update-check fields into /info and /v2/api/latest-version
+function devLatestVersion(latestVersion: string): Plugin {
+    let releaseNotes: Promise<string | undefined> | undefined
+    const getReleaseNotes = () => {
+        releaseNotes ??= fetch(
+            `https://api.github.com/repos/ItalyPaleAle/revaulter/releases/tags/${encodeURIComponent(latestVersion)}`,
+            { headers: { Accept: 'application/vnd.github+json' } }
+        )
+            .then(async (res) => {
+                if (!res.ok) {
+                    throw new Error(`response has status code ${res.status}`)
+                }
+                const release = (await res.json()) as { body?: string }
+                return release.body
+            })
+            .catch((err) => {
+                console.warn(`Failed to load the release notes of ${latestVersion} from GitHub:`, err)
+                return undefined
+            })
+        return releaseNotes
+    }
+
+    const overrides: Record<string, () => Promise<Record<string, unknown>>> = {
+        '/info': async () => ({ latestVersion, updateAvailable: true }),
+        '/v2/api/latest-version': async () => ({
+            latestVersion,
+            updateAvailable: true,
+            releaseNotes: await getReleaseNotes(),
+        }),
+    }
+
+    return {
+        name: 'dev-latest-version',
+        apply: 'serve',
+        configureServer(server) {
+            // Runs before Vite's proxy middleware
+            server.middlewares.use(async (req, res, next) => {
+                const override = req.method === 'GET' && req.url ? overrides[req.url] : undefined
+                if (!override) {
+                    next()
+                    return
+                }
+
+                try {
+                    // Forward the session cookie so auth checks still apply
+                    const upstream = await fetch(`${devServerBackend}${req.url}`, {
+                        headers: { cookie: req.headers.cookie ?? '' },
+                    })
+                    res.statusCode = upstream.status
+                    res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'application/json')
+                    if (!upstream.ok) {
+                        res.end(await upstream.text())
+                        return
+                    }
+
+                    const body = await upstream.json()
+                    res.end(JSON.stringify({ ...body, ...(await override()) }))
+                } catch (err) {
+                    next(err)
+                }
+            })
+        },
+    }
+}

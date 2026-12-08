@@ -16,6 +16,7 @@ const READY_VIEW_CONTEXT_KEY = Symbol('ready-view')
 export interface ReadyViewContext {
     readonly allowedIpsText: string
     readonly anchorFingerprint: string
+    readonly availableVersion: string | null
     readonly credentials: V2CredentialItem[]
     readonly displayName: string
     readonly hasPassword: boolean
@@ -34,6 +35,7 @@ export interface ReadyViewContext {
     readonly storedKeysCheck: StoredKeysCheck
     readonly userId: string
     onAddPasskey: (name: string) => Promise<void>
+    onDismissUpdate: () => void
     onAddRequestOIDCIssuer: (issuer: {
         displayName: string
         issuer: string

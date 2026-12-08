@@ -3,6 +3,7 @@ import AuditLogTab from '$components/AuditLogTab.svelte'
 import Button from '$components/Button.svelte'
 import FirewallTab from '$components/FirewallTab.svelte'
 import Icon from '$components/Icon.svelte'
+import NewVersionNotice from '$components/NewVersionNotice.svelte'
 import PasskeysTab from '$components/PasskeysTab.svelte'
 import PasswordTab from '$components/PasswordTab.svelte'
 import RequestAuthTab from '$components/RequestAuthTab.svelte'
@@ -23,6 +24,8 @@ import type {
 interface Props {
     activeTab: SettingsTab
     onSelectTab: (tab: SettingsTab) => void
+    availableVersion: string | null
+    onDismissUpdate: () => void
     userId: string
     displayName: string
     requestKey: string
@@ -67,6 +70,8 @@ interface Props {
 let {
     activeTab,
     onSelectTab,
+    availableVersion,
+    onDismissUpdate,
     userId,
     displayName,
     requestKey,
@@ -214,80 +219,85 @@ function tabStateClass(id: SettingsTab): string {
         </nav>
     </aside>
 
-    <!-- Content area -->
-    <div class="min-w-0 flex-1 rounded-xl border border-neutral-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-neutral-800 dark:bg-neutral-900">
-        {#if activeTab === 'user'}
-            <UserTab
-                {userId}
-                {displayName}
-                {anchorFingerprint}
-                {requestKey}
-                {requestKeyEnabled}
-                {storedKeysCheck}
-                {busy}
-                {onUpdateDisplayName}
-                {onRetryStoredKeysCheck}
-            />
-        {:else if activeTab === 'request-auth'}
-            <RequestAuthTab
-                {userId}
-                {requestKey}
-                {requestKeyEnabled}
-                {requestOidcEnabled}
-                {requestOidcIssuers}
-                {busy}
-                {onRegenerateRequestKey}
-                {onSetRequestAuthMethods}
-                {onAddRequestOIDCIssuer}
-                {onDeleteRequestOIDCIssuer}
-            />
-        {:else if activeTab === 'firewall'}
-            <FirewallTab
-                {allowedIpsText}
-                {busy}
-                {onAllowedIpsTextInput}
-                {onUpdateAllowedIps}
-            />
-        {:else if activeTab === 'password'}
-            <PasswordTab
-                {hasPassword}
-                hasOtherPasskeys={credentials.length > 1}
-                {busy}
-                {onChangePassword}
-                {onRemovePassword}
-            />
-        {:else if activeTab === 'passkeys'}
-            <PasskeysTab
-                {credentials}
-                {busy}
-                {onAddPasskey}
-                {onRenamePasskey}
-                {onDeletePasskey}
-            />
-        {:else if activeTab === 'signing-keys'}
-            <SigningKeysTab
-                {signingKeys}
-                {busy}
-                {onDeriveSigningKey}
-                {onPublishSigningKey}
-                {onUnpublishSigningKey}
-                {onDeleteSigningKey}
-            />
-        {:else if activeTab === 'audit-logs'}
-            <AuditLogTab />
+    <!-- Content area, with the new version notice above the tab, next to the menu -->
+    <div class="flex min-w-0 flex-1 flex-col gap-4">
+        {#if availableVersion}
+            <NewVersionNotice currentVersion={formattedVersion} {availableVersion} onDismiss={onDismissUpdate} />
         {/if}
-        {#if error}
-            <div class="mt-6 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
-                {error}
-                {#if errorHelpHref}
-                    <a class="ml-1 underline" href={errorHelpHref} target="_blank" rel="noreferrer">Learn about compatible passkeys</a>
-                {/if}
-            </div>
-        {:else if success}
-            <div class="mt-6 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200">
-                {success}
-            </div>
-        {/if}
+        <div class="rounded-xl border border-neutral-200 bg-white px-5 py-5 sm:px-6 sm:py-6 dark:border-neutral-800 dark:bg-neutral-900">
+            {#if activeTab === 'user'}
+                <UserTab
+                    {userId}
+                    {displayName}
+                    {anchorFingerprint}
+                    {requestKey}
+                    {requestKeyEnabled}
+                    {storedKeysCheck}
+                    {busy}
+                    {onUpdateDisplayName}
+                    {onRetryStoredKeysCheck}
+                />
+            {:else if activeTab === 'request-auth'}
+                <RequestAuthTab
+                    {userId}
+                    {requestKey}
+                    {requestKeyEnabled}
+                    {requestOidcEnabled}
+                    {requestOidcIssuers}
+                    {busy}
+                    {onRegenerateRequestKey}
+                    {onSetRequestAuthMethods}
+                    {onAddRequestOIDCIssuer}
+                    {onDeleteRequestOIDCIssuer}
+                />
+            {:else if activeTab === 'firewall'}
+                <FirewallTab
+                    {allowedIpsText}
+                    {busy}
+                    {onAllowedIpsTextInput}
+                    {onUpdateAllowedIps}
+                />
+            {:else if activeTab === 'password'}
+                <PasswordTab
+                    {hasPassword}
+                    hasOtherPasskeys={credentials.length > 1}
+                    {busy}
+                    {onChangePassword}
+                    {onRemovePassword}
+                />
+            {:else if activeTab === 'passkeys'}
+                <PasskeysTab
+                    {credentials}
+                    {busy}
+                    {onAddPasskey}
+                    {onRenamePasskey}
+                    {onDeletePasskey}
+                />
+            {:else if activeTab === 'signing-keys'}
+                <SigningKeysTab
+                    {signingKeys}
+                    {busy}
+                    {onDeriveSigningKey}
+                    {onPublishSigningKey}
+                    {onUnpublishSigningKey}
+                    {onDeleteSigningKey}
+                />
+            {:else if activeTab === 'audit-logs'}
+                <AuditLogTab />
+            {/if}
+            {#if error}
+                <div class="mt-6 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-200">
+                    {error}
+                    {#if errorHelpHref}
+                        <a class="ml-1 underline" href={errorHelpHref} target="_blank" rel="noreferrer">Learn about compatible passkeys</a>
+                    {/if}
+                </div>
+            {:else if success}
+                <div class="mt-6 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    {success}
+                </div>
+            {/if}
+        </div>
     </div>
 </div>
 

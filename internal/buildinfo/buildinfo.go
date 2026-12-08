@@ -24,6 +24,8 @@ var (
 	// Release builds set this at build time to match the refs the release workflow is allowed to sign from
 	// Local/dev builds default to tag refs only
 	SigningRefPattern string = "tags/v.+"
+	// LatestVersionURL is the URL of the JSON document checked for new releases
+	LatestVersionURL string = "https://revaulter.italypaleale.me/latest"
 )
 
 // Set during initialization
