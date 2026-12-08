@@ -1,12 +1,19 @@
 # Deploys the docs site to Vercel
-# The Vercel project is not connected to the Git repository, so the site changes only when a release tag is pushed or this workflow is run by hand
+# The Vercel project is not connected to Git, so it updates only through this workflow:
+# - Pushing a release tag (excluding pre-releases like v1.2.0-rc.1) deploys to production
+# - Manual runs from main deploy the selected ref to production (main only), preview, or a custom Vercel environment
 
-# Required env vars:
-# - VERCEL_ORG_ID
-# - VERCEL_PROJECT_ID
+# Required repository variables:
+#
+# - VERCEL_ORG_ID: the Vercel team ID (team_…)
+# - VERCEL_PROJECT_ID: the docs project's ID (prj_…)
+
+# Required GitHub environment:
+# - vercel: restrict "Deployment branches and tags" to main and tags matching v*
+#   Require this environment in the OIDC policy so workflows on unmerged branches cannot deploy
 
 # To create the OIDC policy:
-#    vercel oidc-policies create --scope [TEAM_SLUG] --name [PROJECT_NAME]-deploy --issuer https://token.actions.githubusercontent.com --claim aud=https://github.com/ItalyPaleAle --claim repository=ItalyPaleAle/revaulter --claim workflow="Deploy docs" --command deploy --project [PROJECT_NAME]
+#    vercel oidc-policies create --scope [TEAM_SLUG] --name [PROJECT_NAME]-deploy --issuer https://token.actions.githubusercontent.com --claim aud=https://github.com/ItalyPaleAle --claim sub=repo:ItalyPaleAle/revaulter:environment:vercel --claim workflow="Deploy docs" --command deploy --project [PROJECT_NAME]
 
 name: Deploy docs
 
@@ -15,9 +22,19 @@ on:
     tags:
       # Push to tags matching v*
       - 'v*'
-  # Allow manual deploys for any branch or tag
-  # Runs from main or a tag deploy to production, and runs from any other branch make a preview deployment
+  # Run from main to deploy any branch or tag
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to deploy
+        type: string
+        required: true
+        default: main
+      environment:
+        description: Target Vercel environment (production for main only, preview, or a custom environment slug)
+        type: string
+        required: true
+        default: preview
 
 permissions:
   contents: read
@@ -26,38 +43,49 @@ jobs:
 
   deploy:
     name: Deploy docs to Vercel
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    # Skip pre-release tags (containing a hyphen) on tag push
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
+
+    environment:
+      name: vercel
+      url: ${{ steps.deploy.outputs.url }}
 
     permissions:
       contents: read
       # Needed to request the GitHub OIDC token that is exchanged for a short-lived Vercel token
       id-token: write
 
-    # Push events only fire for tags, so a branch other than main can only come from a manual run
-    # Each preview branch gets its own group
+    # Serialize deployments per target environment
     concurrency:
-      group: deploy-docs-${{ (startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && github.ref || 'production' }}
+      group: deploy-docs-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'production' }}
       cancel-in-progress: false
 
     env:
       VERCEL_CLI_VERSION: "68.0.0"
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
-      # Same condition as the concurrency group above
-      VERCEL_TARGET: ${{ (startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && 'preview' || 'production' }}
 
     steps:
 
-      - name: Check out code
+      # Check out the workflow ref first so vercel-deploy-target.sh runs from main or the release tag, not an untrusted target ref
+      - name: Check out workflow ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The working tree is uploaded to Vercel, and nothing here needs Git credentials
           persist-credentials: false
 
-      # Install the Node.js version pinned in client/web/package.json
+      - name: Resolve deployment target
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        run: ./scripts/vercel-deploy-target.sh
+
       - name: Setup Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          package-json-file: 'client/web/package.json'
+          working-directory: client/web
+          install: false
 
       # Sets LATEST_DOCUMENT to the JSON payload published at /latest
       - name: Build the latest version document
@@ -65,6 +93,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           node scripts/latest-version.ts --github-env LATEST_DOCUMENT
+
+      - name: Check out target ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          # The working tree is uploaded to Vercel, and nothing here needs Git credentials
+          persist-credentials: false
 
       # Installed before authenticating, so no package install script runs while the Vercel token is in the environment
       - name: Install Vercel CLI
@@ -82,21 +117,20 @@ jobs:
 
       # Vercel builds the site using the project's settings
       # The project's root directory is docs, so the CLI must run from the repository root
-      - name: Deploy to ${{ env.VERCEL_TARGET }}
+      - name: Deploy to ${{ steps.target.outputs.environment }}
+        id: deploy
+        env:
+          DEPLOY_REF: ${{ steps.target.outputs.ref }}
+          VERCEL_ENVIRONMENT: ${{ steps.target.outputs.environment }}
         run: |
-          # Without --prod, the CLI makes a preview deployment
-          deploy_args=(--yes --build-env "REVAULTER_LATEST=${LATEST_DOCUMENT}")
-          if [[ "${VERCEL_TARGET}" == "production" ]]; then
-            deploy_args+=(--prod)
-          fi
+          url=$(vercel deploy --yes --environment="${VERCEL_ENVIRONMENT}" --build-env "REVAULTER_LATEST=${LATEST_DOCUMENT}")
 
-          url=$(vercel deploy "${deploy_args[@]}")
-
-          echo "Deployed to ${VERCEL_TARGET}: ${url}"
+          echo "Deployed ${DEPLOY_REF} to ${VERCEL_ENVIRONMENT}: ${url}"
+          echo "url=${url}" >> "${GITHUB_OUTPUT}"
           {
-            echo "## Docs deployed to ${VERCEL_TARGET}"
+            echo "## Docs deployed to ${VERCEL_ENVIRONMENT}"
             echo
-            echo "Ref: \`${GITHUB_REF_NAME}\`"
+            echo "Ref: \`${DEPLOY_REF}\`"
             echo
             echo "Deployment: <${url}>"
           } >> "${GITHUB_STEP_SUMMARY}"

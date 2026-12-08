@@ -84,15 +84,15 @@ func NewFetcher() *Fetcher {
 
 // Release describes the latest published Revaulter release
 type Release struct {
-	Version         string
-	ReleaseNotes    string
-	ReleaseNotesURL string
+	Version      string
+	ReleaseNotes string
+	Link         string
 }
 
 type latestVersionDocument struct {
-	Version         string `json:"version"`
-	ReleaseNotes    string `json:"releaseNotes"`
-	ReleaseNotesURL string `json:"releaseNotesUrl"`
+	Version      string `json:"version"`
+	ReleaseNotes string `json:"releaseNotes"`
+	Link         string `json:"link"`
 }
 
 // LatestRelease fetches the latest release metadata without sending any server-identifying information
@@ -136,8 +136,8 @@ func (f *Fetcher) LatestRelease(parentCtx context.Context) (Release, error) {
 	}
 
 	return Release{
-		Version:         version,
-		ReleaseNotes:    strings.TrimSpace(doc.ReleaseNotes),
-		ReleaseNotesURL: strings.TrimSpace(doc.ReleaseNotesURL),
+		Version:      version,
+		ReleaseNotes: strings.TrimSpace(doc.ReleaseNotes),
+		Link:         strings.TrimSpace(doc.Link),
 	}, nil
 }

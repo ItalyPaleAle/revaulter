@@ -203,9 +203,9 @@ func TestInfoLatestVersion(t *testing.T) {
 
 	t.Run("update checks enabled", func(t *testing.T) {
 		_, client := startUpdateCheckTestServer(t, "info-update-check-enabled.db", &updatecheck.Release{
-			Version:         "v3.1.0",
-			ReleaseNotes:    "## Changes",
-			ReleaseNotesURL: "https://releases.example.com/v3.1.0",
+			Version:      "v3.1.0",
+			ReleaseNotes: "## Changes",
+			Link:         "https://releases.example.com/v3.1.0",
 		})
 
 		info := getInfo(t, client)
@@ -214,7 +214,7 @@ func TestInfoLatestVersion(t *testing.T) {
 
 		_, body := getTestJSON(t, client, "/info", nil)
 		assert.NotContains(t, string(body), `"releaseNotes"`)
-		assert.NotContains(t, string(body), `"releaseNotesUrl"`)
+		assert.NotContains(t, string(body), `"link"`)
 
 		setTestAppVersion(t, "3.1.0")
 		info = getInfo(t, client)
@@ -239,9 +239,9 @@ func TestV2APILatestVersion(t *testing.T) {
 
 	t.Run("returns the latest version and its release notes and URL", func(t *testing.T) {
 		srv, client := startUpdateCheckTestServer(t, "latest-version-enabled.db", &updatecheck.Release{
-			Version:         "v3.1.0",
-			ReleaseNotes:    "## Changes\n\n- One",
-			ReleaseNotesURL: "https://releases.example.com/v3.1.0",
+			Version:      "v3.1.0",
+			ReleaseNotes: "## Changes\n\n- One",
+			Link:         "https://releases.example.com/v3.1.0",
 		})
 		cookie, _ := seedV2SessionCookie(t, srv, "user-latest-version", "Alice")
 
@@ -249,7 +249,7 @@ func TestV2APILatestVersion(t *testing.T) {
 		assert.Equal(t, v2LatestVersionResponse{
 			LatestVersion:   "v3.1.0",
 			ReleaseNotes:    "## Changes\n\n- One",
-			ReleaseNotesURL: "https://releases.example.com/v3.1.0",
+			Link:            "https://releases.example.com/v3.1.0",
 			UpdateAvailable: true,
 		}, res)
 

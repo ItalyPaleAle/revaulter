@@ -46,7 +46,7 @@ describe('getLatestRelease', () => {
             data: {
                 latestVersion: 'v3.1.0',
                 releaseNotes: '## Changes',
-                releaseNotesUrl: 'https://releases.example.com/v3.1.0',
+                link: 'https://releases.example.com/v3.1.0',
                 updateAvailable: true,
             },
         })
@@ -54,7 +54,7 @@ describe('getLatestRelease', () => {
         await expect(getLatestRelease()).resolves.toEqual({
             version: 'v3.1.0',
             releaseNotes: '## Changes',
-            releaseNotesUrl: 'https://releases.example.com/v3.1.0',
+            link: 'https://releases.example.com/v3.1.0',
         })
         expect(requestMock).toHaveBeenCalledWith('/v2/api/latest-version')
     })
@@ -69,11 +69,11 @@ describe('getLatestRelease', () => {
         await expect(getLatestRelease()).resolves.toEqual({
             version: 'v3.1.0',
             releaseNotes: null,
-            releaseNotesUrl: null,
+            link: null,
         })
     })
 
-    it.each([{}, { releaseNotesUrl: '/releases/v3.1.0' }, { releaseNotesUrl: 'javascript:void(0)' }])(
+    it.each([{}, { link: '/releases/v3.1.0' }, { link: 'javascript:void(0)' }])(
         'keeps the release notes when there is no absolute HTTP(S) URL (%j)',
         async (data) => {
             requestMock.mockResolvedValue({ data: { latestVersion: 'v3.1.0', releaseNotes: '## Changes', ...data } })
@@ -81,7 +81,7 @@ describe('getLatestRelease', () => {
             await expect(getLatestRelease()).resolves.toEqual({
                 version: 'v3.1.0',
                 releaseNotes: '## Changes',
-                releaseNotesUrl: null,
+                link: null,
             })
         }
     )

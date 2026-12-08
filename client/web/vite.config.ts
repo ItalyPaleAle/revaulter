@@ -175,7 +175,7 @@ function devLatestVersion(latestVersion: string): Plugin {
                 latestVersion,
                 updateAvailable: true,
                 releaseNotes: release?.body,
-                releaseNotesUrl: release?.html_url,
+                link: release?.html_url,
             }
         },
     }

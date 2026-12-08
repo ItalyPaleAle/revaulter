@@ -22,16 +22,16 @@ export async function getAvailableUpdate(): Promise<string | null> {
 type LatestVersionResponse = {
     latestVersion?: unknown
     releaseNotes?: unknown
-    releaseNotesUrl?: unknown
+    link?: unknown
 }
 
 export type LatestRelease = {
     version: string
     releaseNotes: string | null
-    releaseNotesUrl: string | null
+    link: string | null
 }
 
-function parseReleaseNotesUrl(value: unknown): string | null {
+function parseReleaseLink(value: unknown): string | null {
     if (typeof value !== 'string') {
         return null
     }
@@ -47,7 +47,7 @@ function parseReleaseNotesUrl(value: unknown): string | null {
 /** Fetches the latest release, or null if unavailable */
 export async function getLatestRelease(): Promise<LatestRelease | null> {
     const response = await Request<LatestVersionResponse>('/v2/api/latest-version')
-    const { latestVersion, releaseNotes, releaseNotesUrl } = response.data ?? {}
+    const { latestVersion, releaseNotes, link } = response.data ?? {}
     if (typeof latestVersion !== 'string' || latestVersion === '') {
         return null
     }
@@ -55,7 +55,7 @@ export async function getLatestRelease(): Promise<LatestRelease | null> {
     return {
         version: latestVersion,
         releaseNotes: typeof releaseNotes === 'string' && releaseNotes !== '' ? releaseNotes : null,
-        releaseNotesUrl: parseReleaseNotesUrl(releaseNotesUrl),
+        link: parseReleaseLink(link),
     }
 }
 

@@ -85,7 +85,7 @@ test('each settings tab has its own URL', async ({ page }) => {
 })
 
 // Dev builds disable update checks, so the update fields on /info and /v2/api/latest-version are stubbed
-async function mockAvailableUpdate(page, releaseNotes, releaseNotesUrl) {
+async function mockAvailableUpdate(page, releaseNotes, link) {
     await page.route('**/info', async (route) => {
         const response = await route.fetch()
         const info = await response.json()
@@ -96,7 +96,7 @@ async function mockAvailableUpdate(page, releaseNotes, releaseNotesUrl) {
         const latest = await response.json()
         await route.fulfill({
             response,
-            json: { ...latest, latestVersion: 'v99.0.0', updateAvailable: true, releaseNotes, releaseNotesUrl },
+            json: { ...latest, latestVersion: 'v99.0.0', updateAvailable: true, releaseNotes, link },
         })
     })
 }

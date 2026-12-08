@@ -133,9 +133,9 @@ func TestFetcherLatestVersion(t *testing.T) {
 	t.Run("returns the release notes and URL", func(t *testing.T) {
 		notes := strings.Repeat("- A change in this release\n", 1000)
 		doc, err := json.Marshal(map[string]string{
-			"version":         "v3.1.0",
-			"releaseNotes":    "\n" + notes,
-			"releaseNotesUrl": "https://releases.example.com/v3.1.0",
+			"version":      "v3.1.0",
+			"releaseNotes": "\n" + notes,
+			"link":         "https://releases.example.com/v3.1.0",
 		})
 		require.NoError(t, err)
 		f := newFetcher(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -146,7 +146,7 @@ func TestFetcherLatestVersion(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "v3.1.0", latest.Version)
 		assert.Equal(t, strings.TrimSpace(notes), latest.ReleaseNotes)
-		assert.Equal(t, "https://releases.example.com/v3.1.0", latest.ReleaseNotesURL)
+		assert.Equal(t, "https://releases.example.com/v3.1.0", latest.Link)
 	})
 
 	t.Run("fails when the release notes aren't a string", func(t *testing.T) {

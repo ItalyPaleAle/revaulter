@@ -89,7 +89,7 @@ export function nextPageUrl(link: string | null): string | null {
 
 export type LatestDocument = {
     version: string
-    releaseNotesUrl: string
+    link: string
     releaseNotes?: string
 }
 
@@ -288,7 +288,7 @@ async function main(): Promise<void> {
 
     const doc: LatestDocument = {
         version: latest,
-        releaseNotesUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(latest)}`,
+        link: `https://github.com/${repo}/releases/tag/${encodeURIComponent(latest)}`,
     }
     const releaseNotes = await getReleaseNotes({ repo, tag: latest, token })
     if (releaseNotes) {

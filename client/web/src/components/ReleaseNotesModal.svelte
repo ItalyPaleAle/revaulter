@@ -87,10 +87,10 @@ function handleWindowKeydown(event: KeyboardEvent) {
             {/if}
         </div>
 
-        {#if release?.releaseNotesUrl}
+        {#if release?.link}
             <div class="border-t border-neutral-200 px-5 py-3 text-sm dark:border-neutral-800">
                 <a
-                    href={release.releaseNotesUrl}
+                    href={release.link}
                     target="_blank"
                     rel="noreferrer"
                     class="font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-neutral-50"

@@ -61,7 +61,7 @@ func (s *Server) RouteInfoHandler(c *gin.Context) {
 type v2LatestVersionResponse struct {
 	LatestVersion   string `json:"latestVersion,omitempty"`
 	ReleaseNotes    string `json:"releaseNotes,omitempty"`
-	ReleaseNotesURL string `json:"releaseNotesUrl,omitempty"`
+	Link            string `json:"link,omitempty"`
 	UpdateAvailable bool   `json:"updateAvailable"`
 }
 
@@ -77,7 +77,7 @@ func (s *Server) RouteV2APILatestVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, v2LatestVersionResponse{
 		LatestVersion:   res.LatestVersion,
 		ReleaseNotes:    res.ReleaseNotes,
-		ReleaseNotesURL: res.ReleaseNotesURL,
+		Link:            res.Link,
 		UpdateAvailable: updatecheck.IsNewer(buildinfo.AppVersion, res.LatestVersion),
 	})
 }
