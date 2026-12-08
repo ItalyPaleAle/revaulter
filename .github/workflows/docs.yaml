@@ -69,8 +69,10 @@ jobs:
       # Installed before authenticating, so no package install script runs while the Vercel token is in the environment
       - name: Install Vercel CLI
         run: |
-          npm install --global --ignore-scripts "vercel@${VERCEL_CLI_VERSION}"
-          vercel --version
+          vercel_prefix="${RUNNER_TEMP}/vercel-cli"
+          npm install --global --prefix "$vercel_prefix" --ignore-scripts "vercel@${VERCEL_CLI_VERSION}"
+          PATH="$vercel_prefix/bin:$PATH" vercel --version
+          echo "$vercel_prefix/bin" >> "$GITHUB_PATH"
 
       # Sets VERCEL_TOKEN and VERCEL_ORG_ID for the following steps
       - name: Authenticate Vercel CLI

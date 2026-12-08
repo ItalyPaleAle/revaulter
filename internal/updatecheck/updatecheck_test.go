@@ -91,10 +91,6 @@ func TestIsNewer(t *testing.T) {
 	}
 }
 
-func TestReleaseNotesURL(t *testing.T) {
-	assert.Equal(t, "https://github.com/ItalyPaleAle/revaulter/releases/tag/v3.1.0", ReleaseNotesURL("v3.1.0"))
-}
-
 func TestFetcherLatestVersion(t *testing.T) {
 	newFetcher := func(t *testing.T, handler http.HandlerFunc) *Fetcher {
 		t.Helper()
@@ -134,9 +130,13 @@ func TestFetcherLatestVersion(t *testing.T) {
 		assert.Equal(t, "v3.1.0", latest.Version)
 	})
 
-	t.Run("returns the release notes", func(t *testing.T) {
+	t.Run("returns the release notes and URL", func(t *testing.T) {
 		notes := strings.Repeat("- A change in this release\n", 1000)
-		doc, err := json.Marshal(map[string]string{"version": "v3.1.0", "releaseNotes": "\n" + notes})
+		doc, err := json.Marshal(map[string]string{
+			"version":         "v3.1.0",
+			"releaseNotes":    "\n" + notes,
+			"releaseNotesUrl": "https://releases.example.com/v3.1.0",
+		})
 		require.NoError(t, err)
 		f := newFetcher(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(doc)
@@ -146,6 +146,7 @@ func TestFetcherLatestVersion(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "v3.1.0", latest.Version)
 		assert.Equal(t, strings.TrimSpace(notes), latest.ReleaseNotes)
+		assert.Equal(t, "https://releases.example.com/v3.1.0", latest.ReleaseNotesURL)
 	})
 
 	t.Run("fails when the release notes aren't a string", func(t *testing.T) {

@@ -8,10 +8,6 @@ type ServerInfo = {
     updateAvailable?: unknown
 }
 
-export function releaseNotesUrl(version: string): string {
-    return `https://github.com/ItalyPaleAle/revaulter/releases/tag/${encodeURIComponent(version)}`
-}
-
 /** Returns the available update version from GET /info, or null if up to date or disabled */
 export async function getAvailableUpdate(): Promise<string | null> {
     const response = await Request<ServerInfo>('/info')
@@ -26,17 +22,32 @@ export async function getAvailableUpdate(): Promise<string | null> {
 type LatestVersionResponse = {
     latestVersion?: unknown
     releaseNotes?: unknown
+    releaseNotesUrl?: unknown
 }
 
 export type LatestRelease = {
     version: string
     releaseNotes: string | null
+    releaseNotesUrl: string | null
 }
 
-/** Fetches the latest release and Markdown release notes, or null if unavailable */
+function parseReleaseNotesUrl(value: unknown): string | null {
+    if (typeof value !== 'string') {
+        return null
+    }
+
+    try {
+        const url = new URL(value)
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+    } catch {
+        return null
+    }
+}
+
+/** Fetches the latest release, or null if unavailable */
 export async function getLatestRelease(): Promise<LatestRelease | null> {
     const response = await Request<LatestVersionResponse>('/v2/api/latest-version')
-    const { latestVersion, releaseNotes } = response.data ?? {}
+    const { latestVersion, releaseNotes, releaseNotesUrl } = response.data ?? {}
     if (typeof latestVersion !== 'string' || latestVersion === '') {
         return null
     }
@@ -44,6 +55,7 @@ export async function getLatestRelease(): Promise<LatestRelease | null> {
     return {
         version: latestVersion,
         releaseNotes: typeof releaseNotes === 'string' && releaseNotes !== '' ? releaseNotes : null,
+        releaseNotesUrl: parseReleaseNotesUrl(releaseNotesUrl),
     }
 }
 

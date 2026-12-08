@@ -85,7 +85,7 @@ test('each settings tab has its own URL', async ({ page }) => {
 })
 
 // Dev builds disable update checks, so the update fields on /info and /v2/api/latest-version are stubbed
-async function mockAvailableUpdate(page, releaseNotes) {
+async function mockAvailableUpdate(page, releaseNotes, releaseNotesUrl) {
     await page.route('**/info', async (route) => {
         const response = await route.fetch()
         const info = await response.json()
@@ -96,7 +96,7 @@ async function mockAvailableUpdate(page, releaseNotes) {
         const latest = await response.json()
         await route.fulfill({
             response,
-            json: { ...latest, latestVersion: 'v99.0.0', updateAvailable: true, releaseNotes },
+            json: { ...latest, latestVersion: 'v99.0.0', updateAvailable: true, releaseNotes, releaseNotesUrl },
         })
     })
 }
@@ -135,7 +135,8 @@ test('release notes open in a modal', async ({ page }) => {
             '<img src=x onerror="window.releaseNotesScriptRan = true">',
             '',
             '[Not a link](javascript:window.releaseNotesScriptRan=true)',
-        ].join('\n')
+        ].join('\n'),
+        'https://releases.example.com/v99.0.0'
     )
     const auth = await registerAndReachReady(page, 'Settings User')
 
@@ -149,9 +150,9 @@ test('release notes open in a modal', async ({ page }) => {
         await expect(dialog.getByRole('heading', { name: 'Changes', exact: true })).toBeVisible()
         await expect(dialog.getByRole('listitem').filter({ hasText: 'Sign with ssh-agent' })).toBeVisible()
         await expect(dialog.getByRole('link', { name: 'docs', exact: true })).toHaveAttribute('target', '_blank')
-        await expect(dialog.getByRole('link', { name: 'View the release on GitHub' })).toHaveAttribute(
+        await expect(dialog.getByRole('link', { name: 'View the release' })).toHaveAttribute(
             'href',
-            'https://github.com/ItalyPaleAle/revaulter/releases/tag/v99.0.0'
+            'https://releases.example.com/v99.0.0'
         )
 
         // Raw HTML is escaped and javascript: links are stripped

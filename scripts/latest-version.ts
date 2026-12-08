@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Builds the JSON document published at /latest ({"version": "v3.0.0", "releaseNotes": "..."})
+// Builds the JSON document published at /latest with the version, release URL, and optional Markdown notes
 // Uses Git tags rather than GitHub releases because docs deploy on tag push before the release workflow finishes, and because a patch release on an older major branch would otherwise become GitHub's "latest" release
 //
 // Usage: node scripts/latest-version.ts [--github-env NAME] [owner/repo]
@@ -89,6 +89,7 @@ export function nextPageUrl(link: string | null): string | null {
 
 export type LatestDocument = {
     version: string
+    releaseNotesUrl: string
     releaseNotes?: string
 }
 
@@ -285,7 +286,10 @@ async function main(): Promise<void> {
         throw new Error(`None of the ${tags.length} tags in ${repo} is a released version`)
     }
 
-    const doc: LatestDocument = { version: latest }
+    const doc: LatestDocument = {
+        version: latest,
+        releaseNotesUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(latest)}`,
+    }
     const releaseNotes = await getReleaseNotes({ repo, tag: latest, token })
     if (releaseNotes) {
         doc.releaseNotes = releaseNotes

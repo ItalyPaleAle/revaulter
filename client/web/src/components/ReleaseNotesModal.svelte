@@ -5,7 +5,7 @@ import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
 import LoadingSpinner from '$components/LoadingSpinner.svelte'
 import { renderReleaseNotes } from '$lib/release-notes'
-import { getLatestRelease, type LatestRelease, releaseNotesUrl } from '$lib/update-check.svelte'
+import { getLatestRelease, type LatestRelease } from '$lib/update-check.svelte'
 
 interface Props {
     /** Newer version that is available, such as "v3.1.0" */
@@ -87,16 +87,18 @@ function handleWindowKeydown(event: KeyboardEvent) {
             {/if}
         </div>
 
-        <div class="border-t border-neutral-200 px-5 py-3 text-sm dark:border-neutral-800">
-            <a
-                href={releaseNotesUrl(notesVersion)}
-                target="_blank"
-                rel="noreferrer"
-                class="font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-neutral-50"
-            >
-                View the release on GitHub
-            </a>
-        </div>
+        {#if release?.releaseNotesUrl}
+            <div class="border-t border-neutral-200 px-5 py-3 text-sm dark:border-neutral-800">
+                <a
+                    href={release.releaseNotesUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    class="font-medium text-neutral-700 underline underline-offset-2 hover:text-neutral-950 dark:text-neutral-300 dark:hover:text-neutral-50"
+                >
+                    View the release
+                </a>
+            </div>
+        {/if}
     </div>
 </section>
 

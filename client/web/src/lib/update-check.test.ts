@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Request } from '$lib/request'
-import { getAvailableUpdate, getLatestRelease, releaseNotesUrl, UpdateCheck } from '$lib/update-check.svelte'
+import { getAvailableUpdate, getLatestRelease, UpdateCheck } from '$lib/update-check.svelte'
 
 vi.mock('$lib/request', () => ({
     Request: vi.fn(),
@@ -41,12 +41,21 @@ describe('getAvailableUpdate', () => {
 })
 
 describe('getLatestRelease', () => {
-    it('returns the latest version and its release notes', async () => {
+    it('returns the latest version and its release notes and URL', async () => {
         requestMock.mockResolvedValue({
-            data: { latestVersion: 'v3.1.0', releaseNotes: '## Changes', updateAvailable: true },
+            data: {
+                latestVersion: 'v3.1.0',
+                releaseNotes: '## Changes',
+                releaseNotesUrl: 'https://releases.example.com/v3.1.0',
+                updateAvailable: true,
+            },
         })
 
-        await expect(getLatestRelease()).resolves.toEqual({ version: 'v3.1.0', releaseNotes: '## Changes' })
+        await expect(getLatestRelease()).resolves.toEqual({
+            version: 'v3.1.0',
+            releaseNotes: '## Changes',
+            releaseNotesUrl: 'https://releases.example.com/v3.1.0',
+        })
         expect(requestMock).toHaveBeenCalledWith('/v2/api/latest-version')
     })
 
@@ -57,8 +66,25 @@ describe('getLatestRelease', () => {
     ])('returns no release notes when they are %s', async (_, data) => {
         requestMock.mockResolvedValue({ data: { latestVersion: 'v3.1.0', updateAvailable: true, ...data } })
 
-        await expect(getLatestRelease()).resolves.toEqual({ version: 'v3.1.0', releaseNotes: null })
+        await expect(getLatestRelease()).resolves.toEqual({
+            version: 'v3.1.0',
+            releaseNotes: null,
+            releaseNotesUrl: null,
+        })
     })
+
+    it.each([{}, { releaseNotesUrl: '/releases/v3.1.0' }, { releaseNotesUrl: 'javascript:void(0)' }])(
+        'keeps the release notes when there is no absolute HTTP(S) URL (%j)',
+        async (data) => {
+            requestMock.mockResolvedValue({ data: { latestVersion: 'v3.1.0', releaseNotes: '## Changes', ...data } })
+
+            await expect(getLatestRelease()).resolves.toEqual({
+                version: 'v3.1.0',
+                releaseNotes: '## Changes',
+                releaseNotesUrl: null,
+            })
+        }
+    )
 
     it.each([
         ['update checks are disabled', { updateAvailable: false }],
@@ -121,11 +147,5 @@ describe('UpdateCheck', () => {
         stop()
         await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000)
         expect(requestMock).toHaveBeenCalledTimes(2)
-    })
-})
-
-describe('releaseNotesUrl', () => {
-    it('links to the GitHub release of the version', () => {
-        expect(releaseNotesUrl('v3.1.0')).toBe('https://github.com/ItalyPaleAle/revaulter/releases/tag/v3.1.0')
     })
 })

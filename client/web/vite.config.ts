@@ -147,9 +147,10 @@ export default defineConfig(({ mode }) => {
 
 // Dev-only Vite plugin that injects simulated update-check fields into /info and /v2/api/latest-version
 function devLatestVersion(latestVersion: string): Plugin {
-    let releaseNotes: Promise<string | undefined> | undefined
-    const getReleaseNotes = () => {
-        releaseNotes ??= fetch(
+    type GitHubRelease = { body?: string; html_url?: string }
+    let release: Promise<GitHubRelease | undefined> | undefined
+    const getRelease = () => {
+        release ??= fetch(
             `https://api.github.com/repos/ItalyPaleAle/revaulter/releases/tags/${encodeURIComponent(latestVersion)}`,
             { headers: { Accept: 'application/vnd.github+json' } }
         )
@@ -157,23 +158,26 @@ function devLatestVersion(latestVersion: string): Plugin {
                 if (!res.ok) {
                     throw new Error(`response has status code ${res.status}`)
                 }
-                const release = (await res.json()) as { body?: string }
-                return release.body
+                return (await res.json()) as GitHubRelease
             })
             .catch((err) => {
                 console.warn(`Failed to load the release notes of ${latestVersion} from GitHub:`, err)
                 return undefined
             })
-        return releaseNotes
+        return release
     }
 
     const overrides: Record<string, () => Promise<Record<string, unknown>>> = {
         '/info': async () => ({ latestVersion, updateAvailable: true }),
-        '/v2/api/latest-version': async () => ({
-            latestVersion,
-            updateAvailable: true,
-            releaseNotes: await getReleaseNotes(),
-        }),
+        '/v2/api/latest-version': async () => {
+            const release = await getRelease()
+            return {
+                latestVersion,
+                updateAvailable: true,
+                releaseNotes: release?.body,
+                releaseNotesUrl: release?.html_url,
+            }
+        },
     }
 
     return {

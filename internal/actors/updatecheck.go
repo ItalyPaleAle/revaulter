@@ -28,15 +28,17 @@ type LatestVersionFetcher func(ctx context.Context) (updatecheck.Release, error)
 // UpdateCheckResult holds the result of the last successful update check
 type UpdateCheckResult struct {
 	// Empty until a check succeeds
-	LatestVersion string
-	ReleaseNotes  string
-	CheckedAt     time.Time
+	LatestVersion   string
+	ReleaseNotes    string
+	ReleaseNotesURL string
+	CheckedAt       time.Time
 }
 
 type updateCheckState struct {
-	LatestVersion string
-	ReleaseNotes  string
-	CheckedAt     time.Time
+	LatestVersion   string
+	ReleaseNotes    string
+	ReleaseNotesURL string
+	CheckedAt       time.Time
 	// Highest version already logged as a warning, so each release is logged once
 	LoggedVersion string
 }
@@ -108,9 +110,10 @@ func (a *updateCheckActor) Peek(ctx context.Context, method string, _ actor.Enve
 		return nil, fmt.Errorf("failed to load update check result: %w", err)
 	}
 	return UpdateCheckResult{
-		LatestVersion: st.LatestVersion,
-		ReleaseNotes:  st.ReleaseNotes,
-		CheckedAt:     st.CheckedAt,
+		LatestVersion:   st.LatestVersion,
+		ReleaseNotes:    st.ReleaseNotes,
+		ReleaseNotesURL: st.ReleaseNotesURL,
+		CheckedAt:       st.CheckedAt,
 	}, nil
 }
 
@@ -145,6 +148,7 @@ func (a *updateCheckActor) Alarm(ctx context.Context, name string, _ actor.Envel
 	latest := release.Version
 	st.LatestVersion = latest
 	st.ReleaseNotes = release.ReleaseNotes
+	st.ReleaseNotesURL = release.ReleaseNotesURL
 	st.CheckedAt = time.Now()
 
 	// Persist LoggedVersion before emitting the warning so a failed state write doesn't log duplicates
@@ -165,7 +169,7 @@ func (a *updateCheckActor) Alarm(ctx context.Context, name string, _ actor.Envel
 		a.log.WarnContext(ctx, "A new version of Revaulter is available",
 			slog.String("currentVersion", updatecheck.Canonical(current)),
 			slog.String("latestVersion", latest),
-			slog.String("releaseNotes", updatecheck.ReleaseNotesURL(latest)),
+			slog.String("releaseNotes", release.ReleaseNotesURL),
 		)
 	} else {
 		a.log.DebugContext(ctx, "Checked for new versions of Revaulter", slog.String("latestVersion", latest))

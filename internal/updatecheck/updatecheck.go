@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -17,11 +16,6 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 )
-
-// ReleaseNotesURL returns the GitHub release URL for a version tag
-func ReleaseNotesURL(version string) string {
-	return "https://github.com/ItalyPaleAle/revaulter/releases/tag/" + url.PathEscape(version)
-}
 
 const (
 	fetchTimeout    = 30 * time.Second
@@ -90,13 +84,15 @@ func NewFetcher() *Fetcher {
 
 // Release describes the latest published Revaulter release
 type Release struct {
-	Version      string
-	ReleaseNotes string
+	Version         string
+	ReleaseNotes    string
+	ReleaseNotesURL string
 }
 
 type latestVersionDocument struct {
-	Version      string `json:"version"`
-	ReleaseNotes string `json:"releaseNotes"`
+	Version         string `json:"version"`
+	ReleaseNotes    string `json:"releaseNotes"`
+	ReleaseNotesURL string `json:"releaseNotesUrl"`
 }
 
 // LatestRelease fetches the latest release metadata without sending any server-identifying information
@@ -140,7 +136,8 @@ func (f *Fetcher) LatestRelease(parentCtx context.Context) (Release, error) {
 	}
 
 	return Release{
-		Version:      version,
-		ReleaseNotes: strings.TrimSpace(doc.ReleaseNotes),
+		Version:         version,
+		ReleaseNotes:    strings.TrimSpace(doc.ReleaseNotes),
+		ReleaseNotesURL: strings.TrimSpace(doc.ReleaseNotesURL),
 	}, nil
 }

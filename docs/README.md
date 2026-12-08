@@ -6,6 +6,6 @@ To publish them at any other time, run that workflow by hand from the Actions ta
 
 ## Latest version
 
-Each deploy publishes `/latest`, a JSON file (`{"version": "v3.x.x", "releaseNotes": "..."}`) that Revaulter servers fetch to check for updates. `scripts/latest-version.ts` builds it from the highest stable version tag on GitHub and its tag message.
+Each deploy publishes `/latest` with the highest stable version, its `releaseNotesUrl`, and `releaseNotes` if the GitHub tag has a message. Revaulter servers fetch this JSON document to check for updates.
 
 Because servers fetch `/latest` directly rather than from a browser, add a Vercel firewall rule that bypasses challenges for `/latest`.
