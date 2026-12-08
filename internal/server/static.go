@@ -21,7 +21,12 @@ import (
 
 const staticBaseDir = "dist"
 
-func (s *Server) serveClient() []gin.HandlerFunc {
+func (s *Server) serveClient() ([]gin.HandlerFunc, error) {
+	staticSrv, err := newStaticFileServer(web.StaticFS)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize static file server: %w", err)
+	}
+
 	return []gin.HandlerFunc{
 		func(c *gin.Context) {
 			if !prepareStaticResponse(c) {
@@ -29,9 +34,45 @@ func (s *Server) serveClient() []gin.HandlerFunc {
 			}
 
 			// Serve the request from the embedded FS
-			serveStaticFiles(c, c.Request.URL.Path, web.StaticFS)
+			staticSrv.serve(c, c.Request.URL.Path)
 		},
+	}, nil
+}
+
+type staticFileServer struct {
+	fs      fs.FS
+	pageCSP map[string]string
+}
+
+// newStaticFileServer precomputes the Content-Security-Policy for every HTML page under staticBaseDir
+func newStaticFileServer(filesystem fs.FS) (*staticFileServer, error) {
+	pageCSP := make(map[string]string)
+
+	err := fs.WalkDir(filesystem, staticBaseDir, func(filePath string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !webclient.IsHTMLPage(d.Name()) {
+			return nil
+		}
+
+		page, err := fs.ReadFile(filesystem, filePath)
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", filePath, err)
+		}
+
+		relPath := strings.TrimPrefix(filePath, staticBaseDir+"/")
+		pageCSP[relPath] = webclient.ContentSecurityPolicy(page)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
+
+	return &staticFileServer{
+		fs:      filesystem,
+		pageCSP: pageCSP,
+	}, nil
 }
 
 // Invoked before serving static files from embedded FS or proxy
@@ -46,7 +87,7 @@ func prepareStaticResponse(c *gin.Context) (ok bool) {
 }
 
 // Serve static files from an embedded FS
-func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
+func (s *staticFileServer) serve(c *gin.Context, reqPath string) {
 	// Normalize the request path before use
 	// Backslashes are converted to forward slashes because some browsers parse "\" as "/" in Location headers, which would let "\evil.com" be interpreted as the protocol-relative URL "//evil.com"
 	// path.Clean collapses "..", duplicate slashes, and trailing slashes, then prefixes with "/" and ensures the cleaned result is a host-relative absolute path
@@ -54,7 +95,7 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 	reqPath = strings.TrimPrefix(reqPath, "/")
 
 	// Check if the static file exists
-	f, err := filesystem.Open(staticBaseDir + "/" + reqPath)
+	f, err := s.fs.Open(staticBaseDir + "/" + reqPath)
 	if err != nil {
 		// If there's no "index.html" at the end, try appending that
 		if reqPath != "index.html" && !strings.HasSuffix(reqPath, "/index.html") {
@@ -63,7 +104,7 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 				safeRedirectLocation(c, reqPath)
 				return
 			}
-			serveStaticFiles(c, path.Join(reqPath, "index.html"), filesystem)
+			s.serve(c, path.Join(reqPath, "index.html"))
 			return
 		}
 		AbortWithErrorJSON(c, NewResponseError(http.StatusNotFound, "Page not found"))
@@ -95,13 +136,19 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 		}
 
 		// Load the index.html file in the directory instead
-		serveStaticFiles(c, path.Join(reqPath, "index.html"), filesystem)
+		s.serve(c, path.Join(reqPath, "index.html"))
 		return
 	}
 
 	// Apply page security headers to the actual file being served, including SPA index fallbacks
 	if webclient.IsHTMLPage(reqPath) {
-		setPageSecurityHeaders(c.Writer)
+		csp, ok := s.pageCSP[reqPath]
+		if !ok {
+			AbortWithErrorJSON(c, fmt.Errorf("missing Content-Security-Policy for %s", reqPath))
+			return
+		}
+
+		setPageSecurityHeaders(c.Writer, csp)
 	}
 
 	setStaticCacheHeaders(c.Writer, reqPath)
@@ -121,7 +168,7 @@ func serveStaticFiles(c *gin.Context, reqPath string, filesystem fs.FS) {
 // This prevents user-controlled path segments from producing protocol-relative Locations such as "//evil.com" that would navigate the browser to a different origin
 // The original request's query string is NOT forwarded to prevent certain attacks (static-file directory redirects don't need a query string anyways)
 func safeRedirectLocation(c *gin.Context, reqPath string) {
-	// reqPath has already been normalized by serveStaticFiles, so this just reattaches the leading slash and appends the trailing slash for the redirect
+	// reqPath has already been normalized by staticFileServer.serve, so this just reattaches the leading slash and appends the trailing slash for the redirect
 	redirect := "/" + reqPath + "/"
 	c.Header("Location", redirect)
 	c.Status(http.StatusMovedPermanently)
@@ -137,8 +184,8 @@ func setStaticCacheHeaders(w http.ResponseWriter, reqPath string) {
 	w.Header().Set("Cache-Control", webclient.HashedAssetCacheControl)
 }
 
-func setPageSecurityHeaders(w http.ResponseWriter) {
-	w.Header().Set("Content-Security-Policy", webclient.ContentSecurityPolicy)
+func setPageSecurityHeaders(w http.ResponseWriter, csp string) {
+	w.Header().Set("Content-Security-Policy", csp)
 
 	// Legacy clickjacking protection for browsers that don't support CSP frame-ancestors
 	w.Header().Set("X-Frame-Options", webclient.FrameOptions)

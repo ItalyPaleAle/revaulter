@@ -292,10 +292,13 @@ func verifyManifestFiles(ctx context.Context, client *http.Client, log *slog.Log
 // verifyServedFile fetches urlPath (the manifest path or "/") and checks its size, SHA-256, and headers against f
 func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger, server string, urlPath string, f integrity.FileEntry) ([]Mismatch, error) {
 	fullURL := server + "/" + strings.TrimPrefix(urlPath, "/")
-	gotSha, gotSize, header, err := fetchRemoteFile(ctx, client, fullURL)
+	body, header, err := fetchRemoteFile(ctx, client, fullURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", urlPath, err)
 	}
+	sum := sha256.Sum256(body)
+	gotSha := hex.EncodeToString(sum[:])
+	gotSize := int64(len(body))
 
 	var mismatches []Mismatch
 	switch {
@@ -316,7 +319,7 @@ func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger
 	}
 
 	// Header rules depend on the file, so the root page gets the rules of index.html
-	mismatches = append(mismatches, checkHeaders(urlPath, f.Path, header)...)
+	mismatches = append(mismatches, checkHeaders(urlPath, f.Path, header, body)...)
 
 	if len(mismatches) == 0 {
 		log.Debug("ok", slog.String("path", urlPath))
@@ -326,7 +329,7 @@ func verifyServedFile(ctx context.Context, client *http.Client, log *slog.Logger
 }
 
 // checkHeaders checks response security headers using rules for entryPath, reporting mismatches under displayPath
-func checkHeaders(displayPath string, entryPath string, header http.Header) []Mismatch {
+func checkHeaders(displayPath string, entryPath string, header http.Header, body []byte) []Mismatch {
 	var mismatches []Mismatch
 	add := func(name string, expected string) {
 		mismatches = append(mismatches, Mismatch{
@@ -350,8 +353,11 @@ func checkHeaders(displayPath string, entryPath string, header http.Header) []Mi
 
 	mediaType, params, _ := mime.ParseMediaType(headerValue(header, "Content-Type"))
 	if webclient.IsHTMLPage(entryPath) {
-		if headerValue(header, "Content-Security-Policy") != webclient.ContentSecurityPolicy {
-			add("Content-Security-Policy", strconv.Quote(webclient.ContentSecurityPolicy))
+		// Derive the expected CSP from the served body
+		// Tampered HTML is caught by the size/sha256 check above
+		csp := webclient.ContentSecurityPolicy(body)
+		if headerValue(header, "Content-Security-Policy") != csp {
+			add("Content-Security-Policy", strconv.Quote(csp))
 		}
 		if !strings.EqualFold(headerValue(header, "X-Frame-Options"), webclient.FrameOptions) {
 			add("X-Frame-Options", strconv.Quote(webclient.FrameOptions))
@@ -391,31 +397,30 @@ func requiresRevalidation(cacheControl string) bool {
 	return false
 }
 
-func fetchRemoteFile(ctx context.Context, client *http.Client, fullURL string) (sha string, size int64, header http.Header, err error) {
+func fetchRemoteFile(ctx context.Context, client *http.Client, fullURL string) (body []byte, header http.Header, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
-		return "", 0, nil, err
+		return nil, nil, err
 	}
 
 	// #nosec G704 -- redirects are disabled on the client and req targets are built from the already parsed server URL used to create the verifier client
 	res, err := client.Do(req)
 	if err != nil {
-		return "", 0, nil, err
+		return nil, nil, err
 	}
 	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
-		return "", 0, nil, fmt.Errorf("unexpected status %d", res.StatusCode)
+		return nil, nil, fmt.Errorf("unexpected status %d", res.StatusCode)
 	}
 
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(res.Body, maxDocumentSize+1))
+	body, err = io.ReadAll(io.LimitReader(res.Body, maxDocumentSize+1))
 	if err != nil {
-		return "", 0, nil, err
+		return nil, nil, err
 	}
-	if n > maxDocumentSize {
-		return "", 0, nil, ErrDocumentTooLarge
+	if len(body) > maxDocumentSize {
+		return nil, nil, ErrDocumentTooLarge
 	}
 
-	return hex.EncodeToString(h.Sum(nil)), n, res.Header, nil
+	return body, res.Header, nil
 }

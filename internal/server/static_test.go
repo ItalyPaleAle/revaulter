@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -24,18 +25,27 @@ func TestServeStaticFilesSetsSecurityHeadersForRootIndex(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 
-	serveStaticFiles(c, "/", web.StaticFS)
+	staticSrv, err := newStaticFileServer(web.StaticFS)
+	require.NoError(t, err)
+
+	staticSrv.serve(c, "/")
+
+	index, err := fs.ReadFile(web.StaticFS, "dist/index.html")
+	require.NoError(t, err)
 
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, webclient.ContentSecurityPolicy, w.Header().Get("Content-Security-Policy"))
+	require.Equal(t, string(index), w.Body.String())
+	require.Equal(t, webclient.ContentSecurityPolicy(index), w.Header().Get("Content-Security-Policy"))
 	require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 	require.Equal(t, "no-cache", w.Header().Get("Cache-Control"))
 	require.Equal(t, "text/html; charset=utf-8", w.Header().Get("Content-Type"))
 }
 
+const staticTestIndex = `<!doctype html><script type="importmap">{"integrity":{"/lib.BDPNNJE6.js":"sha384-abc"}}</script><title>Revaulter</title>`
+
 // staticTestFS mimics the layout of the built web client
 var staticTestFS = fstest.MapFS{
-	"dist/index.html":           {Data: []byte("<!doctype html><title>Revaulter</title>"), ModTime: time.Now()},
+	"dist/index.html":           {Data: []byte(staticTestIndex), ModTime: time.Now()},
 	"dist/sw.js":                {Data: []byte("self.registration.unregister()"), ModTime: time.Now()},
 	"dist/manifest.webmanifest": {Data: []byte(`{"name":"Revaulter"}`), ModTime: time.Now()},
 	"dist/index.BRYUrt02.js":    {Data: []byte("console.log('revaulter')"), ModTime: time.Now()},
@@ -45,13 +55,16 @@ var staticTestFS = fstest.MapFS{
 func serveStaticTestFile(t *testing.T, reqPath string, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 
+	staticSrv, err := newStaticFileServer(staticTestFS)
+	require.NoError(t, err)
+
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, reqPath, nil)
 	maps.Copy(c.Request.Header, header)
 
-	serveStaticFiles(c, reqPath, staticTestFS)
+	staticSrv.serve(c, reqPath)
 	c.Writer.WriteHeaderNow()
 
 	return w
@@ -59,12 +72,15 @@ func serveStaticTestFile(t *testing.T, reqPath string, header http.Header) *http
 
 func TestWebManifestIconsExist(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	staticSrv, err := newStaticFileServer(web.StaticFS)
+	require.NoError(t, err)
+
 	serve := func(t *testing.T, p string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, p, nil)
-		serveStaticFiles(c, p, web.StaticFS)
+		staticSrv.serve(c, p)
 		return w
 	}
 
@@ -77,7 +93,7 @@ func TestWebManifestIconsExist(t *testing.T) {
 			Type string `json:"type"`
 		} `json:"icons"`
 	}
-	err := json.Unmarshal(w.Body.Bytes(), &manifest)
+	err = json.Unmarshal(w.Body.Bytes(), &manifest)
 	require.NoError(t, err)
 	require.NotEmpty(t, manifest.Icons)
 
@@ -131,7 +147,26 @@ func TestServeStaticFilesIgnoresConditionalRequests(t *testing.T) {
 	})
 
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, "<!doctype html><title>Revaulter</title>", w.Body.String())
+	require.Equal(t, staticTestIndex, w.Body.String())
+}
+
+func TestServeStaticFilesAllowsImportMap(t *testing.T) {
+	// SHA-256 hash of the import map in staticTestIndex
+	const scriptSrc = "script-src 'self' 'wasm-unsafe-eval' 'sha256-9VfBDUMppB/hcIxH8k5JSTPf30CVH8OBo+LCDX5PJk4='; "
+
+	for _, p := range []string{"/", "/index.html"} {
+		t.Run(p, func(t *testing.T) {
+			w := serveStaticTestFile(t, p, nil)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, staticTestIndex, w.Body.String())
+			require.Contains(t, w.Header().Get("Content-Security-Policy"), scriptSrc)
+		})
+	}
+
+	w := serveStaticTestFile(t, "/index.BRYUrt02.js", nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Empty(t, w.Header().Get("Content-Security-Policy"))
 }
 
 func TestServeStaticFilesDisableClientCache(t *testing.T) {

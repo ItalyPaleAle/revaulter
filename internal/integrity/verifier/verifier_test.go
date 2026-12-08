@@ -262,7 +262,7 @@ type fixtureFile struct {
 
 var fixtureFiles = []fixtureFile{
 	{path: "index.BRYUrt02.js", body: "console.log('revaulter')", contentType: "text/javascript; charset=utf-8"},
-	{path: "index.html", body: "<!doctype html><title>Revaulter</title>", contentType: "text/html; charset=utf-8"},
+	{path: "index.html", body: `<!doctype html><script type="importmap">{"integrity":{"/index.BRYUrt02.js":"sha384-abc"}}</script><title>Revaulter</title>`, contentType: "text/html; charset=utf-8"},
 	{path: "sw.js", body: "self.registration.unregister()", contentType: "text/javascript; charset=utf-8"},
 }
 
@@ -311,7 +311,7 @@ func newFixtureServer(t *testing.T, tamper func(urlPath string, header http.Head
 		h.Set("Cross-Origin-Resource-Policy", webclient.CrossOriginResourcePolicy)
 		h.Set("Content-Type", file.contentType)
 		if webclient.IsHTMLPage(file.path) {
-			h.Set("Content-Security-Policy", webclient.ContentSecurityPolicy)
+			h.Set("Content-Security-Policy", webclient.ContentSecurityPolicy([]byte(file.body)))
 			h.Set("X-Frame-Options", webclient.FrameOptions)
 		}
 		if webclient.IsHashedAsset(file.path) {
@@ -348,6 +348,22 @@ func TestVerifyManifestFiles_ChecksRootPage(t *testing.T) {
 	srv := newFixtureServer(t, func(urlPath string, _ http.Header, body *string) {
 		if urlPath == "/" {
 			*body = strings.Replace(*body, "Revaulter", "Revau1ter", 1)
+		}
+	})
+
+	mismatches, err := runVerifyManifestFiles(t, srv, fixtureManifest())
+	require.NoError(t, err)
+	require.Len(t, mismatches, 1)
+	assert.Equal(t, "/", mismatches[0].Path)
+	assert.Equal(t, "sha256", mismatches[0].Reason)
+}
+
+func TestVerifyManifestFiles_ChangedImportMap(t *testing.T) {
+	// Even if the server updates CSP to match a tampered import map, the page fails the sha256 check
+	srv := newFixtureServer(t, func(urlPath string, h http.Header, body *string) {
+		if urlPath == "/" {
+			*body = strings.Replace(*body, "sha384-abc", "sha384-xyz", 1)
+			h.Set("Content-Security-Policy", webclient.ContentSecurityPolicy([]byte(*body)))
 		}
 	})
 
@@ -399,6 +415,13 @@ func TestVerifyManifestFiles_ChecksHeaders(t *testing.T) {
 			urlPath:    "/index.html",
 			change:     func(h http.Header) { h.Set("Content-Security-Policy", "default-src *") },
 			wantPath:   "index.html",
+			wantHeader: "Content-Security-Policy",
+		},
+		{
+			name:       "CSP that blocks the import map",
+			urlPath:    "/",
+			change:     func(h http.Header) { h.Set("Content-Security-Policy", webclient.ContentSecurityPolicy(nil)) },
+			wantPath:   "/",
 			wantHeader: "Content-Security-Policy",
 		},
 		{

@@ -414,7 +414,12 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	// Static files as fallback
 	// This doesn't include most middlewares
 	if !cfg.Dev.DisableClientServing {
-		s.appRouter.NoRoute(s.serveClient()...)
+		clientHandlers, err := s.serveClient()
+		if err != nil {
+			return err
+		}
+
+		s.appRouter.NoRoute(clientHandlers...)
 	}
 
 	return nil
