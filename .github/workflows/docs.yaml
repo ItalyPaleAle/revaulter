@@ -36,6 +36,8 @@ on:
         required: true
         default: preview
 
+run-name: "Deploy docs: ${{ inputs.ref }} to ${{ inputs.environment }}"
+
 permissions:
   contents: read
 
