@@ -36,6 +36,7 @@
     "@noble/post-quantum": "0.7.1",
     "arraybuffer-encoding": "1.1.0",
     "date-fns": "4.4.0",
+    "micromark": "4.0.3",
     "svelte": "5.57.3",
     "tailwindcss": "4.3.3"
   },

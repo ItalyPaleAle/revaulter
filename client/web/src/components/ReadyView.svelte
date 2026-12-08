@@ -5,6 +5,7 @@ import Logo from '$components/Logo.svelte'
 import PendingItem from '$components/PendingItem.svelte'
 import UserSettingsModal from '$components/UserSettingsModal.svelte'
 
+import { UpdateCheck } from '$lib/update-check.svelte'
 import type {
     DerivedSigningKey,
     V2CredentialItem,
@@ -108,6 +109,9 @@ let bulkAction = $state<{ id: number; action: 'confirm' | 'cancel' } | null>(nul
 let now = $state(Date.now())
 let bulkActionId = 0
 
+const updateCheck = new UpdateCheck()
+$effect(() => updateCheck.start())
+
 $effect(() => {
     const id = setInterval(() => {
         now = Date.now()
@@ -156,13 +160,20 @@ function rejectAll() {
                         bind:ref={settingsButton}
                         variant="icon"
                         size="icon"
-                        ariaLabel="Open settings"
+                        class="relative"
+                        ariaLabel={updateCheck.notifiedVersion ? 'Open settings, update available' : 'Open settings'}
                         onclick={toggleSettingsModal}
                     >
                         <Icon icon="settings" title="Settings" size="4" />
+                        {#if updateCheck.notifiedVersion}
+                            <span
+                                class="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-yellow-500 ring-2 ring-white dark:ring-neutral-900"
+                                aria-hidden="true"
+                            ></span>
+                        {/if}
                     </Button>
                     <span class="pointer-events-none absolute top-full left-1/2 z-10 mt-2 -translate-x-1/2 scale-95 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white opacity-0 shadow-md transition duration-150 group-hover:scale-100 group-hover:opacity-100 dark:bg-neutral-100 dark:text-neutral-900">
-                        Settings
+                        {updateCheck.notifiedVersion ? 'Settings · Update available' : 'Settings'}
                     </span>
                 </span>
                 <span class="group relative">
@@ -258,6 +269,8 @@ function rejectAll() {
 
     {#if settingsModalOpen}
         <UserSettingsModal
+            availableVersion={updateCheck.notifiedVersion}
+            onDismissUpdate={() => updateCheck.dismiss()}
             {userId}
             {displayName}
             {requestKey}

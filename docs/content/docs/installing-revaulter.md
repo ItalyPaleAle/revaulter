@@ -72,6 +72,7 @@ In a container, mount the file at `/etc/revaulter/config.yaml`.
 | `logHealthChecks` | `REVAULTER_LOGHEALTHCHECKS` | `false` | Include `/healthz` requests in the request logs |
 | `logLevel` | `REVAULTER_LOGLEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `logAsJson` | `REVAULTER_LOGASJSON` | auto | Emit JSON logs (defaults to `true` when no TTY is attached) |
+| `disableUpdateChecks` | `REVAULTER_DISABLEUPDATECHECKS` | `false` | Disable daily anonymous checks for new Revaulter releases |
 | `francisPeerAddress` | `REVAULTER_FRANCISPEERADDRESS` | `127.0.0.1:7571` | Address (host and port) the other replicas use to reach this one when [running multiple replicas](/docs/multiple-replicas/) |
 | `francisBindPort` | `REVAULTER_FRANCISBINDPORT` | Port of `francisPeerAddress` | UDP port this replica listens on for the other replicas, if it's different from the port in `francisPeerAddress` |
 | `francisDatabaseDSN` | `REVAULTER_FRANCISDATABASEDSN` | Derived from `databaseDSN` | Where [short-lived data](#short-lived-data) is stored |

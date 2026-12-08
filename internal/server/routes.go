@@ -7,6 +7,7 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/buildinfo"
 	serverintegrity "github.com/italypaleale/revaulter/internal/server/integrity"
+	"github.com/italypaleale/revaulter/internal/updatecheck"
 )
 
 // RouteHealthzHandler is the handler for the GET /healthz request as a http.Handler.
@@ -16,22 +17,50 @@ func (s *Server) RouteHealthzHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 type v2InfoResponse struct {
-	Product      string `json:"product"`
-	APIVersion   int    `json:"apiVersion"`
-	Version      string `json:"version,omitempty"`
-	Commit       string `json:"commit,omitempty"`
-	BuildDate    string `json:"buildDate,omitempty"`
-	HasIntegrity bool   `json:"hasIntegrity"`
+	Product         string `json:"product"`
+	APIVersion      int    `json:"apiVersion"`
+	Version         string `json:"version,omitempty"`
+	Commit          string `json:"commit,omitempty"`
+	BuildDate       string `json:"buildDate,omitempty"`
+	HasIntegrity    bool   `json:"hasIntegrity"`
+	LatestVersion   string `json:"latestVersion,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable"`
 }
 
 // RouteInfoHandler is the handler for the GET /info request
 func (s *Server) RouteInfoHandler(c *gin.Context) {
+	latestVersion := s.latestVersion.Get(c.Request.Context())
+
 	c.JSON(http.StatusOK, v2InfoResponse{
-		Product:      "revaulter",
-		APIVersion:   2,
-		Version:      buildinfo.AppVersion,
-		Commit:       buildinfo.CommitHash,
-		BuildDate:    buildinfo.BuildDate,
-		HasIntegrity: serverintegrity.HasManifest(),
+		Product:         "revaulter",
+		APIVersion:      2,
+		Version:         buildinfo.AppVersion,
+		Commit:          buildinfo.CommitHash,
+		BuildDate:       buildinfo.BuildDate,
+		HasIntegrity:    serverintegrity.HasManifest(),
+		LatestVersion:   latestVersion,
+		UpdateAvailable: updatecheck.IsNewer(buildinfo.AppVersion, latestVersion),
+	})
+}
+
+type v2LatestVersionResponse struct {
+	LatestVersion   string `json:"latestVersion,omitempty"`
+	ReleaseNotes    string `json:"releaseNotes,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+}
+
+// RouteV2APILatestVersion is the handler for the GET /v2/api/latest-version request
+// Release notes are served on this authenticated endpoint rather than GET /info to keep /info small
+func (s *Server) RouteV2APILatestVersion(c *gin.Context) {
+	res, err := s.actors.LatestVersion(c.Request.Context())
+	if err != nil {
+		AbortWithErrorJSON(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, v2LatestVersionResponse{
+		LatestVersion:   res.LatestVersion,
+		ReleaseNotes:    res.ReleaseNotes,
+		UpdateAvailable: updatecheck.IsNewer(buildinfo.AppVersion, res.LatestVersion),
 	})
 }

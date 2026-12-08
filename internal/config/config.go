@@ -206,6 +206,11 @@ type Config struct {
 	// +default false if a TTY is attached (e.g. in development), true otherwise.
 	LogAsJSON bool `env:"LOGASJSON" yaml:"logAsJson"`
 
+	// If true, disables daily checks for new Revaulter releases.
+	// Checks are anonymous and do not send telemetry information, however the server's access log may store your node's public IP address for a brief period.
+	// +default false
+	DisableUpdateChecks bool `env:"DISABLEUPDATECHECKS" yaml:"disableUpdateChecks"`
+
 	// Dev is meant for development only
 	// It's undocumented
 	Dev Dev `yaml:"-"`

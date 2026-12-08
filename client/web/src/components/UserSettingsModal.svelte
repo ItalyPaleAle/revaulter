@@ -5,10 +5,12 @@ import { tick } from 'svelte'
 import AuditLogTab from '$components/AuditLogTab.svelte'
 import Button from '$components/Button.svelte'
 import Icon from '$components/Icon.svelte'
+import NewVersionNotice from '$components/NewVersionNotice.svelte'
 import RequestAuthTab from '$components/RequestAuthTab.svelte'
 import SigningKeysTab from '$components/SigningKeysTab.svelte'
 import TextField from '$components/TextField.svelte'
 
+import { appVersion } from '$lib/app-version'
 import type {
     DerivedSigningKey,
     V2CredentialItem,
@@ -20,6 +22,8 @@ import type {
 type SettingsTab = 'user' | 'request-auth' | 'ip-restrictions' | 'password' | 'passkeys' | 'signing-keys' | 'audit-log'
 
 interface Props {
+    availableVersion: string | null
+    onDismissUpdate: () => void
     userId: string
     displayName: string
     requestKey: string
@@ -61,6 +65,8 @@ interface Props {
 }
 
 let {
+    availableVersion,
+    onDismissUpdate,
     userId,
     displayName,
     requestKey,
@@ -94,6 +100,8 @@ let {
     onUnpublishSigningKey,
     onDeleteSigningKey,
 }: Props = $props()
+
+const formattedVersion = appVersion === 'canary' || appVersion.startsWith('v') ? appVersion : `v${appVersion}`
 
 let activeTab = $state<SettingsTab>('user')
 
@@ -319,6 +327,12 @@ const tabs: { id: SettingsTab; label: string; icon: string }[] = [
                 <Icon icon="x" title="Close" size="4" />
             </Button>
         </div>
+
+        {#if availableVersion}
+            <div class="shrink-0 px-5 pt-3 pb-1">
+                <NewVersionNotice currentVersion={formattedVersion} {availableVersion} onDismiss={onDismissUpdate} />
+            </div>
+        {/if}
 
         <!-- Horizontal tabs -->
         <nav class="flex shrink-0 gap-1 overflow-x-auto border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
