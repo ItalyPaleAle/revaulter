@@ -3,6 +3,7 @@ package updatecheck
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,11 +75,32 @@ type Fetcher struct {
 
 // NewFetcher returns a Fetcher configured with buildinfo.LatestVersionURL
 func NewFetcher() *Fetcher {
+	var transport *http.Transport
+	baseTransport, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		transport = baseTransport.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{
+			MinVersion: tls.VersionTLS13,
+		}
+	} else {
+		transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+		if transport.TLSClientConfig.MinVersion < tls.VersionTLS13 {
+			transport.TLSClientConfig.MinVersion = tls.VersionTLS13
+		}
+	}
+
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   fetchTimeout,
+	}
+
 	return &Fetcher{
-		URL: buildinfo.LatestVersionURL,
-		Client: &http.Client{
-			Timeout: fetchTimeout,
-		},
+		URL:    buildinfo.LatestVersionURL,
+		Client: client,
 	}
 }
 
@@ -104,7 +126,7 @@ func (f *Fetcher) LatestRelease(parentCtx context.Context) (Release, error) {
 		return Release{}, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Revaulter")
+	req.Header.Set("User-Agent", "Revaulter update checker 1.0")
 
 	client := f.Client
 	if client == nil {

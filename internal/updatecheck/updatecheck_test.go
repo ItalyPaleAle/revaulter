@@ -108,7 +108,7 @@ func TestFetcherLatestVersion(t *testing.T) {
 		f := newFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/latest", r.URL.Path)
 			assert.Empty(t, r.URL.RawQuery)
-			assert.Equal(t, "Revaulter", r.Header.Get("User-Agent"))
+			assert.Equal(t, "Revaulter update checker 1.0", r.Header.Get("User-Agent"))
 			assert.Equal(t, "application/json", r.Header.Get("Accept"))
 
 			w.Header().Set("Content-Type", "application/json")
