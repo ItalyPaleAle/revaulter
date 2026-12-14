@@ -12,7 +12,6 @@ struct LockView: View {
     @State private var error: RevaulterError?
     @State private var showSwitcher = false
     @State private var openJoinAfterSwitcherDismiss = false
-    @State private var confirmLocalRemove = false
     @FocusState private var passwordFocused: Bool
 
     var body: some View {
@@ -23,14 +22,10 @@ struct LockView: View {
                 Spacer(minLength: 32)
 
                 VStack(spacing: 12) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 72, height: 72)
-                        .background(Color.accentColor.gradient, in: Circle())
-                        .accessibilityHidden(true)
+                    RevaulterMark()
                     Text("Revaulter is locked")
-                        .font(.title2.weight(.semibold))
+                        .font(.title.bold())
+                        .accessibilityAddTraits(.isHeader)
                     VStack(spacing: 2) {
                         if !account.displayName.isEmpty {
                             Text(account.displayName)
@@ -47,17 +42,24 @@ struct LockView: View {
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
                     }
                 }
+                .multilineTextAlignment(.center)
 
                 VStack(spacing: 12) {
                     if showsPasswordField {
-                        SecureField("Account password", text: $password)
-                            .textFieldStyle(.plain)
-                            .textContentType(.password)
-                            .focused($passwordFocused)
-                            .submitLabel(.go)
-                            .onSubmit(unlock)
-                            .padding(12)
-                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Account password")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            SecureField("Account password", text: $password, prompt: Text("Password"))
+                                .textFieldStyle(.plain)
+                                .textContentType(.password)
+                                .focused($passwordFocused)
+                                .submitLabel(.go)
+                                .onSubmit(unlock)
+                                .padding(16)
+                                .background(.background, in: RoundedRectangle(cornerRadius: 14))
+                        }
                     }
 
                     Button(action: unlock) {
@@ -72,24 +74,20 @@ struct LockView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                     .controlSize(.large)
                     .disabled(isUnlocking || (showsPasswordField && password.isEmpty))
                     .keyboardShortcut(.defaultAction)
 
-                    HStack(spacing: 16) {
-                        Button("Switch account") {
-                            showSwitcher = true
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(isUnlocking)
-
-                        Button("Remove from this device", role: .destructive) {
-                            confirmLocalRemove = true
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(isUnlocking)
+                    Button {
+                        showSwitcher = true
+                    } label: {
+                        Text("Switch account")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(isUnlocking)
 
                     if let error {
                         ErrorMessage(error: error)
@@ -106,7 +104,11 @@ struct LockView: View {
             .padding(.horizontal, 24)
             .frame(maxWidth: .infinity)
         }
+        .defaultScrollAnchor(.center, for: .alignment)
         .scrollBounceBehavior(.basedOnSize)
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
         .sheet(isPresented: $showSwitcher, onDismiss: {
             if openJoinAfterSwitcherDismiss {
                 openJoinAfterSwitcherDismiss = false
@@ -116,13 +118,6 @@ struct LockView: View {
             AccountSwitcherView {
                 openJoinAfterSwitcherDismiss = true
             }
-        }
-        .confirmationDialog("Remove this account from this device?", isPresented: $confirmLocalRemove, titleVisibility: .visible) {
-            Button("Remove from this device", role: .destructive) {
-                removeLocally()
-            }
-        } message: {
-            Text("This deletes this device's keys and stored state without contacting the server. If the credential is still on the account, remove it from another device or the web app.")
         }
         .onChange(of: model.sheetDismissGeneration) { _, _ in
             showSwitcher = false
@@ -187,24 +182,6 @@ struct LockView: View {
                 default:
                     self.error = error
                 }
-            }
-        }
-    }
-
-    private func removeLocally() {
-        guard !isUnlocking else {
-            return
-        }
-        isUnlocking = true
-        error = nil
-        Task {
-            defer {
-                isUnlocking = false
-            }
-            do throws(RevaulterError) {
-                try await model.removeLocally(account)
-            } catch {
-                self.error = error
             }
         }
     }

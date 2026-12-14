@@ -17,31 +17,35 @@ struct SigningKeysView: View {
                 ErrorMessage(error: error)
             }
 
-            Section {
-                ForEach(keys) { key in
-                    NavigationLink {
-                        SigningKeyDetailView(account: account, key: key) { updated in
-                            replace(updated)
-                        } onDelete: {
-                            keys.removeAll { $0.id == key.id }
+            if !keys.isEmpty {
+                Section {
+                    ForEach(keys) { key in
+                        NavigationLink {
+                            SigningKeyDetailView(account: account, key: key) { updated in
+                                replace(updated)
+                            } onDelete: {
+                                keys.removeAll { $0.id == key.id }
+                            }
+                        } label: {
+                            SigningKeyRow(key: key)
                         }
-                    } label: {
-                        SigningKeyRow(key: key)
-                    }
-                    .swipeActions {
-                        Button("Delete", role: .destructive) {
-                            pendingDelete = key
+                        .swipeActions {
+                            Button("Delete", role: .destructive) {
+                                pendingDelete = key
+                            }
                         }
                     }
+                } header: {
+                    Text("Derived from your root key")
+                } footer: {
+                    Text("Publishing attaches a proof signed by your anchor, so verifiers can trust the key.")
                 }
-            } header: {
-                Text("Derived from your root key")
-            } footer: {
-                Text("Publishing attaches a proof signed by your anchor, so verifiers can trust the key.")
             }
         }
         .overlay {
-            if keys.isEmpty && !isLoading && error == nil {
+            if keys.isEmpty && isLoading {
+                ProgressView("Loading signing keys…")
+            } else if keys.isEmpty && error == nil {
                 ContentUnavailableView {
                     Label("No signing keys", systemImage: "key")
                 } description: {
@@ -50,6 +54,7 @@ struct SigningKeysView: View {
                     Button("Derive a key") {
                         showDerive = true
                     }
+                    .primaryActionStyle()
                 }
             }
         }
@@ -136,21 +141,19 @@ private struct SigningKeyRow: View {
     let key: SigningKey
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(key.keyLabel)
-                    .font(.system(.body, design: .monospaced).weight(.medium))
-                Text(key.published ? String(localized: "Published · \(shortID(key.id))") : String(localized: "Not published"))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text(key.algorithm)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
+        let label = VStack(alignment: .leading, spacing: 2) {
+            Text(key.keyLabel)
+                .font(.system(.body, design: .monospaced).weight(.medium))
+            Text(key.published ? String(localized: "Published · \(shortID(key.id))") : String(localized: "Not published"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
+        let algorithm = Text(key.algorithm)
+            .font(.system(.caption, design: .monospaced).weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        AdaptiveRow(leading: label, trailing: algorithm)
     }
 }
 

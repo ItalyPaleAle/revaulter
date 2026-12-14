@@ -94,7 +94,6 @@ struct WelcomeView: View {
                     ProgressView()
                 }
             }
-            .navigationTitle("Revaulter")
         }
         .onAppear {
             model.startJoin()

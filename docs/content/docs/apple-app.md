@@ -28,7 +28,11 @@ Push notifications are not supported; configure [webhook notifications](/docs/wh
 
 ## Sign out and removal
 
+Open **Settings** and select your account at the top.
+
 - **Sign out** clears the active session while keeping the device paired, so signing back in only requires Face ID or Touch ID, and your account password if you set one.
-- **Remove from this device** (under **Settings → Account on this device**) deletes the device credential on the server and removes its device keys.
+- **Remove from this device** deletes the device credential on the server and removes its device keys.
+
+If you can’t unlock the app, choose **Switch account** on the lock screen to remove the account locally. This leaves the credential on the server.
 
 If a device is lost, remove its credential under **Settings → Credentials** in the web app or on another paired device.

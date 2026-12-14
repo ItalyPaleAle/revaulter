@@ -1,11 +1,45 @@
 #if os(macOS)
 import AppKit
+#endif
 import Foundation
 import Revaulter
 import SwiftUI
 import Testing
 @testable import RevaulterKit
 
+@Suite("Compact layouts")
+@MainActor
+struct CompactLayoutTests {
+    @Test func longKeyUsesAnotherLine() throws {
+        let summary = RequestSummary(state: "s1", status: "pending", operation: "sign", userId: "user-1", keyLabel: "production-release-signing-key", algorithm: "ES256", date: 0, expiry: 600)
+        let heading = RequestHeading(summary: summary)
+        let compact = try render(heading, width: 220)
+        let wide = try render(heading, width: 700)
+        #expect(compact.width <= 220)
+        #expect(compact.height > wide.height)
+    }
+
+    @Test func buttonsStackWhenSpaceIsTight() throws {
+        let actions = AdaptiveActions {
+            Text("Decline all").frame(minWidth: 120, maxWidth: .infinity, minHeight: 44)
+            Text("Approve all").frame(minWidth: 120, maxWidth: .infinity, minHeight: 44)
+        }
+        let compact = try render(actions, width: 220)
+        let wide = try render(actions, width: 420)
+        #expect(compact.width <= 220)
+        #expect(compact.height >= 88)
+        #expect(compact.height > wide.height)
+    }
+
+    private func render(_ view: some View, width: CGFloat) throws -> CGImage {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+        return try #require(renderer.cgImage)
+    }
+}
+
+#if os(macOS)
 /// Renders the main screens offscreen, which catches layout crashes
 /// Set REVAULTER_SNAPSHOT_DIR to also save them as PNG files for review
 @Suite("Rendering")
@@ -62,6 +96,15 @@ struct RenderingTests {
         }
         .padding()
         try render(cards, name: "requests")
+        let request = try #require(requests.first)
+        try render(ApprovalSheet(account: account, request: request), name: "approval")
+
+        var summary = request.summary
+        summary.keyLabel = "production-release-signing-key"
+        let longRequest = try ListedRequest(summary: summary)
+        let card = RequestCard(account: account, request: longRequest, now: now) {}
+            .padding()
+        try render(card, name: "request-compact", size: CGSize(width: 320, height: 560))
     }
 
     @Test func accountSwitcherAndPairing() throws {

@@ -12,7 +12,6 @@ struct ApprovalSheet: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let latest = current
                 let summary = latest.summary
-                let style = OperationStyle(summary.operation)
                 let action = account.actionStates[request.id]
                 let expired = summary.expiresAt <= context.date
                 let canApprove = account.canApprove(latest, at: context.date)
@@ -21,19 +20,11 @@ struct ApprovalSheet: View {
                     Section {
                         HStack(spacing: 12) {
                             OperationBadge(operation: summary.operation, size: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(style.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(style.color)
-                                Text(summary.keyLabel)
-                                    .font(.system(.title3, design: .monospaced).weight(.semibold))
-                                    .textSelection(.enabled)
-                            }
+                            RequestHeading(summary: summary, isDetail: true)
+                                .textSelection(.enabled)
                         }
                         .padding(.vertical, 4)
-                    }
 
-                    Section {
                         VStack(spacing: 8) {
                             VerificationCodeChip(state: account.openStates[request.id], large: true)
                             if case .failed(let error) = account.openStates[request.id] {
@@ -47,14 +38,21 @@ struct ApprovalSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
-                    } header: {
-                        Text("Verification code")
                     } footer: {
-                        Text("Check that the requester shows the same code before you approve.")
+                        if case .ready(let opened) = account.openStates[request.id] {
+                            if opened.hasVerificationCode {
+                                Text("Check that the requester shows the same verification code before you approve.")
+                            } else {
+                                Text("The requester didn’t send a verification code. You can’t verify where this request came from.")
+                            }
+                        }
                     }
 
                     Section("Details") {
-                        LabeledContent("Algorithm", value: summary.algorithm)
+                        LabeledContent("Algorithm") {
+                            Text(summary.algorithm)
+                                .monospaced()
+                        }
                         if let requestor = summary.requestor, !requestor.isEmpty {
                             LabeledContent("Requested by", value: requestor)
                         }
@@ -83,7 +81,7 @@ struct ApprovalSheet: View {
                         }
                         LabeledContent("Expires") {
                             Text(expired ? String(localized: "Expired") : summary.expiresAt.relative(to: context.date))
-                                .foregroundStyle(summary.expiresAt.timeIntervalSince(context.date) < 120 ? .red : .secondary)
+                                .foregroundStyle(summary.expiresAt.timeIntervalSince(context.date) < 120 ? Color.criticalText : .secondary)
                                 .monospacedDigit()
                         }
                     }
@@ -97,17 +95,10 @@ struct ApprovalSheet: View {
                                 await account.approve(latest)
                             }
                         } label: {
-                            HStack {
-                                Spacer()
-                                if action == .approving {
-                                    ProgressView()
-                                } else {
-                                    Text(action == .approved ? "Approved" : "Approve")
-                                        .fontWeight(.semibold)
-                                }
-                                Spacer()
-                            }
+                            Label(action == .approved ? "Approved" : action == .approving ? "Approving…" : "Approve", systemImage: "checkmark")
+                                .frame(maxWidth: .infinity)
                         }
+                        .primaryActionStyle()
                         .disabled(action?.isWorking == true || action?.isDone == true || !canApprove)
 
                         Button(role: .destructive) {
@@ -115,11 +106,9 @@ struct ApprovalSheet: View {
                                 await account.decline(latest)
                             }
                         } label: {
-                            HStack {
-                                Spacer()
-                                Text(action == .declined ? "Declined" : "Decline")
-                                Spacer()
-                            }
+                            Text(action == .declined ? "Declined" : action == .declining ? "Declining…" : "Decline")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .disabled(action?.isWorking == true || action?.isDone == true || expired)
                     } footer: {
@@ -154,6 +143,8 @@ struct ApprovalSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 440, minHeight: 560)
+        #else
+        .presentationDragIndicator(.visible)
         #endif
     }
 

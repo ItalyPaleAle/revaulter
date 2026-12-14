@@ -71,7 +71,7 @@ private struct PairDeviceSteps: View {
                 Text("It can unlock this account now.")
             } actions: {
                 Button("Done", action: onClose)
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
             }
         case .failed(let error):
             ContentUnavailableView {
@@ -84,7 +84,7 @@ private struct PairDeviceSteps: View {
                         await model.start()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionStyle()
             }
         }
     }
@@ -96,7 +96,7 @@ private struct ShowCodeStep: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                Text("Open Revaulter on your iPhone, iPad or Mac and scan this code.")
+                Text("Open Revaulter on your iPhone or iPad and scan this code.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 
@@ -110,10 +110,10 @@ private struct ShowCodeStep: View {
                     Text(remaining > 0 ? String(localized: "Expires in \(remaining / 60):\(String(format: "%02d", remaining % 60)) · single use") : String(localized: "Expired"))
                         .font(.footnote)
                         .monospacedDigit()
-                        .foregroundStyle(remaining < 60 ? .red : .secondary)
+                        .foregroundStyle(remaining < 60 ? Color.criticalText : .secondary)
                 }
 
-                HStack {
+                AdaptiveActions {
                     CopyButton(title: "Copy pairing link", value: invite.link)
                     ShareLink(item: invite.link) {
                         Label("Share", systemImage: "square.and.arrow.up")
@@ -147,11 +147,7 @@ private struct ConfirmDeviceStep: View {
         Form {
             Section {
                 VStack(spacing: 8) {
-                    Text(PairingCode.format(device.code))
-                        .font(.system(size: 40, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .tracking(4)
-                        .textSelection(.enabled)
+                    PairingCodeText(code: PairingCode.format(device.code))
                     Text("Check that the device shows the same code.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -185,13 +181,10 @@ private struct ConfirmDeviceStep: View {
                         await model.confirm()
                     }
                 } label: {
-                    HStack {
-                        Spacer()
-                        Text("Pair device")
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
+                    Text("Pair device")
+                        .frame(maxWidth: .infinity)
                 }
+                .primaryActionStyle()
                 .disabled(model.passwordRequired && model.password.isEmpty)
 
                 Button(role: .destructive) {

@@ -84,21 +84,25 @@ private struct AuditEventRow: View {
                 .foregroundStyle(color)
                 .frame(width: 22)
                 .accessibilityLabel(Text(event.outcome))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(Self.label(for: event.eventType))
+            VStack(alignment: .leading, spacing: 4) {
+                let title = Text(Self.label(for: event.eventType))
                     .font(.body.weight(.medium))
-                Text(details)
-                    .font(.footnote)
+                let time = Text(event.date, format: .relative(presentation: .named))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .help(Text(event.date.formatted(date: .abbreviated, time: .standard)))
+                AdaptiveRow(leading: title, trailing: time)
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Spacer()
-            Text(event.date, format: .relative(presentation: .named))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help(Text(event.date.formatted(date: .abbreviated, time: .standard)))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 
     private var icon: String {

@@ -26,7 +26,7 @@ struct JoinFlowView: View {
                     Button("Start over") {
                         join.startOver()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .primaryActionStyle()
                 }
             }
         }
@@ -64,7 +64,7 @@ private struct EnterPairingCodeStep: View {
                     SoftwareKeysNotice()
                 }
 
-                Text("In the web app, or in Revaulter on a device that's already set up, open Settings, then Credentials, then Pair a device.")
+                Text("On a device where you’re signed in, open **Settings → Credentials** and select **Pair a device**.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 
@@ -73,7 +73,8 @@ private struct EnterPairingCodeStep: View {
                     QRScannerView { payload in
                         submit(payload)
                     }
-                    .frame(height: 320)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 360)
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .accessibilityLabel(Text("Camera viewfinder for the pairing code"))
                 } else {
@@ -84,15 +85,24 @@ private struct EnterPairingCodeStep: View {
                 #endif
 
                 VStack(spacing: 10) {
-                    TextField("revaulter-pair:… or revaulter://pair/…", text: $pasted, axis: .vertical)
+                    TextField("Pairing link", text: $pasted, axis: .vertical)
                         .font(.system(.footnote, design: .monospaced))
-                        .lineLimit(3...6)
+                        .lineLimit(2...4)
                         .plainTextEntry()
                         .textFieldStyle(.roundedBorder)
                         .onSubmit {
                             submit(pasted)
                         }
-                    HStack {
+                    AdaptiveActions {
+                        #if os(iOS)
+                        PasteButton(payloadType: String.self) { values in
+                            if let value = values.first {
+                                submit(value)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel(Text("Paste pairing link"))
+                        #else
                         Button("Paste pairing link") {
                             if let value = Platform.pastedString() {
                                 pasted = value
@@ -100,12 +110,14 @@ private struct EnterPairingCodeStep: View {
                             }
                         }
                         .buttonStyle(.bordered)
+                        #endif
                         Button("Continue") {
                             submit(pasted)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isInspecting)
+                        .primaryActionStyle()
+                        .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    .disabled(isInspecting)
                 }
 
                 if let error = join.inputError {
@@ -160,13 +172,10 @@ private struct ReviewPairingStep: View {
                 Button {
                     join.join()
                 } label: {
-                    HStack {
-                        Spacer()
-                        Label("Pair with \(biometry.name)", systemImage: biometry.systemImage)
-                            .fontWeight(.semibold)
-                        Spacer()
-                    }
+                    Label("Pair with \(biometry.name)", systemImage: biometry.systemImage)
+                        .frame(maxWidth: .infinity)
                 }
+                .primaryActionStyle()
                 .disabled(!join.canCreateKeys || join.isBusy)
                 Button("Use a different code") {
                     join.startOver()
@@ -210,12 +219,7 @@ private struct CheckCodeStep: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
 
-                Text(code)
-                    .font(.system(size: 48, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .tracking(4)
-                    .textSelection(.enabled)
-                    .accessibilityLabel(Text("Code \(code)"))
+                PairingCodeText(code: code)
 
                 HStack(spacing: 8) {
                     ProgressView()

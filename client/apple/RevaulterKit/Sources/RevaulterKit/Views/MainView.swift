@@ -81,13 +81,17 @@ struct AccountToolbar: ToolbarContent {
                 showSwitcher = true
             } label: {
                 HStack(spacing: 6) {
-                    AccountAvatar(title: account.title, size: 26)
                     Text(account.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 150)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
                 }
             }
-            .accessibilityLabel(Text("Switch account, current account \(account.title)"))
+            .accessibilityLabel(Text("Switch account, current account \(account.title) on \(account.key.host)"))
         }
         #endif
         ToolbarItem(placement: .primaryAction) {

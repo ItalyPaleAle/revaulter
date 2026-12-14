@@ -9,6 +9,10 @@ import AppKit
 #endif
 
 extension Color {
+    // Small text on grouped surfaces needs a deeper red in light mode
+    static let criticalText = Color(light: 0xB91C1C, dark: 0xFF8178)
+    static let emerald = Color(light: 0x047857, dark: 0x34D399)
+
     /// A color with separate light and dark variants, given as 0xRRGGBB
     init(light: UInt32, dark: UInt32) {
         #if os(macOS)
@@ -38,6 +42,98 @@ private extension UIColor {
 }
 #endif
 
+/// The ring and chevrons from Revaulter's 64-point icon
+struct RevaulterMark: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(.primary)
+                .frame(width: 60, height: 60)
+            Circle()
+                .stroke(lineWidth: 2.5)
+                .frame(width: 36, height: 36)
+                .foregroundStyle(.background)
+            ForEach([CGFloat(24), CGFloat(32)], id: \.self) { x in
+                Path { path in
+                    path.move(to: CGPoint(x: x, y: 24))
+                    path.addLine(to: CGPoint(x: x + 8, y: 32))
+                    path.addLine(to: CGPoint(x: x, y: 40))
+                }
+                .stroke(.background, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                .opacity(x == 24 ? 1 : 0.5)
+            }
+        }
+        .frame(width: 64, height: 64)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Let the system size and highlight buttons, with Revaulter's monochrome fill for primary actions
+extension View {
+    func primaryActionStyle() -> some View {
+        #if os(iOS)
+        buttonStyle(.borderedProminent)
+            .tint(Color(uiColor: .label))
+            .foregroundStyle(Color(uiColor: .systemBackground))
+            .controlSize(.large)
+        #else
+        buttonStyle(.borderedProminent)
+        #endif
+    }
+}
+
+/// Move trailing metadata below its label instead of squeezing either column
+struct AdaptiveRow<Leading: View, Trailing: View>: View {
+    let leading: Leading
+    let trailing: Trailing
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                leading
+                Spacer(minLength: 8)
+                trailing
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                leading
+                trailing
+            }
+        }
+    }
+}
+
+/// Keep actions side by side only when all their labels fit at the current text size
+struct AdaptiveActions<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { content }
+            VStack(spacing: 8) { content }
+        }
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+    }
+}
+
+/// Both sides of pairing show the same two groups, even on a narrow screen
+struct PairingCodeText: View {
+    let code: String
+    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 44
+
+    var body: some View {
+        Text(code)
+            .font(.system(size: size, weight: .semibold, design: .monospaced))
+            .tracking(3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.3)
+            .textSelection(.enabled)
+            .accessibilityLabel(Text("Pairing code"))
+            .accessibilityValue(Text(code).speechSpellsOutCharacters())
+    }
+}
+
 /// The web app's colors and icons for each operation
 struct OperationStyle {
     let label: String
@@ -49,13 +145,13 @@ struct OperationStyle {
         case "encrypt":
             label = String(localized: "Encrypt")
             systemImage = "lock.fill"
-            // Tailwind sky-600 and sky-400
-            color = Color(light: 0x0284C7, dark: 0x38BDF8)
+            // Tailwind sky-700 and sky-400
+            color = Color(light: 0x0369A1, dark: 0x38BDF8)
         case "decrypt":
             label = String(localized: "Decrypt")
             systemImage = "lock.open.fill"
-            // Tailwind emerald-600 and emerald-400
-            color = Color(light: 0x059669, dark: 0x34D399)
+            // Tailwind emerald-700 and emerald-400
+            color = .emerald
         case "sign":
             label = String(localized: "Sign")
             systemImage = "signature"
@@ -93,9 +189,9 @@ struct AccountAvatar: View {
     var body: some View {
         Text(String(title.first.map { String($0) } ?? "?").uppercased())
             .font(.system(size: size * 0.45, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.accentColor)
             .frame(width: size, height: size)
-            .background(Color.accentColor.gradient, in: Circle())
+            .background(Color.accentColor.opacity(0.1), in: Circle())
             .accessibilityHidden(true)
     }
 }
@@ -125,7 +221,7 @@ struct ErrorMessage: View {
             Image(systemName: "exclamationmark.triangle.fill")
         }
         .font(.callout)
-        .foregroundStyle(.red)
+        .foregroundStyle(Color.criticalText)
     }
 }
 
@@ -227,9 +323,7 @@ struct PrivacyCover: View {
     var body: some View {
         ZStack {
             Rectangle().fill(.background)
-            Image(systemName: "lock.shield.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.secondary)
+            RevaulterMark()
         }
         .ignoresSafeArea()
     }

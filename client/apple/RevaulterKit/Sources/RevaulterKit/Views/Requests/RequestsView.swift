@@ -13,6 +13,7 @@ struct RequestsView: View {
             let pending = account.requests.filter { request in
                 request.summary.expiresAt > context.date || account.actionStates[request.id]?.isDone == true
             }
+            let pendingCount = pending.filter { account.actionStates[$0.id]?.isDone != true }.count
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     StreamStatusLine(account: account)
@@ -27,14 +28,22 @@ struct RequestsView: View {
 
                     if pending.isEmpty {
                         ContentUnavailableView {
-                            Label("No pending requests", systemImage: "tray")
+                            if account.streamStatus == .live {
+                                Label("No pending requests", systemImage: "tray")
+                            } else {
+                                Label("Waiting for connection", systemImage: "network")
+                            }
                         } description: {
-                            Text("Requests show up here as soon as a CLI or script sends one.")
+                            if account.streamStatus == .live {
+                                Text("Requests show up here as soon as a CLI or script sends one.")
+                            } else {
+                                Text("New requests will appear when the app connects to the server.")
+                            }
                         }
                         .padding(.top, 48)
                     } else {
-                        if pending.count > 1 {
-                            BulkActionsBar(count: pending.count, canApproveAll: account.canApproveAll(at: context.date)) {
+                        if pendingCount > 1 {
+                            BulkActionsBar(canApproveAll: account.canApproveAll(at: context.date)) {
                                 Task {
                                     await account.approveAll()
                                 }
@@ -55,6 +64,9 @@ struct RequestsView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
         .navigationTitle("Requests")
         .accountChrome(account)
         .refreshable {
@@ -89,7 +101,7 @@ private struct StreamStatusLine: View {
                 .fill(color)
                 .frame(width: 8, height: 8)
             Text(label)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
@@ -119,25 +131,52 @@ private struct StreamStatusLine: View {
 }
 
 private struct BulkActionsBar: View {
-    let count: Int
-    /// False until every request shows its verification code, as in the web app
     let canApproveAll: Bool
     let onApproveAll: () -> Void
     let onDeclineAll: () -> Void
 
     var body: some View {
-        HStack {
-            Text("\(count) pending requests")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Decline all", role: .destructive, action: onDeclineAll)
-                .buttonStyle(.bordered)
-            Button("Approve all", action: onApproveAll)
-                .buttonStyle(.borderedProminent)
-                .disabled(!canApproveAll)
+        AdaptiveActions {
+            Button(role: .destructive, action: onDeclineAll) {
+                Text("Decline all")
+                    .frame(maxWidth: .infinity)
+            }
+            Button(action: onApproveAll) {
+                Text("Approve all")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!canApproveAll)
         }
-        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .font(.subheadline.weight(.semibold))
+    }
+}
+
+/// Let long key names use the full line before wrapping
+struct RequestHeading: View {
+    let summary: RequestSummary
+    var isDetail = false
+
+    var body: some View {
+        let style = OperationStyle(summary.operation)
+        let operation = Text(style.label.uppercased())
+            .font(.caption.weight(.bold))
+            .tracking(0.6)
+            .foregroundStyle(style.color)
+        let key = Text(summary.keyLabel)
+            .font(.system(isDetail ? .title3 : .body, design: .monospaced).weight(.medium))
+            .foregroundStyle(.primary)
+
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                operation
+                key
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                operation
+                key.fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -148,130 +187,114 @@ struct RequestCard: View {
     let now: Date
     let onOpen: () -> Void
 
-    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let summary = request.summary
-        let style = OperationStyle(summary.operation)
         let action = account.actionStates[request.id]
 
         VStack(alignment: .leading, spacing: 12) {
             Button(action: onOpen) {
                 HStack(alignment: .top, spacing: 12) {
                     OperationBadge(operation: summary.operation)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(style.label.uppercased())
-                                .font(.caption.weight(.semibold))
-                                .tracking(0.6)
-                                .foregroundStyle(style.color)
-                            Text(summary.keyLabel)
-                                .font(.system(.body, design: .monospaced).weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
+                    VStack(alignment: .leading, spacing: 5) {
+                        RequestHeading(summary: summary)
                         Text(requesterLine(summary))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
-                        HStack {
-                            Text(summary.createdAt.relative(to: now))
-                            Spacer()
-                            Text(expiryLabel(summary))
-                                .foregroundStyle(isExpiringSoon(summary) ? .red : .secondary)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        let age = Text(summary.createdAt.relative(to: now))
+                        let expiry = Text(expiryLabel(summary))
+                            .foregroundStyle(isExpiringSoon(summary) ? Color.criticalText : .secondary)
+                        AdaptiveRow(leading: age, trailing: expiry)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        ExpiryBar(summary: summary, now: now)
+                            .accessibilityHidden(true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint(Text("Shows the request's details"))
-
-            ExpiryBar(summary: summary, now: now)
-
-            HStack(spacing: 8) {
-                VerificationCodeChip(state: account.openStates[request.id])
-                Spacer(minLength: 0)
-                actionArea(action)
-            }
 
             if case .failed(let error) = action {
                 ErrorMessage(error: error)
             } else if case .failed(let error) = account.openStates[request.id] {
                 ErrorMessage(error: error)
             }
+
+            switch action {
+            case .approved:
+                Label("Approved", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Color.emerald)
+            case .declined:
+                Label("Declined", systemImage: "xmark.circle.fill")
+                    .foregroundStyle(Color.criticalText)
+            default:
+                let code = VerificationCodeChip(state: account.openStates[request.id])
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        code
+                        actionButtons
+                    }
+                    VStack(spacing: 8) {
+                        code
+                        AdaptiveActions { actionButtons }
+                    }
+                }
+                #if os(iOS)
+                .controlSize(.large)
+                #endif
+                .disabled(action?.isWorking == true)
+            }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.separator.opacity(0.6))
-        }
-        .opacity(action?.isDone == true ? 0.6 : 1)
-        .animation(.default, value: action)
+        .padding(16)
+        #if os(iOS)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        #else
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16))
+        #endif
+        .animation(reduceMotion ? nil : .default, value: action)
     }
 
     @ViewBuilder
-    private func actionArea(_ action: ActionState?) -> some View {
-        switch action {
-        case .approved:
-            Label("Approved", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.subheadline.weight(.medium))
-        case .declined:
-            Label("Declined", systemImage: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .font(.subheadline.weight(.medium))
-        default:
-            let working = action?.isWorking == true
-            Button("Decline", role: .destructive) {
+    private var actionButtons: some View {
+        let action = account.actionStates[request.id]
+        Button(role: .destructive) {
+            Task {
+                await account.decline(request)
+            }
+        } label: {
+            Text(action == .declining ? "Declining…" : "Decline")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(Text("Decline request for \(request.summary.keyLabel)"))
+
+        if account.canRetryOpen(request) {
+            Button {
+                account.retryOpen(request)
+            } label: {
+                Text("Load again")
+                    .frame(maxWidth: .infinity)
+            }
+            .primaryActionStyle()
+        } else {
+            Button {
                 Task {
-                    await account.decline(request)
+                    await account.approve(request)
                 }
+            } label: {
+                Text(action == .approving ? "Approving…" : "Approve")
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .disabled(working)
-
-            if account.canRetryOpen(request) {
-                // Opening the request failed for a reason that may go away, so load it again rather than approve without its code
-                Button("Retry") {
-                    account.retryOpen(request)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(working)
-            } else {
-                Button {
-                    Task {
-                        await account.approve(request)
-                    }
-                } label: {
-                    if action == .approving {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text(isFailed(action) ? "Retry" : "Approve")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(working || !canApprove)
-            }
+            .primaryActionStyle()
+            .accessibilityLabel(Text("Approve request for \(request.summary.keyLabel)"))
+            .disabled(!account.canApprove(request, at: now))
         }
-    }
-
-    /// Requests can be approved only once their verification code shows, and before they expire, as in the web app
-    private var canApprove: Bool {
-        account.canApprove(request, at: now)
-    }
-
-    private func isFailed(_ action: ActionState?) -> Bool {
-        if case .failed = action {
-            return true
-        }
-        return false
     }
 
     private func requesterLine(_ summary: RequestSummary) -> String {
@@ -300,6 +323,7 @@ struct RequestCard: View {
 
 /// The share of the request's lifetime that's left, red under two minutes
 struct ExpiryBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let summary: RequestSummary
     let now: Date
 
@@ -307,7 +331,7 @@ struct ExpiryBar: View {
         let total = max(1, summary.expiresAt.timeIntervalSince(summary.createdAt))
         let remaining = max(0, summary.expiresAt.timeIntervalSince(now))
         let fraction = min(1, remaining / total)
-        let color: Color = remaining < 120 ? .red : .accentColor
+        let color: Color = remaining < 120 ? .red : .secondary
 
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
@@ -315,11 +339,8 @@ struct ExpiryBar: View {
                 Capsule().fill(color).frame(width: proxy.size.width * fraction)
             }
         }
-        .frame(height: 4)
-        .animation(.linear(duration: 1), value: fraction)
-        .accessibilityElement()
-        .accessibilityLabel(Text("Time left"))
-        .accessibilityValue(Text(summary.expiresAt.relative(to: now)))
+        .frame(height: 3)
+        .animation(reduceMotion ? nil : .linear(duration: 1), value: fraction)
     }
 }
 
@@ -339,21 +360,27 @@ struct VerificationCodeChip: View {
                 Text(model.settings.verificationCodeAsEmoji ? opened.codeEmoji : opened.codeText)
                     .font(model.settings.verificationCodeAsEmoji ? (large ? .largeTitle : .title3) : .system(large ? .title : .body, design: .monospaced).weight(.semibold))
                     .tracking(model.settings.verificationCodeAsEmoji ? 2 : 3)
-                    .padding(.horizontal, large ? 20 : 10)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.4)
+                    .padding(.horizontal, large ? 16 : 8)
                     .padding(.vertical, large ? 12 : 4)
                     .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Verification code \(opened.codeText)"))
+            .accessibilityLabel(Text("Verification code"))
+            .accessibilityValue(model.settings.verificationCodeAsEmoji ? Text(opened.codeEmoji) : Text(opened.codeText).speechSpellsOutCharacters())
             .accessibilityHint(Text(model.settings.verificationCodeAsEmoji ? "Shows the code as text" : "Shows the code as emoji"))
         case .ready:
             Label("No verification code", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.primary)
                 .help(Text("You can't check where this request came from. Older versions of revaulter-cli don't send a code."))
         case .loading:
             ProgressView()
                 .controlSize(.small)
+                .accessibilityLabel(Text("Loading verification code"))
         case .failed, nil:
             EmptyView()
         }

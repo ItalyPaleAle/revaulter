@@ -7,6 +7,7 @@ struct AccountSwitcherView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var removing: AccountModel?
+    @State private var isRemoving = false
     @State private var error: RevaulterError?
 
     var body: some View {
@@ -56,9 +57,20 @@ struct AccountSwitcherView: View {
                         Text(RevaulterError(code: .secureEnclaveUnavailable, detail: "").message)
                     }
                 }
+
+                if let active = model.activeAccount, !active.isUnlocked {
+                    Section {
+                        Button("Remove \(active.title) from this device", role: .destructive) {
+                            removing = active
+                        }
+                    }
+                }
             }
             .navigationTitle("Accounts")
             .inlineNavigationTitle()
+            #if os(iOS)
+            .listStyle(.insetGrouped)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
@@ -66,16 +78,21 @@ struct AccountSwitcherView: View {
                     }
                 }
             }
+            .disabled(isRemoving)
+            .interactiveDismissDisabled(isRemoving)
             .confirmationDialog("Remove this account from this device?", isPresented: removeDialogPresented, titleVisibility: .visible, presenting: removing) { account in
                 Button("Remove \(account.title)", role: .destructive) {
                     remove(account)
                 }
-            } message: { _ in
-                Text("This deletes this device's keys and stored state without contacting the server. If the credential is still on the account, remove it from another device or the web app.")
+            } message: { account in
+                Text("This deletes the keys for \(account.title) on this device. The credential stays on \(account.key.host) until you remove it from another device or the web app.")
             }
         }
         #if os(macOS)
         .frame(minWidth: 360, minHeight: 320)
+        #else
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 
@@ -90,7 +107,11 @@ struct AccountSwitcherView: View {
     }
 
     private func remove(_ account: AccountModel) {
+        isRemoving = true
         Task {
+            defer {
+                isRemoving = false
+            }
             do throws(RevaulterError) {
                 try await model.removeLocally(account)
                 if model.accounts.isEmpty {
@@ -123,10 +144,10 @@ struct AccountRow: View {
                 Text("\(count)")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.criticalText)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(.red, in: Capsule())
+                    .background(Color.criticalText.opacity(0.1), in: Capsule())
                     .accessibilityLabel(Text("\(count) pending requests"))
             }
             if isActive {

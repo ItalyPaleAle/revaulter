@@ -83,7 +83,14 @@ struct CredentialsView: View {
             } header: {
                 Text("Devices")
             } footer: {
-                Text("To remove this device, open Account on this device in Settings.")
+                Text("To remove this device, select your account at the top of Settings.")
+            }
+        }
+        .overlay {
+            if isLoading && credentials.isEmpty {
+                ProgressView("Loading credentials…")
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .navigationTitle("Credentials")
@@ -201,17 +208,22 @@ private struct CredentialRow: View {
     let credential: Credential
     let isThisDevice: Bool
     let isLastPasskey: Bool
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: credential.isDevice ? "iphone.gen3" : "person.badge.key.fill")
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24)
+                .frame(width: 36, height: 36)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(credential.displayName.isEmpty ? String(localized: "Unnamed") : credential.displayName)
                 Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                if isLastPasskey && textSize.isAccessibilitySize {
+                    lastPasskeyLabel
+                }
                 if credential.wrappedKeyStale == true {
                     Text("Not updated by the last password change: it still uses the password it had before")
                         .font(.footnote)
@@ -219,14 +231,22 @@ private struct CredentialRow: View {
                 }
             }
             Spacer()
-            if isLastPasskey {
-                Text("Last one")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
+            if isThisDevice {
+                Image(systemName: "checkmark")
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+            } else if isLastPasskey && !textSize.isAccessibilitySize {
+                lastPasskeyLabel
             }
         }
+    }
+
+    private var lastPasskeyLabel: some View {
+        Text("Last one")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.quaternary, in: Capsule())
     }
 
     private var subtitle: String {

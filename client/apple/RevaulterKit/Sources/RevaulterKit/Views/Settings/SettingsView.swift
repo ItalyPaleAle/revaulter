@@ -13,17 +13,22 @@ struct SettingsView: View {
 
         Form {
             Section {
-                HStack(spacing: 12) {
-                    AccountAvatar(title: account.title, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(account.title)
-                            .font(.headline)
-                        Text(account.key.host)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                NavigationLink {
+                    AccountDeviceView(account: account)
+                } label: {
+                    HStack(spacing: 12) {
+                        AccountAvatar(title: account.title, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(account.title)
+                                .font(.headline)
+                            Text(account.key.host)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
+                .accessibilityHint(Text("Shows this device’s credential, server anchor, and sign-out options"))
             }
 
             if let error {
@@ -58,14 +63,6 @@ struct SettingsView: View {
             Section("Requests") {
                 NavigationLink("Request authentication") {
                     RequestAuthView(account: account)
-                }
-            }
-
-            Section("This device") {
-                NavigationLink {
-                    AccountDeviceView(account: account)
-                } label: {
-                    LabeledContent("Account on this device", value: account.deviceName)
                 }
             }
 
@@ -238,6 +235,8 @@ struct AllowedIPsView: View {
                     } label: {
                         Image(systemName: "minus.circle.fill")
                             .foregroundStyle(.red)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(Text("Remove \(range)"))
