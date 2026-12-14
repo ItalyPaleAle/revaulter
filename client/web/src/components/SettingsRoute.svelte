@@ -30,6 +30,8 @@ function selectTab(tab: SettingsTab) {
 <SettingsView
     {activeTab}
     onSelectTab={selectTab}
+    availableVersion={ctx.availableVersion}
+    onDismissUpdate={ctx.onDismissUpdate}
     userId={ctx.userId}
     displayName={ctx.displayName}
     requestKey={ctx.requestKey}

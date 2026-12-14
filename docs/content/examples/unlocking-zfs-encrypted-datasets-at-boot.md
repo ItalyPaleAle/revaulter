@@ -22,7 +22,7 @@ REVAULTER_REQUEST_KEY="AbCdEf0123456789GhIj"
 REVAULTER_USER_ID="00000000-0000-0000-0000-000000000000"
 ```
 
-Pin your anchor in a local trust store so the boot script can run non-interactively. Copy the `revaulter-cli trust` command shown in the web UI under **Settings → User**, and add the trust store path and the request key, which makes the CLI check the server's keys right away:
+Pin your anchor in a local trust store so the boot script can run non-interactively. Copy the `revaulter-cli trust` command shown in the web UI under **Settings → User**, and add the trust store path. The command includes your request key, which makes the CLI check the server's keys right away:
 
 ```bash
 # Ensure the directory exists

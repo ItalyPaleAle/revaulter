@@ -22,5 +22,14 @@
   },
   "imageMounts": [
     { "source": "img", "target": "assets/docs/img" }
+  ],
+  "headers": [
+    {
+      "source": "/latest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json" },
+        { "key": "Cache-Control", "value": "public, max-age=1800" }
+      ]
+    }
   ]
 }

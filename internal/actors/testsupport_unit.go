@@ -31,6 +31,11 @@ func wrapActorClient[T any](actorType string, actorID string, client actor.Clien
 	return wrapped
 }
 
+// SetTestLatestVersionFetcher configures update checks on an unstarted host for tests
+func (h *Host) SetTestLatestVersionFetcher(fetch LatestVersionFetcher) {
+	h.fetchLatestVersion = fetch
+}
+
 // TestPeerAddress returns a loopback address with a UDP port that is currently free, for the peer server of a host in tests
 func TestPeerAddress(t *testing.T) string {
 	t.Helper()

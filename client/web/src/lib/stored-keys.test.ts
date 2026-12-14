@@ -259,4 +259,19 @@ describe('trustCommand', () => {
             "revaulter-cli trust --server 'https://a b'\\''c' --user-id u --fingerprint f"
         )
     })
+
+    it('adds the request key when there is one', () => {
+        expect(trustCommand('https://revaulter.example.com', 'u', 'abcd', 'AbCd-01_ef')).toBe(
+            'revaulter-cli trust --server https://revaulter.example.com --user-id u --fingerprint abcd --request-key AbCd-01_ef'
+        )
+        expect(trustCommand('https://revaulter.example.com', 'u', 'abcd', '')).toBe(
+            'revaulter-cli trust --server https://revaulter.example.com --user-id u --fingerprint abcd'
+        )
+    })
+
+    it('quotes a request key that needs it', () => {
+        expect(trustCommand('https://revaulter.example.com', 'u', 'abcd', "a b'c")).toBe(
+            "revaulter-cli trust --server https://revaulter.example.com --user-id u --fingerprint abcd --request-key 'a b'\\''c'"
+        )
+    })
 })

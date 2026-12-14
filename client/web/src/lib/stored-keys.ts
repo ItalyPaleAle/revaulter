@@ -73,14 +73,22 @@ export async function findStoredKeyMismatches(params: {
     return problems
 }
 
-/** Returns the CLI command that pins the user's anchor fingerprint for the server */
-export function trustCommand(server: string, userId: string, fingerprint: string): string {
-    return [
+/**
+ * Returns the CLI command that pins the user's anchor fingerprint for the server
+ * With a request key, the CLI also checks the server against the fingerprint right away, and saves the anchor public keys and the request key hash in the same run
+ */
+export function trustCommand(server: string, userId: string, fingerprint: string, requestKey?: string): string {
+    const parts = [
         'revaulter-cli trust',
         `--server ${shellArg(server)}`,
         `--user-id ${shellArg(userId)}`,
         `--fingerprint ${shellArg(fingerprint)}`,
-    ].join(' ')
+    ]
+    if (requestKey) {
+        parts.push(`--request-key ${shellArg(requestKey)}`)
+    }
+
+    return parts.join(' ')
 }
 
 function pubkeyBundlePayload(

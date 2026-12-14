@@ -7,20 +7,6 @@ import (
 	"strings"
 )
 
-// ContentSecurityPolicy is the Content-Security-Policy value sent with HTML pages
-// 'wasm-unsafe-eval' allows WebAssembly crypto (@awasm/noble), and worker-src 'self' lets sw.js load to unregister itself
-const ContentSecurityPolicy = "default-src 'none'; " +
-	"script-src 'self' 'wasm-unsafe-eval'; " +
-	"style-src 'self'; " +
-	"img-src 'self'; " +
-	"font-src 'self'; " +
-	"connect-src 'self'; " +
-	"manifest-src 'self'; " +
-	"worker-src 'self'; " +
-	"frame-ancestors 'none'; " +
-	"base-uri 'none'; " +
-	"form-action 'none'"
-
 // FrameOptions is the X-Frame-Options value sent with every HTML page, for browsers that don't support CSP frame-ancestors
 const FrameOptions = "DENY"
 
