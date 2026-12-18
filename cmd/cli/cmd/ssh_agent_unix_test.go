@@ -64,16 +64,18 @@ func newTestGitSignatureRequest(req sshSigSignedData) []byte {
 func TestSSHAgentSignNoteChoosesTheRequestKind(t *testing.T) {
 	key := newTestSSHPublicKey(t)
 
-	note, err := sshAgentSignNote(ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy")), key, "laptop")
+	note, pamReq, err := sshAgentSignNote(ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy")), key, "laptop", false)
 	require.NoError(t, err)
 	require.Equal(t, "SSH auth laptop as deploy", note)
+	require.Nil(t, pamReq)
 
 	hash := sha512.Sum512([]byte("commit"))
-	note, err = sshAgentSignNote(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: hash[:]}), key, "laptop")
+	note, pamReq, err = sshAgentSignNote(newTestGitSignatureRequest(sshSigSignedData{Namespace: "git", HashAlgorithm: "sha512", Hash: hash[:]}), key, "laptop", false)
 	require.NoError(t, err)
 	require.Equal(t, "Git signature laptop", note)
+	require.Nil(t, pamReq)
 
-	_, err = sshAgentSignNote([]byte("anything else"), key, "")
+	_, _, err = sshAgentSignNote([]byte("anything else"), key, "", true)
 	require.ErrorIs(t, err, errUnsupportedSignData)
 }
 

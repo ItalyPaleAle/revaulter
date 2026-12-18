@@ -113,4 +113,27 @@ ssh prod
 
 Each authentication attempt creates a Revaulter signing request, with a note such as `SSH auth as user` that names the user SSH logs in as. The agent logs the request's verification code, which the web UI shows on the request too. Check that they match, then approve the request in the browser to complete the SSH login.
 
-The agent signs only SSH logins and [git signatures](/examples/signing-git-commits/). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.
+The agent signs only SSH logins, [git signatures](/examples/signing-git-commits/), and, with `--allow-pam`, [sudo authentications](#use-the-agent-for-sudo). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.
+
+## Use the agent for sudo
+
+On hosts you forward the agent to, `sudo` can also authenticate with the Revaulter key, so every `sudo` is approved in the browser. Start the agent with `--allow-pam`: without it, the agent refuses these requests.
+
+The agent signs only requests in the format of [pam_ssh_agent_auth](https://github.com/jbeverly/pam_ssh_agent_auth), which no SSH server accepts as a login. On the host, use one of these PAM modules:
+
+- **pam_ssh_agent_auth**: package `libpam-ssh-agent-auth` on Debian and Ubuntu, `pam_ssh_agent_auth` on RHEL 9 and its rebuilds, and on openSUSE.
+- **pam_rssh** 1.2.3 or later, with `challenge=pam_ssh_agent_auth`. Its default challenge is random bytes, which the agent can't recognize, so it refuses them.
+
+Put the Revaulter public key (from `ssh-add -L`) in a root-owned file, such as `/etc/security/sudo_authorized_keys`, and add the module to the top of `/etc/pam.d/sudo`:
+
+```text
+# pam_ssh_agent_auth
+auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_authorized_keys
+
+# or pam_rssh
+auth sufficient libpam_rssh.so auth_key_file=/etc/security/sudo_authorized_keys challenge=pam_ssh_agent_auth
+```
+
+Each `sudo` creates a signing request with a note such as `PAM auth sudo as alice on web1`, naming the PAM service, the user, and the host. The agent logs the request's verification code together with the command being run, when the host reports it. The host reports these details itself, and the signature works only for that request on that host.
+
+> Don't run `sudo -n`: it doesn't try to authenticate, so it fails without asking the agent.

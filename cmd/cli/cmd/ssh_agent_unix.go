@@ -39,6 +39,7 @@ type sshAgentFlags struct {
 
 	SocketPath string
 	Comment    string
+	AllowPAM   bool
 }
 
 func newSshAgentCmd() *cobra.Command {
@@ -51,6 +52,7 @@ func newSshAgentCmd() *cobra.Command {
 SSH clients point SSH_AUTH_SOCK at the socket. When they request a signature, the agent sends a sign request to the Revaulter server. The user approves via their browser and passkey, and the resulting signature is returned to SSH.
 
 The agent signs only SSH logins and git signatures (as git does when gpg.format is ssh), refusing anything else.
+With --allow-pam, it also signs PAM authentications in pam_ssh_agent_auth's format, such as sudo on a host the agent is forwarded to.
 
 Note: The signing key must be published from the Revaulter web interface before the agent will advertise it. Publishing attaches an anchor-signed proof that binds the key to your pinned anchor, which is what stops a compromised server from substituting a key of its own. Run "revaulter-cli trust" (or any other revaulter-cli command) at least once with a TTY to pin the server anchor before running the agent in a non-interactive environment.`,
 		RunE: f.Run,
@@ -70,6 +72,7 @@ Note: The signing key must be published from the Revaulter web interface before 
 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
 	cmd.Flags().StringVar(&f.Comment, "comment", "", `Comment attached to the key (default: "revaulter/<key-label>")`)
+	cmd.Flags().BoolVar(&f.AllowPAM, "allow-pam", false, "Also sign PAM authentications in pam_ssh_agent_auth's format, such as sudo with pam_ssh_agent_auth, or with pam_rssh and challenge=pam_ssh_agent_auth")
 
 	return cmd
 }
@@ -101,8 +104,8 @@ func (f *sshAgentFlags) Validate() error {
 	// The SSH user name is added only if it fits, so it isn't counted here
 	if len(f.Note) > sshAgentMaxUserNoteLength {
 		return fmt.Errorf(
-			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent starts the note with %q or %q",
-			sshAgentMaxUserNoteLength, len(f.Note), sshAgentLoginNotePrefix, sshAgentGitNotePrefix,
+			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent starts the note with %q, %q, or %q",
+			sshAgentMaxUserNoteLength, len(f.Note), sshAgentLoginNotePrefix, sshAgentGitNotePrefix, sshAgentPAMNotePrefix,
 		)
 	}
 
@@ -168,6 +171,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 		slog.String("socket", f.SocketPath),
 		slog.String("keyLabel", f.KeyLabel),
 		slog.String("comment", f.Comment),
+		slog.Bool("allowPam", f.AllowPAM),
 	)
 	fmt.Fprintf(os.Stderr, "export SSH_AUTH_SOCK=%s\n", shellQuote(f.SocketPath))
 
@@ -357,8 +361,8 @@ func (a *revaulterSSHAgent) List() ([]*agent.Key, error) {
 
 // Sign submits a sign request to the Revaulter server and translates the response into SSH wire format
 func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
-	// Sign only SSH logins and git signatures, so a forwarded agent can't get a signature over anything else, such as a release digest or a JWT
-	note, err := sshAgentSignNote(data, key, a.flags.Note)
+	// Sign only SSH logins, git signatures, and PAM authentications if allowed, so a forwarded agent can't get a signature over anything else, such as a release digest or a JWT
+	note, pamReq, err := sshAgentSignNote(data, key, a.flags.Note, a.flags.AllowPAM)
 	if err != nil {
 		a.log.Error("Refusing to sign", slog.Any("error", err))
 		return nil, err
@@ -401,10 +405,11 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		Note:      note,
 		Value:     value,
 		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
-			a.log.Info("Waiting for browser confirmation",
+			attrs := []any{
 				slog.String("state", state),
 				slog.String("verificationCode", cliutil.FormatVerificationCode(code)),
-			)
+			}
+			a.log.Info("Waiting for browser confirmation", append(attrs, pamLogAttrs(pamReq)...)...)
 		},
 	})
 	if err != nil {
@@ -455,29 +460,44 @@ const sshAgentGitNotePrefix = "Git signature"
 
 // sshAgentMaxUserNoteLength is how much of the server's note budget is left for the user's own --note
 // The longer prefix and the space that joins it to the user's text count against protocolv2.MaxNoteLength
-const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLoginNotePrefix), len(sshAgentGitNotePrefix)) - 1
+const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLoginNotePrefix), len(sshAgentGitNotePrefix), len(sshAgentPAMNotePrefix)) - 1
 
-// errUnsupportedSignData is returned when the agent is asked to sign data that isn't an SSH login or a git signature with its key
-var errUnsupportedSignData = errors.New("the agent signs only SSH logins and git signatures with its key")
+// errUnsupportedSignData is returned when the agent is asked to sign data that isn't an SSH login, a git signature, or an allowed PAM authentication with its key
+var errUnsupportedSignData = errors.New("the agent signs only SSH logins and git signatures with its key, and PAM authentications with --allow-pam")
 
 // sshAgentSignNote checks that data is something the agent signs with key, and returns the note to show for it
-func sshAgentSignNote(data []byte, key ssh.PublicKey, extra string) (string, error) {
+// For PAM authentications, it also returns what the request reports, so it can be logged
+func sshAgentSignNote(data []byte, key ssh.PublicKey, extra string, allowPAM bool) (string, *pamAuthRequest, error) {
 	// A login request can't start with the magic preamble: read as the length of its session ID, it would be over 1 GB
 	if bytes.HasPrefix(data, []byte(sshSigMagic)) {
 		err := parseGitSignatureRequest(data)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 
-		return sshAgentGitNote(extra), nil
+		return sshAgentGitNote(extra), nil, nil
+	}
+
+	// PAM requests are shaped like logins, with their own message type and service
+	if isPAMAuthRequest(data) {
+		if !allowPAM {
+			return "", nil, fmt.Errorf("%w: %w", errUnsupportedSignData, errPAMNotAllowed)
+		}
+
+		req, err := parsePAMAuthRequest(data, key)
+		if err != nil {
+			return "", nil, err
+		}
+
+		return sshAgentPAMNote(extra, req), &req, nil
 	}
 
 	user, err := parseSSHUserAuthRequest(data, key)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
-	return sshAgentLoginNote(extra, user), nil
+	return sshAgentLoginNote(extra, user), nil, nil
 }
 
 // sshAgentGitNote returns the note shown to the user for git signature approvals
