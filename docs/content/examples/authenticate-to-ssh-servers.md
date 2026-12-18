@@ -134,6 +134,14 @@ auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_authorized_keys
 auth sufficient libpam_rssh.so auth_key_file=/etc/security/sudo_authorized_keys challenge=pam_ssh_agent_auth
 ```
 
+The module finds the agent through `SSH_AUTH_SOCK`, which `sudo` removes from the environment by default. Keep it with a sudoers drop-in, edited with `visudo -f /etc/sudoers.d/ssh-agent`:
+
+```text
+Defaults env_keep += "SSH_AUTH_SOCK"
+```
+
 Each `sudo` creates a signing request with a note such as `PAM auth sudo as alice on web1`, naming the PAM service, the user, and the host. The agent logs the request's verification code together with the command being run, when the host reports it. The host reports these details itself, and the signature works only for that request on that host.
+
+openSUSE's build of pam_ssh_agent_auth doesn't report these details, so its requests show only the user, as in `PAM auth as alice`. RHEL 9 and its rebuilds report them, but not the command.
 
 > Don't run `sudo -n`: it doesn't try to authenticate, so it fails without asking the agent.

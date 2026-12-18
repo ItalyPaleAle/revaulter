@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -100,6 +104,10 @@ func TestParsePAMAuthRequestCapturedVectors(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "alice", req.RUser)
 
+			// The same request for another key is refused
+			_, err = parsePAMAuthRequest(data, newTestSSHPublicKey(t))
+			require.ErrorIs(t, err, errUnsupportedSignData)
+
 			if tt.opaque {
 				require.Nil(t, req.Details)
 				require.Equal(t, "PAM auth as alice", sshAgentPAMNote("", req))
@@ -114,10 +122,6 @@ func TestParsePAMAuthRequestCapturedVectors(t *testing.T) {
 			require.Equal(t, tt.command, req.Details.Command)
 			require.NotEmpty(t, req.Details.Hostname)
 			require.Equal(t, "PAM auth sudo as alice on "+req.Details.Hostname, sshAgentPAMNote("", req))
-
-			// The same request for another key is refused
-			_, err = parsePAMAuthRequest(data, newTestSSHPublicKey(t))
-			require.ErrorIs(t, err, errUnsupportedSignData)
 		})
 	}
 }
@@ -192,6 +196,26 @@ func TestParsePAMAuthRequest(t *testing.T) {
 			req.HasSignature = 0
 			return req
 		},
+		"an unknown signature flag": func() sshUserAuthSignedData {
+			req := newTestPAMAuthRequest(key, newTestPAMSessionID("deploy", nil))
+			req.HasSignature = 2
+			return req
+		},
+		"an opaque session ID shorter than openSUSE's": func() sshUserAuthSignedData {
+			req := newTestPAMAuthRequest(key, newTestPAMSessionID("deploy", nil))
+			req.SessionID = bytes.Repeat([]byte{0x7f}, pamOpaqueSessionIDLength-1)
+			return req
+		},
+		"an opaque session ID longer than openSUSE's": func() sshUserAuthSignedData {
+			req := newTestPAMAuthRequest(key, newTestPAMSessionID("deploy", nil))
+			req.SessionID = bytes.Repeat([]byte{0x7f}, pamOpaqueSessionIDLength+1)
+			return req
+		},
+		"a structured session ID with an unknown tag": func() sshUserAuthSignedData {
+			sid := newTestPAMSessionID("deploy", []string{"sudo", "id"})
+			sid.Tag = pamSessionIDTagV1 + 1
+			return newTestPAMAuthRequest(key, sid)
+		},
 		"another key algorithm": func() sshUserAuthSignedData {
 			req := newTestPAMAuthRequest(key, newTestPAMSessionID("deploy", nil))
 			req.Algorithm = ssh.KeyAlgoED25519
@@ -250,6 +274,12 @@ func TestParsePAMAuthRequest(t *testing.T) {
 		})
 	}
 
+	t.Run("rejects a missing key", func(t *testing.T) {
+		data := ssh.Marshal(newTestPAMAuthRequest(key, newTestPAMSessionID("deploy", nil)))
+		_, err := parsePAMAuthRequest(data, nil)
+		require.Error(t, err)
+	})
+
 	t.Run("SSH logins aren't PAM requests", func(t *testing.T) {
 		require.False(t, isPAMAuthRequest(ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))))
 
@@ -288,14 +318,63 @@ func TestSSHAgentPAMNote(t *testing.T) {
 		require.True(t, body.ValidateNote(), note)
 	}
 	require.Equal(t, "PAM auth sudo as deploy on "+strings.Repeat("h", 50)+"...", sshAgentPAMNote("", pamAuthRequest{RUser: "deploy", Details: long}))
+
+	// A short value is added whole when it fits, even if there's no room to shorten a longer one
+	note := strings.Repeat("n", protocolv2.MaxNoteLength-len(" as su"))
+	require.Equal(t, note+" as su", appendPAMNotePart(note, "as", "su"))
+	require.Equal(t, note, appendPAMNotePart(note, "as", "bob"))
+}
+
+func TestPAMLogAttrs(t *testing.T) {
+	logged := func(attrs []any) map[string]string {
+		res := make(map[string]string, len(attrs))
+		for _, a := range attrs {
+			attr, ok := a.(slog.Attr)
+			require.True(t, ok)
+			res[attr.Key] = attr.Value.String()
+		}
+		return res
+	}
+
+	require.Nil(t, pamLogAttrs(nil))
+
+	// Opaque session IDs report only the requesting user
+	require.Equal(t, map[string]string{"pamRUser": "alice"}, logged(pamLogAttrs(&pamAuthRequest{RUser: "alice"})))
+
+	details := &pamAuthDetails{
+		User:     "alice",
+		RUser:    "alice",
+		Service:  "sudo",
+		Cwd:      "/home/alice",
+		Command:  []string{"sudo", "rm", "my file", "it's"},
+		Hostname: "web1",
+		Time:     time.Unix(1797578209, 0),
+	}
+	attrs := logged(pamLogAttrs(&pamAuthRequest{RUser: "alice", Details: details}))
+	require.Equal(t, "sudo", attrs["pamService"])
+	require.Equal(t, "alice", attrs["pamUser"])
+	require.Equal(t, "alice", attrs["pamRUser"])
+	require.Equal(t, "web1", attrs["pamHost"])
+	require.Equal(t, "/home/alice", attrs["pamCwd"])
+	require.Equal(t, time.Unix(1797578209, 0).String(), attrs["pamTime"])
+
+	// Each argument is quoted, so spaces and quotes inside arguments are unambiguous
+	require.Equal(t, shellQuote("sudo")+" "+shellQuote("rm")+" "+shellQuote("my file")+" "+shellQuote("it's"), attrs["pamCommand"])
+
+	// A command line that wasn't reported, or has no arguments, is shown as such
+	for _, command := range [][]string{nil, {}} {
+		details.Command = command
+		attrs = logged(pamLogAttrs(&pamAuthRequest{RUser: "alice", Details: details}))
+		require.Equal(t, "(not reported)", attrs["pamCommand"])
+	}
 }
 
 func TestSSHAgentSignsPAMAuthentications(t *testing.T) {
 	srv := clienttest.NewServer(t)
 
-	newAgent := func(allowPAM bool) *revaulterSSHAgent {
+	newAgent := func(serverURL string, allowPAM bool) *revaulterSSHAgent {
 		flags := &sshAgentFlags{
-			Server:       srv.URL,
+			Server:       serverURL,
 			RequestKey:   clienttest.RequestKey,
 			UserID:       clienttest.UserID,
 			KeyLabel:     "ssh",
@@ -317,7 +396,7 @@ func TestSSHAgentSignsPAMAuthentications(t *testing.T) {
 		}
 	}
 
-	a := newAgent(true)
+	a := newAgent(srv.URL, true)
 	keys, err := a.List()
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
@@ -329,8 +408,17 @@ func TestSSHAgentSignsPAMAuthentications(t *testing.T) {
 	require.NoError(t, err)
 	err = key.Verify(data, sig)
 	require.NoError(t, err)
+	require.Equal(t, "PAM auth sudo as deploy on web1", srv.LastNote())
 
 	// Without --allow-pam, the agent refuses before sending anything to the server
-	_, err = newAgent(false).Sign(key, data)
+	var requests atomic.Int32
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusTeapot)
+	}))
+	t.Cleanup(refusing.Close)
+
+	_, err = newAgent(refusing.URL, false).Sign(key, data)
 	require.ErrorIs(t, err, errPAMNotAllowed)
+	require.Zero(t, requests.Load())
 }

@@ -41,6 +41,8 @@ const (
 	// pamMinCookieLength is the shortest random cookie pam_ssh_agent_auth generates
 	// It's also the shortest session ID accepted, since every format contains at least that much randomness
 	pamMinCookieLength = 16
+	// pamOpaqueSessionIDLength is the length of the random session ID sent by openSUSE's build of pam_ssh_agent_auth
+	pamOpaqueSessionIDLength = 128
 	// pamMaxCommandArgs caps the number of command line arguments read from a request
 	pamMaxCommandArgs = 1024
 )
@@ -70,7 +72,7 @@ type pamAuthDetails struct {
 	Service string
 	// Cwd is the working directory
 	Cwd string
-	// Command is the command line of the program, nil when the module couldn't read it
+	// Command is the command line of the program, empty when the module couldn't read it
 	Command []string
 	// Hostname is the name of the host that runs the PAM module
 	Hostname string
@@ -137,7 +139,13 @@ func parsePAMAuthRequest(data []byte, key ssh.PublicKey) (pamAuthRequest, error)
 
 	// A session ID that starts with the tag must be a valid structured one
 	// Opaque random session IDs start with the tag only by chance (one in 2^32)
-	if len(req.SessionID) < 4 || binary.BigEndian.Uint32(req.SessionID) != pamSessionIDTagV1 {
+	// The length check above guarantees the 4 bytes of the tag
+	if binary.BigEndian.Uint32(req.SessionID) != pamSessionIDTagV1 {
+		// The only other format accepted is openSUSE's random session ID, which always has the same length
+		if len(req.SessionID) != pamOpaqueSessionIDLength {
+			return pamAuthRequest{}, fmt.Errorf("%w: unrecognized PAM session ID of %d bytes", errUnsupportedSignData, len(req.SessionID))
+		}
+
 		return res, nil
 	}
 
@@ -254,11 +262,12 @@ func appendPAMNotePart(note string, word string, value string) string {
 		sep = " " + word + " "
 	}
 
+	// A value that fits is added whole, however little room is left
 	room := protocolv2.MaxNoteLength - len(note) - len(sep)
-	switch {
-	case room < len("x..."):
-		return note
-	case len(value) > room:
+	if len(value) > room {
+		if room < len("x...") {
+			return note
+		}
 		value = value[:room-len("...")] + "..."
 	}
 
@@ -276,7 +285,7 @@ func pamLogAttrs(req *pamAuthRequest) []any {
 	}
 
 	command := "(not reported)"
-	if req.Details.Command != nil {
+	if len(req.Details.Command) > 0 {
 		quoted := make([]string, len(req.Details.Command))
 		for i, arg := range req.Details.Command {
 			quoted[i] = shellQuote(arg)
