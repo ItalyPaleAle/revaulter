@@ -452,15 +452,17 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 	return sig, nil
 }
 
-// sshAgentLoginNotePrefix is prepended to the user's --note on sign requests for SSH logins
-const sshAgentLoginNotePrefix = "SSH auth"
+const (
+	// sshAgentLoginNotePrefix is prepended to the user's --note on sign requests for SSH logins
+	sshAgentLoginNotePrefix = "SSH auth"
 
-// sshAgentGitNotePrefix is prepended to the user's --note on sign requests for git signatures
-const sshAgentGitNotePrefix = "Git signature"
+	// sshAgentGitNotePrefix is prepended to the user's --note on sign requests for git signatures
+	sshAgentGitNotePrefix = "Git signature"
 
-// sshAgentMaxUserNoteLength is how much of the server's note budget is left for the user's own --note
-// The longer prefix and the space that joins it to the user's text count against protocolv2.MaxNoteLength
-const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLoginNotePrefix), len(sshAgentGitNotePrefix), len(sshAgentPAMNotePrefix)) - 1
+	// sshAgentMaxUserNoteLength is how much of the server's note budget is left for the user's own --note
+	// The longer prefix and the space that joins it to the user's text count against protocolv2.MaxNoteLength
+	sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLoginNotePrefix), len(sshAgentGitNotePrefix), len(sshAgentPAMNotePrefix)) - 1
+)
 
 // errUnsupportedSignData is returned when the agent is asked to sign data that isn't an SSH login, a git signature, or an allowed PAM authentication with its key
 var errUnsupportedSignData = errors.New("the agent signs only SSH logins and git signatures with its key, and PAM authentications with --allow-pam")

@@ -42,10 +42,9 @@ const (
 	pamOpaqueSessionIDLength = 128
 	// pamMaxCommandArgs caps the number of command arguments parsed from a request
 	pamMaxCommandArgs = 1024
+	// sshAgentPAMNotePrefix is prepended to the user's --note on PAM sign requests
+	sshAgentPAMNotePrefix = "PAM auth"
 )
-
-// sshAgentPAMNotePrefix is prepended to the user's --note on PAM sign requests
-const sshAgentPAMNotePrefix = "PAM auth"
 
 // errPAMNotAllowed is returned for PAM requests when the agent wasn't started with --allow-pam
 var errPAMNotAllowed = errors.New("the request is a PAM authentication, such as sudo with pam_ssh_agent_auth")
@@ -126,7 +125,9 @@ func parsePAMAuthRequest(data []byte, key ssh.PublicKey) (pamAuthRequest, error)
 		return pamAuthRequest{}, fmt.Errorf("%w: unexpected data after the key", errUnsupportedSignData)
 	}
 
-	res := pamAuthRequest{RUser: req.User}
+	res := pamAuthRequest{
+		RUser: req.User,
+	}
 
 	// Structured session IDs start with pamSessionIDTagV1 (at least 4 bytes guaranteed by pamMinCookieLength)
 	// Anything else must match openSUSE's fixed-length opaque random session ID
@@ -255,6 +256,7 @@ func appendPAMNotePart(note string, word string, value string) string {
 		if room < len("x...") {
 			return note
 		}
+
 		value = value[:room-len("...")] + "..."
 	}
 
@@ -266,17 +268,23 @@ func pamLogAttrs(req *pamAuthRequest) []any {
 	if req == nil {
 		return nil
 	}
+
 	if req.Details == nil {
-		return []any{slog.String("pamRUser", req.RUser)}
+		return []any{
+			slog.String("pamRUser", req.RUser),
+		}
 	}
 
 	command := "(not reported)"
 	if len(req.Details.Command) > 0 {
-		quoted := make([]string, len(req.Details.Command))
+		var b strings.Builder
 		for i, arg := range req.Details.Command {
-			quoted[i] = shellQuote(arg)
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(shellQuote(arg))
 		}
-		command = strings.Join(quoted, " ")
+		command = b.String()
 	}
 
 	return []any{
