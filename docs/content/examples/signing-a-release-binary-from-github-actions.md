@@ -39,8 +39,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with: { go-version: '1.27.4' }
+      - uses: actions/setup-go@v7
+        with: { go-version: '1.27.5' }
 
       - name: Build
         run: |
