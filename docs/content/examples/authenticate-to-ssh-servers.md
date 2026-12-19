@@ -113,4 +113,33 @@ ssh prod
 
 Each authentication attempt creates a Revaulter signing request, with a note such as `SSH auth as user` that names the user SSH logs in as. The agent logs the request's verification code, which the web UI shows on the request too. Check that they match, then approve the request in the browser to complete the SSH login.
 
-The agent signs only SSH logins and [git signatures](/examples/signing-git-commits/). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.
+The agent signs only SSH logins, [git signatures](/examples/signing-git-commits/), and, with `--allow-pam`, [sudo authentications](#use-the-agent-for-sudo). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.
+
+## Use the agent for sudo
+
+With `--allow-pam`, you can use a forwarded agent to approve `sudo` on remote hosts in the browser.
+
+The agent accepts requests in the [pam_ssh_agent_auth](https://github.com/jbeverly/pam_ssh_agent_auth) format, which SSH servers don't accept as logins. On the remote host, install one of:
+
+- **pam_ssh_agent_auth**: `libpam-ssh-agent-auth` on Debian/Ubuntu, or `pam_ssh_agent_auth` on RHEL 9 derivatives and openSUSE.
+- **pam_rssh** 1.2.3+ with `challenge=pam_ssh_agent_auth` (its default random-byte challenge is refused).
+
+Put the Revaulter public key (from `ssh-add -L`) in a root-owned file such as `/etc/security/sudo_authorized_keys`, and add the module at the top of `/etc/pam.d/sudo`:
+
+```text
+# pam_ssh_agent_auth
+auth sufficient pam_ssh_agent_auth.so file=/etc/security/sudo_authorized_keys
+
+# or pam_rssh
+auth sufficient libpam_rssh.so auth_key_file=/etc/security/sudo_authorized_keys challenge=pam_ssh_agent_auth
+```
+
+`sudo` strips `SSH_AUTH_SOCK` from the environment by default. Preserve it in a sudoers drop-in (`visudo -f /etc/sudoers.d/ssh-agent`):
+
+```text
+Defaults env_keep += "SSH_AUTH_SOCK"
+```
+
+Each `sudo` creates a signing request with a note like `PAM auth sudo as alice on web1`. The agent logs the verification code alongside the command when the PAM module reports it. RHEL 9 derivatives omit the command, and openSUSE's build omits all details except the user (`PAM auth as alice`).
+
+> `sudo -n` skips authentication and fails without contacting the agent.
