@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"log/slog"
 	"net/http"
@@ -16,29 +17,41 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/italypaleale/revaulter/internal/clienttest"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
-// loadPAMVector reads a request captured from a PAM module, and the public key of the agent it was sent to
-// The vectors were captured by running sudo with the module in containers of each distribution, against a test agent that saved what it was asked to sign
+type pamVectorFixture struct {
+	Pub  string `yaml:"pub"`
+	Data string `yaml:"data"`
+}
+
+// loadPAMVector loads a captured PAM sign request and its matching public key from testdata/ssh-agent-pam.yaml
 func loadPAMVector(t *testing.T, name string) ([]byte, ssh.PublicKey) {
 	t.Helper()
 
-	data, err := os.ReadFile(filepath.Join("testdata", "ssh-agent-pam", name+".bin"))
+	raw, err := os.ReadFile(filepath.Join("testdata", "ssh-agent-pam.yaml"))
 	require.NoError(t, err)
-	pubLine, err := os.ReadFile(filepath.Join("testdata", "ssh-agent-pam", name+".pub"))
+
+	var vectors map[string]pamVectorFixture
+	err = yaml.Unmarshal(raw, &vectors)
 	require.NoError(t, err)
-	key, _, _, _, err := ssh.ParseAuthorizedKey(pubLine)
+
+	vec, ok := vectors[name]
+	require.True(t, ok, "missing PAM vector %q", name)
+
+	data, err := base64.StdEncoding.DecodeString(vec.Data)
+	require.NoError(t, err)
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(vec.Pub))
 	require.NoError(t, err)
 
 	return data, key
 }
 
-// newTestPAMSessionID returns a structured session ID as pam_ssh_agent_auth 0.10.2 and later build it
-// A nil command is encoded as unavailable
+// newTestPAMSessionID builds a v1 structured session ID (nil command omits argv)
 func newTestPAMSessionID(user string, command []string) pamSessionIDV1 {
 	var action []byte
 	if command != nil {
@@ -61,7 +74,7 @@ func newTestPAMSessionID(user string, command []string) pamSessionIDV1 {
 	}
 }
 
-// newTestPAMAuthRequest returns what a PAM module asks the agent to sign for key
+// newTestPAMAuthRequest builds a PAM sign request for key
 func newTestPAMAuthRequest(key ssh.PublicKey, sid pamSessionIDV1) sshUserAuthSignedData {
 	return sshUserAuthSignedData{
 		SessionID:    ssh.Marshal(sid),
@@ -127,7 +140,7 @@ func TestParsePAMAuthRequestCapturedVectors(t *testing.T) {
 }
 
 func TestPAMRSSHRandomChallengeIsRefused(t *testing.T) {
-	// pam_rssh's default challenge is 32 random bytes, which can't be told apart from a digest of anything else
+	// pam_rssh's default challenge is 32 random bytes, indistinguishable from arbitrary data
 	data, key := loadPAMVector(t, "pam_rssh-1.2.3-random-ecdsa")
 	require.Len(t, data, 32)
 	require.False(t, isPAMAuthRequest(data))
@@ -291,7 +304,7 @@ func TestParsePAMAuthRequest(t *testing.T) {
 		req.Type = sshMsgUserAuthRequest
 		require.False(t, isPAMAuthRequest(ssh.Marshal(req)))
 
-		// Such hybrids are refused even with --allow-pam, since they are neither a login nor a PAM request
+		// Hybrids with mismatched type and service are refused even with --allow-pam
 		_, _, err := sshAgentSignNote(ssh.Marshal(req), key, "", true)
 		require.ErrorIs(t, err, errUnsupportedSignData)
 	})
@@ -305,7 +318,7 @@ func TestSSHAgentPAMNote(t *testing.T) {
 	require.Equal(t, "PAM auth sudo as deploy on web1.example.com", sshAgentPAMNote("", pamAuthRequest{RUser: "deploy", Details: details}))
 	require.Equal(t, "PAM auth laptop sudo as deploy on web1.example.com", sshAgentPAMNote("laptop", pamAuthRequest{RUser: "deploy", Details: details}))
 
-	// Values come from the remote host, so characters that notes can't contain are replaced
+	// Disallowed note characters from remote fields are replaced
 	odd := &pamAuthDetails{User: "de ploy", Service: "sudo", Hostname: "web1:22"}
 	require.Equal(t, "PAM auth sudo as de_ploy on web1_22", sshAgentPAMNote("", pamAuthRequest{RUser: "de ploy", Details: odd}))
 
@@ -361,7 +374,7 @@ func TestPAMLogAttrs(t *testing.T) {
 	// Each argument is quoted, so spaces and quotes inside arguments are unambiguous
 	require.Equal(t, shellQuote("sudo")+" "+shellQuote("rm")+" "+shellQuote("my file")+" "+shellQuote("it's"), attrs["pamCommand"])
 
-	// A command line that wasn't reported, or has no arguments, is shown as such
+	// Unreported or empty command lines log as "(not reported)"
 	for _, command := range [][]string{nil, {}} {
 		details.Command = command
 		attrs = logged(pamLogAttrs(&pamAuthRequest{RUser: "alice", Details: details}))

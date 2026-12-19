@@ -52,7 +52,7 @@ func newSshAgentCmd() *cobra.Command {
 SSH clients point SSH_AUTH_SOCK at the socket. When they request a signature, the agent sends a sign request to the Revaulter server. The user approves via their browser and passkey, and the resulting signature is returned to SSH.
 
 The agent signs only SSH logins and git signatures (as git does when gpg.format is ssh), refusing anything else.
-With --allow-pam, it also signs PAM authentications in pam_ssh_agent_auth's format, such as sudo on a host the agent is forwarded to.
+With --allow-pam, it also signs PAM authentications (pam_ssh_agent_auth format), such as sudo over a forwarded agent.
 
 Note: The signing key must be published from the Revaulter web interface before the agent will advertise it. Publishing attaches an anchor-signed proof that binds the key to your pinned anchor, which is what stops a compromised server from substituting a key of its own. Run "revaulter-cli trust" (or any other revaulter-cli command) at least once with a TTY to pin the server anchor before running the agent in a non-interactive environment.`,
 		RunE: f.Run,
@@ -72,7 +72,7 @@ Note: The signing key must be published from the Revaulter web interface before 
 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
 	cmd.Flags().StringVar(&f.Comment, "comment", "", `Comment attached to the key (default: "revaulter/<key-label>")`)
-	cmd.Flags().BoolVar(&f.AllowPAM, "allow-pam", false, "Also sign PAM authentications in pam_ssh_agent_auth's format, such as sudo with pam_ssh_agent_auth, or with pam_rssh and challenge=pam_ssh_agent_auth")
+	cmd.Flags().BoolVar(&f.AllowPAM, "allow-pam", false, "Also sign PAM authentications (pam_ssh_agent_auth format, or pam_rssh with challenge=pam_ssh_agent_auth)")
 
 	return cmd
 }
@@ -101,7 +101,7 @@ func (f *sshAgentFlags) Validate() error {
 	}
 
 	// Every sign request submitted by the agent carries a prefixed note, so the prefix eats into the server's limit
-	// The SSH user name is added only if it fits, so it isn't counted here
+	// Per-request details (SSH user, PAM service/user/host) are appended only if they fit, so they aren't counted here
 	if len(f.Note) > sshAgentMaxUserNoteLength {
 		return fmt.Errorf(
 			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent starts the note with %q, %q, or %q",
@@ -465,8 +465,8 @@ const sshAgentMaxUserNoteLength = protocolv2.MaxNoteLength - max(len(sshAgentLog
 // errUnsupportedSignData is returned when the agent is asked to sign data that isn't an SSH login, a git signature, or an allowed PAM authentication with its key
 var errUnsupportedSignData = errors.New("the agent signs only SSH logins and git signatures with its key, and PAM authentications with --allow-pam")
 
-// sshAgentSignNote checks that data is something the agent signs with key, and returns the note to show for it
-// For PAM authentications, it also returns what the request reports, so it can be logged
+// sshAgentSignNote validates data for key and returns the approval note
+// For PAM requests, it also returns the parsed request details for logging
 func sshAgentSignNote(data []byte, key ssh.PublicKey, extra string, allowPAM bool) (string, *pamAuthRequest, error) {
 	// A login request can't start with the magic preamble: read as the length of its session ID, it would be over 1 GB
 	if bytes.HasPrefix(data, []byte(sshSigMagic)) {

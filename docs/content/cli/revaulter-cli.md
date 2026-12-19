@@ -367,7 +367,7 @@ revaulter-cli ssh-agent [flags]
 
 The agent listens on a Unix socket. SSH clients with `SSH_AUTH_SOCK` pointing at the socket send each signing request through Revaulter, where the key holder approves it in the browser with a passkey. The private key never leaves the browser: the server stores only public keys, and the agent receives only signatures. The signing key for `--key-label` must already be published: create and publish it in the web UI under **Settings → Signing keys**.
 
-The agent signs only SSH logins and git signatures (see [Signing git commits](/examples/signing-git-commits/)), refusing anything else. With `--allow-pam`, it also signs sudo authentications from pam_ssh_agent_auth, and from pam_rssh with `challenge=pam_ssh_agent_auth` (see [Use the agent for sudo](/examples/authenticate-to-ssh-servers/#use-the-agent-for-sudo)). Use the key only with the agent: a signature you approve for something else could be used to log in to your SSH servers.
+The agent signs only SSH logins and git signatures (see [Signing git commits](/examples/signing-git-commits/)), refusing anything else. With `--allow-pam`, it also signs PAM authentications from `pam_ssh_agent_auth` and `pam_rssh`, with `challenge=pam_ssh_agent_auth` (see [Use the agent for sudo](/examples/authenticate-to-ssh-servers/#use-the-agent-for-sudo)). Use the key only with the agent: a signature you approve for something else could be used to log in to your SSH servers.
 
 > Pin your anchor with `revaulter-cli trust` before running the agent, especially in non-interactive environments.
 
@@ -383,9 +383,9 @@ For a full setup walkthrough (including installing the public key in `authorized
 | `--algorithm` | `-a` | No | Signing algorithm: `ES256` (default), `ES384`, `ES512`, or `Ed25519` (`ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-ed25519`). `Ed25519ph` and ML-DSA are not supported |
 | `--socket` | | No | Path to the Unix socket (defaults to `$XDG_RUNTIME_DIR/revaulter/ssh-agent-<key-label>.sock`, or a private per-user directory under `$TMPDIR` if `XDG_RUNTIME_DIR` is unset). The socket is created with `0600` permissions |
 | `--comment` | | No | Comment attached to the SSH key (default: `revaulter/<key-label>`) |
-| `--allow-pam` | | No | Also sign PAM authentications in pam_ssh_agent_auth's format, such as `sudo` on a host the agent is forwarded to |
+| `--allow-pam` | | No | Also sign PAM authentications (`pam_ssh_agent_auth` format), such as `sudo` over a forwarded agent |
 | `--timeout` | `-t` | No | Per-sign-operation timeout (number of seconds or Go duration). Defaults to 5 minutes |
-| `--note` | `-n` | No | Extra text added to the approval note shown in the browser, up to 66 characters. The note starts with `SSH auth`, `Git signature`, or `PAM auth`. For SSH logins, it ends with the user name SSH logs in as, when it fits, for example `SSH auth laptop as deploy` |
+| `--note` | `-n` | No | Extra text added to the approval note shown in the browser, up to 66 characters. The note starts with `SSH auth`, `Git signature`, or `PAM auth`, followed by request details when they fit (for example `SSH auth laptop as deploy` or `PAM auth laptop sudo as alice on web1`) |
 | `--trust-store` | | No | Path to the anchor trust store file |
 | `--no-trust-store` | | No | Skip anchor pinning and hybrid bundle verification (equivalent to SSH's `StrictHostKeyChecking=no`) |
 | `--insecure` | | No | Skip TLS certificate validation |
