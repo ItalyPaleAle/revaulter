@@ -841,7 +841,8 @@ const ed25519phScheme = (() => {
             data
         )
     }
-    const identityPrehash = (message: Uint8Array) => message
+    // FHash requires an ArrayBuffer-backed result, so copy the digest instead of returning the input view
+    const identityPrehash = (message: Uint8Array) => message.slice()
 
     return eddsa(ed25519.Point, awasmSha512, {
         adjustScalarBytes,
