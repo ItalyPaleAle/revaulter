@@ -384,6 +384,8 @@ For a full setup walkthrough (including installing the public key in `authorized
 | `--socket` | | No | Path to the Unix socket (defaults to `$XDG_RUNTIME_DIR/revaulter/ssh-agent-<key-label>.sock`, or a private per-user directory under `$TMPDIR` if `XDG_RUNTIME_DIR` is unset). The socket is created with `0600` permissions |
 | `--comment` | | No | Comment attached to the SSH key (default: `revaulter/<key-label>`) |
 | `--allow-pam` | | No | Also sign PAM authentications (`pam_ssh_agent_auth` format), such as `sudo` over a forwarded agent |
+| `--notify` | | No | Show a desktop notification with the verification code when an approval request is submitted (supported on macOS and Linux) |
+| `--notify-hide-note` | | No | Omit the approval note from desktop notifications, showing only the verification code. Requires `--notify` |
 | `--timeout` | `-t` | No | Per-sign-operation timeout (number of seconds or Go duration). Defaults to 5 minutes |
 | `--note` | `-n` | No | Extra text added to the approval note shown in the browser, up to 66 characters. The note starts with `SSH auth`, `Git signature`, or `PAM auth`, followed by request details when they fit (for example `SSH auth laptop as deploy` or `PAM auth laptop sudo as alice on web1`) |
 | `--trust-store` | | No | Path to the anchor trust store file |
@@ -417,6 +419,13 @@ SSH_AUTH_SOCK=/run/user/1000/revaulter/ssh-agent-ssh-main.sock ssh-add -L
 ```
 
 The agent stops on `Ctrl-C` or `SIGTERM` and removes its socket on exit.
+
+#### Desktop notifications
+
+Pass `--notify` to show a desktop notification with the request's verification code whenever the agent submits a signing request (so you don't need to keep the agent's terminal visible). Notification failures are logged as warnings and never block or reject signing requests. Add `--notify-hide-note` to omit the approval note from notifications (for example, to avoid showing host or user details on a lock screen).
+
+- **macOS**: notifications are sent through `osascript`. On first use, macOS may ask to allow notifications for **Script Editor** (or you can enable them in **System Settings → Notifications → Script Editor**).
+- **Linux**: notifications are sent over the session D-Bus (`org.freedesktop.Notifications`) and dismissed automatically once the request is approved, denied, or expires.
 
 ---
 
