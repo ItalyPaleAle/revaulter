@@ -5,10 +5,13 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/require"
@@ -37,6 +40,7 @@ type fakeDBusSession struct {
 	closedCount int
 	nextID      uint32
 	notifyErr   error
+	closeErr    error
 	closeNotif  []uint32
 	notifyCalls []fakeDBusNotifyCall
 }
@@ -66,7 +70,7 @@ func (s *fakeDBusSession) CloseNotification(_ context.Context, id uint32) error 
 	defer s.mu.Unlock()
 
 	s.closeNotif = append(s.closeNotif, id)
-	return nil
+	return s.closeErr
 }
 
 func (s *fakeDBusSession) Connected() bool {
@@ -87,7 +91,7 @@ func (s *fakeDBusSession) Close() error {
 
 func TestDBusNotifierNotifyAndClose(t *testing.T) {
 	session := &fakeDBusSession{connected: true, nextID: 42}
-	n := newDBusNotifier(func() (dbusSession, error) {
+	n := newDBusNotifier(func(_ context.Context) (dbusSession, error) {
 		return session, nil
 	})
 
@@ -103,13 +107,14 @@ func TestDBusNotifierNotifyAndClose(t *testing.T) {
 	require.Equal(t, dbusAppName, call.appName)
 	require.Equal(t, uint32(0), call.replacesID)
 	require.Empty(t, call.appIcon)
-	require.Equal(t, "Revaulter &lt;approval&gt;", call.summary)
+	// Only the body can contain markup, so the summary is sent as is
+	require.Equal(t, "Revaulter <approval>", call.summary)
 	require.Equal(t, "SSH auth &lt;prod&gt; &amp; &#34;ops&#34;\nVerification code: 🐙 🐷 🔥 (K7F 3QX)", call.body)
 	require.NotNil(t, call.actions)
 	require.Empty(t, call.actions)
 	require.NotNil(t, call.hints)
 	require.Empty(t, call.hints)
-	require.Equal(t, dbusExpireDefault, call.expireTimeout)
+	require.Equal(t, int32(0), call.expireTimeout, "the notification must not expire before it's dismissed")
 
 	err = h.Close(t.Context())
 	require.NoError(t, err)
@@ -133,7 +138,7 @@ func TestDBusNotifierReusesAndReconnectsSession(t *testing.T) {
 	first := &fakeDBusSession{connected: true, nextID: 1}
 	second := &fakeDBusSession{connected: true, nextID: 2}
 
-	n := newDBusNotifier(func() (dbusSession, error) {
+	n := newDBusNotifier(func(_ context.Context) (dbusSession, error) {
 		if connects.Add(1) == 1 {
 			return first, nil
 		}
@@ -167,10 +172,61 @@ func TestDBusNotifierReusesAndReconnectsSession(t *testing.T) {
 	require.Equal(t, 1, second.closedCount)
 }
 
+func TestDBusHandleCloseErrors(t *testing.T) {
+	newHandle := func(closeErr error) Handle {
+		return &dbusHandle{
+			session: &fakeDBusSession{connected: true, closeErr: closeErr},
+			id:      42,
+		}
+	}
+
+	t.Run("ignores error replies, since the notification is already gone", func(t *testing.T) {
+		h := newHandle(fmt.Errorf("D-Bus CloseNotification call failed: %w", dbus.Error{Name: "org.freedesktop.DBus.Error.Failed"}))
+		err := h.Close(t.Context())
+		require.NoError(t, err)
+	})
+
+	t.Run("returns other errors", func(t *testing.T) {
+		h := newHandle(context.DeadlineExceeded)
+		err := h.Close(t.Context())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+// TestConnectSessionBusUnresponsive checks that a session bus that accepts connections but never answers can't block the notifier
+func TestConnectSessionBusUnresponsive(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "bus")
+	l, err := net.Listen("unix", socketPath)
+	require.NoError(t, err)
+	defer l.Close()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+socketPath)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	n := New(nil)
+	done := make(chan struct{})
+	var notifyErr, closeErr error
+	go func() {
+		defer close(done)
+		_, notifyErr = n.Notify(ctx, Message{Title: ApprovalTitle, Body: "body"})
+		closeErr = n.Close()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the notifier is blocked by an unresponsive session bus")
+	}
+
+	require.ErrorIs(t, notifyErr, context.DeadlineExceeded)
+	require.NoError(t, closeErr)
+}
+
 func TestDBusNotifierErrorsAndClosedState(t *testing.T) {
 	t.Run("connect failure returns error without panicking", func(t *testing.T) {
 		connectErr := errors.New("missing DBUS_SESSION_BUS_ADDRESS")
-		n := newDBusNotifier(func() (dbusSession, error) {
+		n := newDBusNotifier(func(_ context.Context) (dbusSession, error) {
 			return nil, connectErr
 		})
 
@@ -178,8 +234,21 @@ func TestDBusNotifierErrorsAndClosedState(t *testing.T) {
 		require.ErrorIs(t, err, connectErr)
 	})
 
+	t.Run("connecting has its own timeout", func(t *testing.T) {
+		n := newDBusNotifier(func(ctx context.Context) (dbusSession, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > dbusConnectTimeout {
+				return nil, errors.New("connecting isn't bounded by dbusConnectTimeout")
+			}
+			return &fakeDBusSession{connected: true, nextID: 1}, nil
+		})
+
+		_, err := n.Notify(t.Context(), Message{Title: ApprovalTitle, Body: "body"})
+		require.NoError(t, err)
+	})
+
 	t.Run("notify after Close fails cleanly", func(t *testing.T) {
-		n := newDBusNotifier(func() (dbusSession, error) {
+		n := newDBusNotifier(func(_ context.Context) (dbusSession, error) {
 			return &fakeDBusSession{connected: true, nextID: 1}, nil
 		})
 

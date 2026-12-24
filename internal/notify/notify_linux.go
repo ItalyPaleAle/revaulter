@@ -9,6 +9,7 @@ import (
 	"html"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -19,8 +20,12 @@ const (
 	dbusNotifyMethod            = "org.freedesktop.Notifications.Notify"
 	dbusCloseNotificationMethod = "org.freedesktop.Notifications.CloseNotification"
 	dbusAppName                 = "Revaulter"
-	// dbusExpireDefault (-1) delegates notification expiration to the notification daemon's default policy
-	dbusExpireDefault = int32(-1)
+	// dbusExpireNever (0) keeps the notification on screen until it's dismissed
+	// The daemon's default is often a few seconds, which is too short to approve a request and compare its code
+	dbusExpireNever = int32(0)
+
+	// dbusConnectTimeout bounds how long connecting to the session bus may take
+	dbusConnectTimeout = 3 * time.Second
 )
 
 // New returns a desktop notifier for Linux backed by D-Bus org.freedesktop.Notifications
@@ -46,25 +51,43 @@ type godbusSession struct {
 }
 
 // connectSessionBus opens a private connection to an existing D-Bus session bus without attempting auto-launch
-func connectSessionBus() (dbusSession, error) {
+// The context applies only to connecting, and the connection outlives it
+func connectSessionBus(ctx context.Context) (dbusSession, error) {
 	conn, err := dbus.SessionBusPrivateNoAutoStartup()
 	if err != nil {
 		return nil, fmt.Errorf("connect to D-Bus session bus: %w", err)
 	}
 
-	err = conn.Auth(nil)
+	// The handshake has no timeout of its own, so a bus that never answers would block it forever
+	// Closing the connection when the context ends makes the handshake fail
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	err = handshakeSessionBus(conn)
+	if !stop() {
+		// The context ended, so report that instead of the read error it caused
+		return nil, fmt.Errorf("connect to D-Bus session bus: %w", ctx.Err())
+	}
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("authenticate with D-Bus session bus: %w", err)
+		return nil, err
+	}
+
+	return &godbusSession{conn: conn}, nil
+}
+
+func handshakeSessionBus(conn *dbus.Conn) error {
+	err := conn.Auth(nil)
+	if err != nil {
+		return fmt.Errorf("authenticate with D-Bus session bus: %w", err)
 	}
 
 	err = conn.Hello()
 	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("initialize D-Bus session bus: %w", err)
+		return fmt.Errorf("initialize D-Bus session bus: %w", err)
 	}
 
-	return &godbusSession{conn: conn}, nil
+	return nil
 }
 
 func (s *godbusSession) Notify(ctx context.Context, appName string, replacesID uint32, appIcon string, summary string, body string, actions []string, hints map[string]dbus.Variant, expireTimeout int32) (uint32, error) {
@@ -115,20 +138,20 @@ func (s *godbusSession) Close() error {
 }
 
 type dbusNotifier struct {
-	connect func() (dbusSession, error)
+	connect func(ctx context.Context) (dbusSession, error)
 
 	mu      sync.Mutex
 	session dbusSession
 	closed  bool
 }
 
-func newDBusNotifier(connect func() (dbusSession, error)) *dbusNotifier {
+func newDBusNotifier(connect func(ctx context.Context) (dbusSession, error)) *dbusNotifier {
 	return &dbusNotifier{
 		connect: connect,
 	}
 }
 
-func (n *dbusNotifier) getSession() (dbusSession, error) {
+func (n *dbusNotifier) getSession(ctx context.Context) (dbusSession, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -145,7 +168,10 @@ func (n *dbusNotifier) getSession() (dbusSession, error) {
 		n.session = nil
 	}
 
-	session, err := n.connect()
+	ctx, cancel := context.WithTimeout(ctx, dbusConnectTimeout)
+	defer cancel()
+
+	session, err := n.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +191,7 @@ func (n *dbusNotifier) dropSession(session dbusSession) {
 }
 
 func (n *dbusNotifier) Notify(ctx context.Context, msg Message) (Handle, error) {
-	session, err := n.getSession()
+	session, err := n.getSession(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +201,12 @@ func (n *dbusNotifier) Notify(ctx context.Context, msg Message) (Handle, error) 
 		dbusAppName,
 		0,
 		"",
-		escapeLinuxMarkup(msg.Title),
+		// Only the body can contain markup, so escaping the title would show the entities as text
+		msg.Title,
 		escapeLinuxMarkup(msg.Body),
 		[]string{},
 		map[string]dbus.Variant{},
-		dbusExpireDefault,
+		dbusExpireNever,
 	)
 	if err != nil {
 		if !session.Connected() {
@@ -226,5 +253,13 @@ func (h *dbusHandle) Close(ctx context.Context) error {
 		return nil
 	}
 
-	return h.session.CloseNotification(ctx, h.id)
+	err := h.session.CloseNotification(ctx, h.id)
+
+	// The daemon may reply with an error if the notification is already gone, such as when the user closed it
+	_, isReply := errors.AsType[dbus.Error](err)
+	if isReply {
+		return nil
+	}
+
+	return err
 }

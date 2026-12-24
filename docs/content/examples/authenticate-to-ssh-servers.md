@@ -111,7 +111,7 @@ Then connect with:
 ssh prod
 ```
 
-Each authentication attempt creates a Revaulter signing request, with a note such as `SSH auth as user` that names the user SSH logs in as. The agent logs the request's verification code, which the web UI shows on the request too. Pass `--notify` when starting the agent to also display the verification code in a desktop notification on macOS and Linux (add `--notify-hide-note` to omit the note from notifications). Check that the codes match, then approve the request in the browser to complete the SSH login.
+Each authentication attempt creates a Revaulter signing request, with a note such as `SSH auth as user` that names the user SSH logs in as. The agent logs the request's verification code, which the web UI shows on the request too. Pass `--notify` when starting the agent to also show the verification code in a [desktop notification](/cli/revaulter-cli/#desktop-notifications) on macOS and Linux (add `--notify-hide-note` to omit the note from notifications). Check that the codes match, then approve the request in the browser to complete the SSH login.
 
 The agent signs only SSH logins, [git signatures](/examples/signing-git-commits/), and, with `--allow-pam`, [sudo authentications](#use-the-agent-for-sudo). If a server you forward the agent to (`ssh -A`) asks it to sign anything else, the agent refuses without sending a request to Revaulter.
 

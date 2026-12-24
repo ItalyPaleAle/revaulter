@@ -563,7 +563,7 @@ func TestSSHAgentSignNotifications(t *testing.T) {
 			KeyLabel:       "ssh",
 			Algorithm:      protocolv2.SigningAlgES256,
 			NoTrustStore:   true,
-			Notify:         notifier != nil,
+			Notify:         true,
 			NotifyHideNote: hideNote,
 		}
 		err := flags.Validate()
@@ -572,12 +572,19 @@ func TestSSHAgentSignNotifications(t *testing.T) {
 		client, err := newCoreClient(slog.New(slog.DiscardHandler), flags, nil)
 		require.NoError(t, err)
 
+		log := slog.New(slog.DiscardHandler)
+		notifications := notify.NewSender(notifier, log)
+		t.Cleanup(func() {
+			closeErr := notifications.Close()
+			require.NoError(t, closeErr)
+		})
+
 		a := &revaulterSSHAgent{
-			shutdown: t.Context().Done(),
-			client:   client,
-			flags:    flags,
-			log:      slog.New(slog.DiscardHandler),
-			notifier: notifier,
+			shutdown:      t.Context().Done(),
+			client:        client,
+			flags:         flags,
+			log:           log,
+			notifications: notifications,
 		}
 
 		keys, err := a.List()

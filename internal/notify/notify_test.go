@@ -6,9 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -105,41 +105,41 @@ func TestFormatApprovalMessage(t *testing.T) {
 }
 
 func TestBuildOsascriptArgs(t *testing.T) {
-	adversarial := Message{
-		Title: `-e " & (do shell script "id") & "`,
-		Body:  "SSH auth \"quoted\" 'single' \\backslash\nVerification code: 🐙 🐷 🔥 (K7F 3QX)",
-	}
+	title := `-e " & (do shell script "id") & "`
 
-	args := buildOsascriptArgs(adversarial)
-	require.Equal(t, []string{
-		"-e", "on run argv",
-		"-e", "display notification (item 2 of argv) with title (item 1 of argv)",
-		"-e", "end run",
-		"--",
-		adversarial.Title,
-		adversarial.Body,
-	}, args)
+	args := buildOsascriptArgs(title)
 
-	// Confirm the script arguments never contain untrusted text
-	for i := range 6 {
-		require.NotContains(t, args[i], "do shell script")
-		require.NotContains(t, args[i], "K7F")
+	// The title comes right after "--", so osascript never reads it as an option
+	require.Equal(t, []string{"--", title}, args[len(args)-2:])
+
+	// The script itself never contains the title
+	for _, arg := range args[:len(args)-2] {
+		require.NotContains(t, arg, "do shell script")
 	}
 }
 
 func TestOsascriptNotifier(t *testing.T) {
-	t.Run("success invokes runner with argv args and returns noop handle", func(t *testing.T) {
+	t.Run("sends the body through standard input only", func(t *testing.T) {
 		var gotArgs []string
-		n := newOsascriptNotifier(func(_ context.Context, args ...string) ([]byte, error) {
+		var gotStdin string
+		n := newOsascriptNotifier(func(_ context.Context, stdin string, args ...string) ([]byte, error) {
 			gotArgs = append([]string(nil), args...)
+			gotStdin = stdin
 			return nil, nil
 		})
 
-		msg := FormatApprovalMessage("Git signature", "K7F 3QX", false)
+		msg := FormatApprovalMessage("SSH auth as deploy", "🐙 🐷 🔥 (K7F 3QX)", false)
 		h, err := n.Notify(t.Context(), msg)
 		require.NoError(t, err)
 		require.NotNil(t, h)
-		require.Equal(t, buildOsascriptArgs(msg), gotArgs)
+		require.Equal(t, buildOsascriptArgs(msg.Title), gotArgs)
+		require.Equal(t, msg.Body, gotStdin)
+
+		// Other users can read the arguments with ps
+		for _, arg := range gotArgs {
+			require.NotContains(t, arg, "K7F 3QX")
+			require.NotContains(t, arg, "deploy")
+		}
 
 		err = h.Close(t.Context())
 		require.NoError(t, err)
@@ -149,7 +149,7 @@ func TestOsascriptNotifier(t *testing.T) {
 	})
 
 	t.Run("error includes trimmed stderr output", func(t *testing.T) {
-		n := newOsascriptNotifier(func(_ context.Context, _ ...string) ([]byte, error) {
+		n := newOsascriptNotifier(func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return []byte("execution error: not allowed\n"), errors.New("exit status 1")
 		})
 
@@ -160,7 +160,7 @@ func TestOsascriptNotifier(t *testing.T) {
 
 	t.Run("error without output still wraps underlying error", func(t *testing.T) {
 		runErr := errors.New("executable file not found")
-		n := newOsascriptNotifier(func(_ context.Context, _ ...string) ([]byte, error) {
+		n := newOsascriptNotifier(func(_ context.Context, _ string, _ ...string) ([]byte, error) {
 			return nil, runErr
 		})
 
@@ -170,20 +170,23 @@ func TestOsascriptNotifier(t *testing.T) {
 }
 
 type fakeHandle struct {
-	closeFn func(ctx context.Context) error
-	closed  atomic.Int32
+	closeErr error
+	closed   atomic.Int32
 }
 
 func (h *fakeHandle) Close(ctx context.Context) error {
-	h.closed.Add(1)
-	if h.closeFn != nil {
-		return h.closeFn(ctx)
+	_, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		return errors.New("the context has no deadline")
 	}
-	return nil
+
+	h.closed.Add(1)
+	return h.closeErr
 }
 
 type fakeNotifier struct {
 	notifyFn func(ctx context.Context, msg Message) (Handle, error)
+	closeFn  func() error
 }
 
 func (n *fakeNotifier) Notify(ctx context.Context, msg Message) (Handle, error) {
@@ -191,126 +194,238 @@ func (n *fakeNotifier) Notify(ctx context.Context, msg Message) (Handle, error) 
 }
 
 func (n *fakeNotifier) Close() error {
+	if n.closeFn != nil {
+		return n.closeFn()
+	}
+
 	return nil
 }
 
-func TestSendAsyncLifecycle(t *testing.T) {
-	t.Run("dismisses handle after Notify completes and is idempotent", func(t *testing.T) {
-		h := &fakeHandle{}
-		n := &fakeNotifier{
-			notifyFn: func(ctx context.Context, _ Message) (Handle, error) {
-				_, hasDeadline := ctx.Deadline()
-				require.True(t, hasDeadline, "Notify context must have a deadline")
-				return h, nil
-			},
-		}
+// newBufferLogger returns a logger, and a function that returns what was logged as a warning or above
+func newBufferLogger() (*slog.Logger, func() string) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	return log, buf.String
+}
 
-		p := SendAsync(n, Message{Title: ApprovalTitle, Body: "test"}, slog.New(slog.DiscardHandler))
-		p.WaitNotified()
-		require.Equal(t, int32(0), h.closed.Load())
+func TestSender(t *testing.T) {
+	msg := Message{Title: ApprovalTitle, Body: "test"}
 
-		p.Dismiss()
-		p.Dismiss()
-		p.Wait()
-		require.Equal(t, int32(1), h.closed.Load())
+	t.Run("keeps the notification open until it's dismissed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			h := &fakeHandle{}
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(_ context.Context, got Message) (Handle, error) {
+					if got != msg {
+						return nil, errors.New("unexpected message")
+					}
+					return h, nil
+				},
+			}, log)
+
+			p := s.Send(msg)
+			time.Sleep(5 * time.Minute)
+			synctest.Wait()
+			require.Equal(t, int32(0), h.closed.Load())
+
+			p.Dismiss()
+			p.Dismiss()
+			synctest.Wait()
+			require.Equal(t, int32(1), h.closed.Load())
+
+			err := s.Close()
+			require.NoError(t, err)
+			require.Equal(t, int32(1), h.closed.Load())
+			require.Empty(t, logged())
+		})
 	})
 
-	t.Run("dismiss while Notify is in flight closes handle once Notify returns", func(t *testing.T) {
-		started := make(chan struct{})
-		release := make(chan struct{})
-		h := &fakeHandle{}
-		n := &fakeNotifier{
+	t.Run("dismisses a notification that was slow to appear", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			h := &fakeHandle{}
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(ctx context.Context, _ Message) (Handle, error) {
+					select {
+					case <-time.After(10 * time.Second):
+						return h, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				},
+			}, log)
+
+			// The request completes while the notification is still being sent
+			start := time.Now()
+			p := s.Send(msg)
+			p.Dismiss()
+			require.Zero(t, time.Since(start))
+			synctest.Wait()
+			require.Equal(t, int32(0), h.closed.Load())
+
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			require.Equal(t, int32(1), h.closed.Load())
+			require.Empty(t, logged())
+		})
+	})
+
+	t.Run("gives up on a notification that is never delivered", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(ctx context.Context, _ Message) (Handle, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+			}, log)
+
+			p := s.Send(msg)
+			time.Sleep(notifyTimeout)
+			synctest.Wait()
+			require.Contains(t, logged(), "Failed to send desktop notification")
+			require.Contains(t, logged(), context.DeadlineExceeded.Error())
+
+			p.Dismiss()
+			err := s.Close()
+			require.NoError(t, err)
+		})
+	})
+
+	t.Run("logs a warning when dismissing fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			h := &fakeHandle{closeErr: errors.New("close failed")}
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(_ context.Context, _ Message) (Handle, error) {
+					return h, nil
+				},
+			}, log)
+
+			s.Send(msg).Dismiss()
+			synctest.Wait()
+			require.Contains(t, logged(), "Failed to dismiss desktop notification")
+			require.Contains(t, logged(), "close failed")
+		})
+	})
+
+	t.Run("accepts a notifier that returns no handle", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(_ context.Context, _ Message) (Handle, error) {
+					return nil, nil
+				},
+			}, log)
+
+			s.Send(msg).Dismiss()
+			err := s.Close()
+			require.NoError(t, err)
+			require.Empty(t, logged())
+		})
+	})
+
+	t.Run("dismissing a nil notification does nothing", func(t *testing.T) {
+		var p *Pending
+		p.Dismiss()
+	})
+}
+
+func TestSenderClose(t *testing.T) {
+	msg := Message{Title: ApprovalTitle, Body: "test"}
+
+	t.Run("dismisses open notifications before closing the notifier", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			log, logged := newBufferLogger()
+			opened := &fakeHandle{}
+			sending := &fakeHandle{}
+			handles := make(chan *fakeHandle, 2)
+			handles <- opened
+
+			closedFirst := false
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(_ context.Context, _ Message) (Handle, error) {
+					return <-handles, nil
+				},
+				closeFn: func() error {
+					closedFirst = opened.closed.Load() == 0 || sending.closed.Load() == 0
+					return nil
+				},
+			}, log)
+
+			// One notification is on screen, and another is still being sent when the sender is closed
+			s.Send(msg)
+			synctest.Wait()
+			s.Send(msg)
+			go func() {
+				time.Sleep(time.Second)
+				handles <- sending
+			}()
+
+			err := s.Close()
+			require.NoError(t, err)
+			require.Equal(t, int32(1), opened.closed.Load())
+			require.Equal(t, int32(1), sending.closed.Load())
+			require.False(t, closedFirst, "the notifier was closed before the notifications were dismissed")
+			require.Empty(t, logged())
+		})
+	})
+
+	t.Run("returns the notifier's error, and only once", func(t *testing.T) {
+		closeErr := errors.New("close failed")
+		s := NewSender(&fakeNotifier{
+			closeFn: func() error {
+				return closeErr
+			},
+		}, slog.New(slog.DiscardHandler))
+
+		err := s.Close()
+		require.ErrorIs(t, err, closeErr)
+		err = s.Close()
+		require.NoError(t, err)
+	})
+
+	t.Run("does not send after closing", func(t *testing.T) {
+		var sent atomic.Int32
+		s := NewSender(&fakeNotifier{
 			notifyFn: func(_ context.Context, _ Message) (Handle, error) {
-				close(started)
-				<-release
-				return h, nil
+				sent.Add(1)
+				return nil, nil
 			},
-		}
+		}, slog.New(slog.DiscardHandler))
 
-		p := SendAsync(n, Message{Title: ApprovalTitle, Body: "test"}, slog.New(slog.DiscardHandler))
-		<-started
+		err := s.Close()
+		require.NoError(t, err)
 
-		// Dismiss must return immediately without blocking on in-flight Notify
-		p.Dismiss()
-		require.Equal(t, int32(0), h.closed.Load())
-
-		close(release)
-		p.Wait()
-		require.Equal(t, int32(1), h.closed.Load())
-	})
-
-	t.Run("notify error logs warning and does not fail caller", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-
-		n := &fakeNotifier{
-			notifyFn: func(_ context.Context, _ Message) (Handle, error) {
-				return nil, errors.New("no notification daemon")
-			},
-		}
-
-		p := SendAsync(n, Message{Title: ApprovalTitle, Body: "test"}, log)
-		p.WaitNotified()
-		p.Dismiss()
-		p.Wait()
-
-		require.Contains(t, logBuf.String(), "Failed to send desktop notification")
-		require.Contains(t, logBuf.String(), "no notification daemon")
-	})
-
-	t.Run("close error logs warning", func(t *testing.T) {
-		var logBuf bytes.Buffer
-		log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-
-		h := &fakeHandle{
-			closeFn: func(_ context.Context) error {
-				return errors.New("close failed")
-			},
-		}
-		n := &fakeNotifier{
-			notifyFn: func(_ context.Context, _ Message) (Handle, error) {
-				return h, nil
-			},
-		}
-
-		p := SendAsync(n, Message{Title: ApprovalTitle, Body: "test"}, log)
-		p.WaitNotified()
-		p.Dismiss()
-		p.Wait()
-
-		require.Contains(t, logBuf.String(), "Failed to dismiss desktop notification")
-		require.Contains(t, logBuf.String(), "close failed")
-	})
-
-	t.Run("slow notifier hits short timeout without blocking caller", func(t *testing.T) {
-		var gotErr error
-		var mu sync.Mutex
-		n := &fakeNotifier{
-			notifyFn: func(ctx context.Context, _ Message) (Handle, error) {
-				<-ctx.Done()
-				mu.Lock()
-				gotErr = ctx.Err()
-				mu.Unlock()
-				return nil, ctx.Err()
-			},
-		}
-
-		p := sendAsyncWithTimeout(n, Message{Title: ApprovalTitle, Body: "test"}, 30*time.Millisecond, slog.New(slog.DiscardHandler))
-		p.WaitNotified()
-		p.Dismiss()
-		p.Wait()
-
-		mu.Lock()
-		err := gotErr
-		mu.Unlock()
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
-
-	t.Run("nil notifier and nil pending are safe no-ops", func(t *testing.T) {
-		p := SendAsync(nil, Message{Title: ApprovalTitle, Body: "test"}, nil)
+		p := s.Send(msg)
 		require.Nil(t, p)
-		p.WaitNotified()
 		p.Dismiss()
-		p.Wait()
+		require.Zero(t, sent.Load())
+	})
+
+	t.Run("does not block when the notifier is stuck", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// This notifier ignores its context, and blocks in both methods
+			release := make(chan struct{})
+			defer close(release)
+			s := NewSender(&fakeNotifier{
+				notifyFn: func(_ context.Context, _ Message) (Handle, error) {
+					<-release
+					return nil, nil
+				},
+				closeFn: func() error {
+					<-release
+					return nil
+				},
+			}, slog.New(slog.DiscardHandler))
+
+			s.Send(msg)
+
+			start := time.Now()
+			err := s.Close()
+			require.ErrorContains(t, err, "timed out")
+			require.Equal(t, closeTimeout, time.Since(start))
+		})
 	})
 }

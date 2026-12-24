@@ -169,23 +169,24 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var notifier notify.Notifier
+	var notifications *notify.Sender
 	if f.Notify {
-		notifier = notify.New(log)
+		notifications = notify.NewSender(notify.New(log), log)
 		defer func() {
-			closeErr := notifier.Close()
+			// Dismisses the notifications of requests that are still waiting for approval
+			closeErr := notifications.Close()
 			if closeErr != nil {
-				log.Debug("Failed to close desktop notifier", slog.Any("error", closeErr))
+				log.Warn("Failed to close desktop notifications", slog.Any("error", closeErr))
 			}
 		}()
 	}
 
 	a := &revaulterSSHAgent{
-		shutdown: ctx.Done(),
-		client:   client,
-		flags:    f,
-		log:      log,
-		notifier: notifier,
+		shutdown:      ctx.Done(),
+		client:        client,
+		flags:         f,
+		log:           log,
+		notifications: notifications,
 	}
 
 	log.Info("SSH agent listening",
@@ -360,7 +361,8 @@ type revaulterSSHAgent struct {
 	client   *clientcore.Client
 	flags    *sshAgentFlags
 	log      *slog.Logger
-	notifier notify.Notifier
+	// notifications is nil unless --notify is set
+	notifications *notify.Sender
 }
 
 // List returns the signing public key registered for the configured label
@@ -440,9 +442,9 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 			}
 			a.log.Info("Waiting for browser confirmation", append(attrs, pamLogAttrs(pamReq)...)...)
 
-			if a.notifier != nil {
+			if a.notifications != nil {
 				msg := notify.FormatApprovalMessage(note, formattedCode, a.flags.NotifyHideNote)
-				pendingNotification = notify.SendAsync(a.notifier, msg, a.log)
+				pendingNotification = a.notifications.Send(msg)
 			}
 		},
 	})

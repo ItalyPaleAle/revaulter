@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -16,8 +17,15 @@ const (
 	// MaxNoteLength is the maximum number of runes kept from a note in a desktop notification
 	MaxNoteLength = 120
 
-	// defaultTimeout bounds how long a notification send or dismiss call may run
-	defaultTimeout = 3 * time.Second
+	// notifyTimeout bounds how long sending a notification may take
+	// It's long because a notification that appears after its call timed out can't be dismissed, and sending never delays the request
+	notifyTimeout = 30 * time.Second
+
+	// dismissTimeout bounds how long dismissing a notification may take
+	dismissTimeout = 3 * time.Second
+
+	// closeTimeout bounds how long Sender.Close may take, so a stuck desktop service can't keep the process from exiting
+	closeTimeout = 3 * time.Second
 )
 
 // Message holds the plain-text title and body for a desktop notification
@@ -124,137 +132,119 @@ func FormatApprovalMessage(note string, verificationCode string, hideNote bool) 
 	}
 }
 
-// Pending tracks an asynchronous notification delivery so it can be dismissed once the request completes, even if delivery is still in flight
-type Pending struct {
-	mu          sync.Mutex
-	handle      Handle
-	notified    bool
-	dismissed   bool
-	notifyDone  chan struct{}
-	dismissDone chan struct{}
-	timeout     time.Duration
-	log         *slog.Logger
+// Sender sends notifications in the background, and dismisses them once their request completes or the sender is closed
+type Sender struct {
+	notifier Notifier
+	log      *slog.Logger
+
+	mu      sync.Mutex
+	closed  bool
+	closing chan struct{}
+	wg      sync.WaitGroup
 }
 
-// SendAsync dispatches msg on notifier in a background goroutine with a short timeout
-// Notification failures are logged as warnings and never block or fail the caller
-func SendAsync(notifier Notifier, msg Message, log *slog.Logger) *Pending {
-	return sendAsyncWithTimeout(notifier, msg, defaultTimeout, log)
+// NewSender returns a Sender that delivers notifications with notifier
+// The Sender owns notifier, and closes it in Close
+func NewSender(notifier Notifier, log *slog.Logger) *Sender {
+	return &Sender{
+		notifier: notifier,
+		log:      log,
+		closing:  make(chan struct{}),
+	}
 }
 
-func sendAsyncWithTimeout(notifier Notifier, msg Message, timeout time.Duration, log *slog.Logger) *Pending {
-	if notifier == nil {
+// Send shows msg in the background and returns immediately
+// Failures are logged as warnings
+// The caller must call Dismiss on the returned value once the request completes
+func (s *Sender) Send(msg Message) *Pending {
+	// Holding the lock guarantees that Close waits for every delivery that was started
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
 		return nil
 	}
 
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-
 	p := &Pending{
-		notifyDone:  make(chan struct{}),
-		dismissDone: make(chan struct{}),
-		timeout:     timeout,
-		log:         log,
+		dismissed: make(chan struct{}),
 	}
-
-	go p.deliver(notifier, msg)
+	s.wg.Go(func() {
+		s.deliver(p, msg)
+	})
 
 	return p
 }
 
-func (p *Pending) deliver(notifier Notifier, msg Message) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
-	handle, err := notifier.Notify(ctx, msg)
+// deliver sends msg, then waits until it can be dismissed
+func (s *Sender) deliver(p *Pending, msg Message) {
+	ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
+	handle, err := s.notifier.Notify(ctx, msg)
 	cancel()
-
 	if err != nil {
-		if p.log != nil {
-			p.log.Warn("Failed to send desktop notification", slog.Any("error", err))
-		}
-
-		p.mu.Lock()
-		p.notified = true
-		p.mu.Unlock()
-
-		close(p.notifyDone)
-		close(p.dismissDone)
+		s.log.Warn("Failed to send desktop notification", slog.Any("error", err))
 		return
 	}
 
 	if handle == nil {
-		handle = noopHandle{}
+		return
 	}
 
-	p.mu.Lock()
-	p.handle = handle
-	p.notified = true
-	shouldClose := p.dismissed
-	p.mu.Unlock()
+	select {
+	case <-p.dismissed:
+	case <-s.closing:
+	}
 
-	close(p.notifyDone)
-
-	if shouldClose {
-		p.closeHandle(handle)
-		close(p.dismissDone)
+	ctx, cancel = context.WithTimeout(context.Background(), dismissTimeout)
+	err = handle.Close(ctx)
+	cancel()
+	if err != nil {
+		s.log.Warn("Failed to dismiss desktop notification", slog.Any("error", err))
 	}
 }
 
-// Dismiss closes the notification if supported by the platform
-// It is safe to call on a nil receiver, safe to call multiple times, and never blocks the caller
+// Close dismisses the notifications that are still open, then closes the notifier
+// It gives up after closeTimeout, even if the notifier is stuck
+func (s *Sender) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	close(s.closing)
+	s.mu.Unlock()
+
+	done := make(chan error, 1)
+	go func() {
+		s.wg.Wait()
+		done <- s.notifier.Close()
+	}()
+
+	timer := time.NewTimer(closeTimeout)
+	defer timer.Stop()
+
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errors.New("timed out dismissing the open notifications")
+	}
+}
+
+// Pending is a notification sent with Sender.Send
+type Pending struct {
+	once      sync.Once
+	dismissed chan struct{}
+}
+
+// Dismiss removes the notification from the screen if the platform supports it, or as soon as it's delivered if it's still being sent
+// It never blocks, and is safe to call multiple times and on a nil receiver
 func (p *Pending) Dismiss() {
 	if p == nil {
 		return
 	}
 
-	p.mu.Lock()
-	if p.dismissed {
-		p.mu.Unlock()
-		return
-	}
-	p.dismissed = true
-	notified := p.notified
-	handle := p.handle
-	p.mu.Unlock()
-
-	if !notified {
-		// Delivery is still in flight; deliver() will close the handle once Notify returns
-		return
-	}
-
-	if handle == nil {
-		// Delivery failed and already closed dismissDone
-		return
-	}
-
-	go func() {
-		p.closeHandle(handle)
-		close(p.dismissDone)
-	}()
-}
-
-func (p *Pending) closeHandle(handle Handle) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
-	err := handle.Close(ctx)
-	cancel()
-	if err != nil && p.log != nil {
-		p.log.Warn("Failed to dismiss desktop notification", slog.Any("error", err))
-	}
-}
-
-// WaitNotified blocks until the asynchronous Notify call completes
-func (p *Pending) WaitNotified() {
-	if p == nil {
-		return
-	}
-	<-p.notifyDone
-}
-
-// Wait blocks until both delivery and any triggered dismissal have completed
-// Callers must invoke Dismiss before Wait
-func (p *Pending) Wait() {
-	if p == nil {
-		return
-	}
-	<-p.dismissDone
+	p.once.Do(func() {
+		close(p.dismissed)
+	})
 }

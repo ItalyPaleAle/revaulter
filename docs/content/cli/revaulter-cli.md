@@ -422,10 +422,17 @@ The agent stops on `Ctrl-C` or `SIGTERM` and removes its socket on exit.
 
 #### Desktop notifications
 
-Pass `--notify` to show a desktop notification with the request's verification code whenever the agent submits a signing request (so you don't need to keep the agent's terminal visible). Notification failures are logged as warnings and never block or reject signing requests. Add `--notify-hide-note` to omit the approval note from notifications (for example, to avoid showing host or user details on a lock screen).
+Pass `--notify` to show a desktop notification with the request's verification code whenever the agent submits a signing request, so you don't need to keep the agent's terminal visible. If a notification can't be sent, the agent logs a warning, and the request continues as usual. Add `--notify-hide-note` to omit the approval note from notifications (for example, to avoid showing host or user details on a lock screen).
 
-- **macOS**: notifications are sent through `osascript`. On first use, macOS may ask to allow notifications for **Script Editor** (or you can enable them in **System Settings → Notifications → Script Editor**).
-- **Linux**: notifications are sent over the session D-Bus (`org.freedesktop.Notifications`) and dismissed automatically once the request is approved, denied, or expires.
+**On macOS**, notifications appear as coming from **Script Editor**, which macOS doesn't list in its settings until it has sent a notification. Before you use `--notify` for the first time, run this command in Terminal, and allow the notifications if macOS asks:
+
+```bash
+osascript -e 'display notification "Test"'
+```
+
+If you don't see the test notification, allow notifications for Script Editor in **System Settings → Notifications**. The agent can't tell when macOS hides a notification, so it doesn't log a warning when that happens. Choose the **Alerts** style there to keep notifications on screen until you close them. The agent doesn't dismiss notifications on macOS.
+
+**On Linux**, notifications require a desktop session. They're dismissed once the request is approved, denied, or expires, or when the agent stops. Some desktops may hide them sooner.
 
 ---
 
