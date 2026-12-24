@@ -64,7 +64,7 @@ jobs:
       cancel-in-progress: false
 
     env:
-      VERCEL_CLI_VERSION: "68.0.0"
+      VERCEL_CLI_VERSION: "69.4.0"
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
 
     steps:
