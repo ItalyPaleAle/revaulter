@@ -15,6 +15,7 @@ require (
 	github.com/gin-contrib/location/v2 v2.0.5
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-webauthn/webauthn v0.18.2
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/italypaleale/francis v0.4.1
 	github.com/italypaleale/go-kit v1.9.2
 	github.com/italypaleale/go-sql-utils v0.3.15

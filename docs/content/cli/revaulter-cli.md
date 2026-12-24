@@ -384,6 +384,8 @@ For a full setup walkthrough (including installing the public key in `authorized
 | `--socket` | | No | Path to the Unix socket (defaults to `$XDG_RUNTIME_DIR/revaulter/ssh-agent-<key-label>.sock`, or a private per-user directory under `$TMPDIR` if `XDG_RUNTIME_DIR` is unset). The socket is created with `0600` permissions |
 | `--comment` | | No | Comment attached to the SSH key (default: `revaulter/<key-label>`) |
 | `--allow-pam` | | No | Also sign PAM authentications (`pam_ssh_agent_auth` format), such as `sudo` over a forwarded agent |
+| `--notify` | | No | Show a desktop notification with the verification code when an approval request is submitted (supported on macOS and Linux) |
+| `--notify-hide-note` | | No | Omit the approval note from desktop notifications, showing only the verification code. Requires `--notify` |
 | `--timeout` | `-t` | No | Per-sign-operation timeout (number of seconds or Go duration). Defaults to 5 minutes |
 | `--note` | `-n` | No | Extra text added to the approval note shown in the browser, up to 66 characters. The note starts with `SSH auth`, `Git signature`, or `PAM auth`, followed by request details when they fit (for example `SSH auth laptop as deploy` or `PAM auth laptop sudo as alice on web1`) |
 | `--trust-store` | | No | Path to the anchor trust store file |
@@ -417,6 +419,20 @@ SSH_AUTH_SOCK=/run/user/1000/revaulter/ssh-agent-ssh-main.sock ssh-add -L
 ```
 
 The agent stops on `Ctrl-C` or `SIGTERM` and removes its socket on exit.
+
+#### Desktop notifications
+
+Pass `--notify` to show a desktop notification with the request's verification code whenever the agent submits a signing request, so you don't need to keep the agent's terminal visible. If a notification can't be sent, the agent logs a warning, and the request continues as usual. Add `--notify-hide-note` to omit the approval note from notifications (for example, to avoid showing host or user details on a lock screen).
+
+**On macOS**, notifications appear as coming from **Script Editor**, which macOS doesn't list in its settings until it has sent a notification. Before you use `--notify` for the first time, run this command in Terminal, and allow the notifications if macOS asks:
+
+```bash
+osascript -e 'display notification "Test"'
+```
+
+If you don't see the test notification, allow notifications for Script Editor in **System Settings → Notifications**. The agent can't tell when macOS hides a notification, so it doesn't log a warning when that happens. Choose the **Alerts** style there to keep notifications on screen until you close them. The agent doesn't dismiss notifications on macOS.
+
+**On Linux**, notifications require a desktop session. They're dismissed once the request is approved, denied, or expires, or when the agent stops. Some desktops may hide them sooner.
 
 ---
 

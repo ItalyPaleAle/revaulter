@@ -30,6 +30,7 @@ import (
 
 	"github.com/italypaleale/revaulter/internal/clientcore"
 	"github.com/italypaleale/revaulter/internal/cliutil"
+	"github.com/italypaleale/revaulter/internal/notify"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
@@ -37,9 +38,11 @@ import (
 type sshAgentFlags struct {
 	v2OperationFlagsBase
 
-	SocketPath string
-	Comment    string
-	AllowPAM   bool
+	SocketPath     string
+	Comment        string
+	AllowPAM       bool
+	Notify         bool
+	NotifyHideNote bool
 }
 
 func newSshAgentCmd() *cobra.Command {
@@ -73,6 +76,8 @@ Note: The signing key must be published from the Revaulter web interface before 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
 	cmd.Flags().StringVar(&f.Comment, "comment", "", `Comment attached to the key (default: "revaulter/<key-label>")`)
 	cmd.Flags().BoolVar(&f.AllowPAM, "allow-pam", false, "Also sign PAM authentications (pam_ssh_agent_auth format, or pam_rssh with challenge=pam_ssh_agent_auth)")
+	cmd.Flags().BoolVar(&f.Notify, "notify", false, "Show a desktop notification with the verification code when an approval request is submitted")
+	cmd.Flags().BoolVar(&f.NotifyHideNote, "notify-hide-note", false, "Omit the approval note from desktop notifications, showing only the verification code (requires --notify)")
 
 	return cmd
 }
@@ -107,6 +112,10 @@ func (f *sshAgentFlags) Validate() error {
 			"note cannot be longer than %d characters when used with ssh-agent (got %d): the agent starts the note with %q, %q, or %q",
 			sshAgentMaxUserNoteLength, len(f.Note), sshAgentLoginNotePrefix, sshAgentGitNotePrefix, sshAgentPAMNotePrefix,
 		)
+	}
+
+	if f.NotifyHideNote && !f.Notify {
+		return errors.New("--notify-hide-note requires --notify")
 	}
 
 	return nil
@@ -160,11 +169,24 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var notifications *notify.Sender
+	if f.Notify {
+		notifications = notify.NewSender(notify.New(log), log)
+		defer func() {
+			// Dismisses the notifications of requests that are still waiting for approval
+			closeErr := notifications.Close()
+			if closeErr != nil {
+				log.Warn("Failed to close desktop notifications", slog.Any("error", closeErr))
+			}
+		}()
+	}
+
 	a := &revaulterSSHAgent{
-		shutdown: ctx.Done(),
-		client:   client,
-		flags:    f,
-		log:      log,
+		shutdown:      ctx.Done(),
+		client:        client,
+		flags:         f,
+		log:           log,
+		notifications: notifications,
 	}
 
 	log.Info("SSH agent listening",
@@ -172,6 +194,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 		slog.String("keyLabel", f.KeyLabel),
 		slog.String("comment", f.Comment),
 		slog.Bool("allowPam", f.AllowPAM),
+		slog.Bool("notify", f.Notify),
 	)
 	fmt.Fprintf(os.Stderr, "export SSH_AUTH_SOCK=%s\n", shellQuote(f.SocketPath))
 
@@ -338,6 +361,8 @@ type revaulterSSHAgent struct {
 	client   *clientcore.Client
 	flags    *sshAgentFlags
 	log      *slog.Logger
+	// notifications is nil unless --notify is set
+	notifications *notify.Sender
 }
 
 // List returns the signing public key registered for the configured label
@@ -396,6 +421,11 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		value = base64.RawURLEncoding.EncodeToString(data)
 	}
 
+	var pendingNotification *notify.Pending
+	defer func() {
+		pendingNotification.Dismiss()
+	}()
+
 	// Submit the sign request and wait for the user to approve it in the browser
 	res, err := a.client.Execute(ctx, clientcore.Request{
 		Operation: protocolv2.OperationSign,
@@ -405,11 +435,17 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 		Note:      note,
 		Value:     value,
 		OnSubmitted: func(state string, code protocolv2.VerificationCode) {
+			formattedCode := cliutil.FormatVerificationCode(code)
 			attrs := []any{
 				slog.String("state", state),
-				slog.String("verificationCode", cliutil.FormatVerificationCode(code)),
+				slog.String("verificationCode", formattedCode),
 			}
 			a.log.Info("Waiting for browser confirmation", append(attrs, pamLogAttrs(pamReq)...)...)
+
+			if a.notifications != nil {
+				msg := notify.FormatApprovalMessage(note, formattedCode, a.flags.NotifyHideNote)
+				pendingNotification = a.notifications.Send(msg)
+			}
 		},
 	})
 	if err != nil {
