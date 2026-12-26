@@ -230,9 +230,71 @@ test('reload during non-ready setup resumes via session endpoint', async ({ page
     await installSessionCookie(context, request, 'user-nonready')
 
     await page.goto('/')
-    await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
+})
+
+for (const reload of [false, true]) {
+    test(`interrupted signup can be resumed ${reload ? 'after a reload' : 'in place'}`, async ({ page }) => {
+        const passkey = await createVirtualPasskey(page)
+
+        try {
+            // Fail the sign-in that follows the registration of the passkey
+            await page.route('**/v2/auth/login/begin', (route) => route.abort(), { times: 1 })
+            await page.goto('/')
+            await page.getByRole('button', { name: 'Create a new account' }).click()
+            await page.getByRole('button', { name: 'Create account with passkey' }).click()
+            await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
+
+            if (reload) {
+                await page.reload()
+            }
+            await page.getByRole('button', { name: 'Continue account setup' }).click()
+            await expect(page.getByRole('heading', { name: 'Add a password' })).toBeVisible()
+            await skipPasswordSetup(page)
+        } finally {
+            await passkey.dispose()
+        }
+    })
+}
+
+test('interrupted signup can be resumed from the sign-in page', async ({ page }) => {
+    const passkey = await createVirtualPasskey(page)
+
+    try {
+        await page.route('**/v2/auth/login/begin', (route) => route.abort(), { times: 1 })
+        await page.goto('/')
+        await page.getByRole('button', { name: 'Create a new account' }).click()
+        await page.getByRole('button', { name: 'Create account with passkey' }).click()
+        await page.getByRole('button', { name: 'Back to sign in' }).click()
+
+        await page.getByRole('button', { name: 'Continue with passkey' }).click()
+        await expect(page.getByRole('heading', { name: 'Add a password' })).toBeVisible()
+        await skipPasswordSetup(page)
+    } finally {
+        await passkey.dispose()
+    }
+})
+
+test('interrupted signup can not be resumed without the passkey hash saved by the browser', async ({ page }) => {
+    const passkey = await createVirtualPasskey(page)
+
+    try {
+        await page.route('**/v2/auth/login/begin', (route) => route.abort(), { times: 1 })
+        await page.goto('/')
+        await page.getByRole('button', { name: 'Create a new account' }).click()
+        await page.getByRole('button', { name: 'Create account with passkey' }).click()
+        await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
+
+        await page.evaluate(() => localStorage.clear())
+        await page.reload()
+        await page.getByRole('button', { name: 'Continue account setup' }).click()
+        await expect(page.getByText('can only be finished in the browser where it was started')).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
+    } finally {
+        await passkey.dispose()
+    }
 })
 
 async function openSignInState(page) {

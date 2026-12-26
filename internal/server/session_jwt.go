@@ -257,6 +257,7 @@ func sessionInfoFromUser(user *db.User, ttl int) *v2AuthSessionInfo {
 		AnchorFingerprint:  computeAnchorFingerprint(user),
 		WrappedKeyEpoch:    user.WrappedKeyEpoch,
 		AllowedIPs:         allowedIPs,
+		Ready:              user.Ready,
 		TTL:                max(ttl, 0),
 
 		CredentialWrappedKeyEpoch: user.WrappedKeyEpoch,
@@ -278,6 +279,7 @@ func sessionInfoFromSignup(signup *actors.Signup, ttl int) *v2AuthSessionInfo {
 		RequestOIDCIssuers:        []db.RequestOIDCIssuer{},
 		WrappedKeyEpoch:           1,
 		AllowedIPs:                []string{},
+		Ready:                     false,
 		TTL:                       max(ttl, 0),
 		CredentialWrappedKeyEpoch: 1,
 	}

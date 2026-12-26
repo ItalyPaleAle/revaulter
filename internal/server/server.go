@@ -378,7 +378,7 @@ func (s *Server) initAppServer(log *slog.Logger) (err error) {
 	v2AuthGroup.POST("/login/finish", authRateLimiter, s.RouteV2AuthLoginFinish)
 	v2AuthGroup.POST("/device/login/begin", authRateLimiter, s.MiddlewareMaxBodySize(maxDeviceLoginBodySize), s.RouteV2AuthDeviceLoginBegin)
 	v2AuthGroup.POST("/device/login/finish", authRateLimiter, s.MiddlewareMaxBodySize(maxDeviceLoginBodySize), s.RouteV2AuthDeviceLoginFinish)
-	v2AuthGroup.GET("/session", sessionReadyMw, userRateLimiter, s.RouteV2AuthSession)
+	v2AuthGroup.GET("/session", sessionMw, userRateLimiter, s.RouteV2AuthSession)
 	v2AuthGroup.GET("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthPubkeyBundle)
 	v2AuthGroup.POST("/pubkey-bundle", sessionReadyMw, userRateLimiter, s.RouteV2AuthSetPubkeyBundle)
 	v2AuthGroup.POST("/finalize-signup", sessionMw, userRateLimiter, s.RouteV2AuthFinalizeSignup)

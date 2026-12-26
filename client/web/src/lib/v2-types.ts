@@ -174,6 +174,8 @@ export type V2AuthSessionInfo = {
     anchorFingerprint: string
     wrappedKeyEpoch: number
     allowedIps: string[]
+    // False until the signup is finalized
+    ready: boolean
     ttl: number
     credentialWrappedKeyEpoch: number
     // User's pubkey bundle version (0 before v3 migration)
@@ -221,6 +223,8 @@ export type V2SessionResponse = {
     anchorFingerprint: string
     wrappedKeyEpoch: number
     allowedIps: string[]
+    // False until the signup is finalized
+    ready: boolean
     ttl: number
     credentialWrappedKeyEpoch: number
     pubkeyBundleVersion: number

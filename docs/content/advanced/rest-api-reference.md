@@ -506,6 +506,7 @@ Complete account registration with the WebAuthn credential response.
     "credentialWrappedKeyEpoch": 1,
     "pubkeyBundleVersion": 0,
     "allowedIps": [],
+    "ready": false,
     "ttl": 300
   }
 }
@@ -564,6 +565,7 @@ Complete login with the WebAuthn assertion response.
     "credentialWrappedKeyEpoch": 1,
     "pubkeyBundleVersion": 3,
     "allowedIps": [],
+    "ready": true,
     "ttl": 300
   },
   "wrappedPrimaryKey": "<base64url>",
@@ -574,6 +576,8 @@ Complete login with the WebAuthn assertion response.
 ```
 
 When `wrappedKeyStale` is `true`, the password was changed while signed in with a different passkey, so this passkey's wrapped key still uses the old password. See [Cryptography architecture](/docs/crypto-architecture/).
+
+When `session.ready` is `false`, the signup isn't finalized yet. The response has no wrapped keys, and the client must complete the signup with [`POST /v2/auth/finalize-signup`](#post-v2authfinalize-signup).
 
 ### Device login
 
@@ -640,7 +644,7 @@ Call `GET /v2/auth/session` with `sessionToken` to fetch session details. Return
 
 #### `GET /v2/auth/session`
 
-Get the current session information. Requires an authenticated session.
+Get the current session information. Requires an authenticated session, including one for a signup that isn't finalized yet (`ready` is `false`).
 
 **Response:** `200 OK`
 
@@ -667,6 +671,7 @@ Get the current session information. Requires an authenticated session.
   "credentialWrappedKeyEpoch": 1,
   "pubkeyBundleVersion": 3,
   "allowedIps": [],
+  "ready": true,
   "ttl": 280
 }
 ```
@@ -853,6 +858,7 @@ Upload the user's wrapped keys, public encryption key, and anchor public keys af
     "credentialWrappedKeyEpoch": 1,
     "pubkeyBundleVersion": 3,
     "allowedIps": [],
+    "ready": true,
     "ttl": 300
   }
 }
