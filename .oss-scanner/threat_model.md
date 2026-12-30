@@ -20,7 +20,7 @@ Treat all of the following as attacker-controlled entry points:
    - Static web client fallback (`NoRoute` serving embedded `client/web/dist`) and HTTP headers (`Host`, `Origin`, `Referer`, `Cookie`, `X-Forwarded-*`).
 2. **Request submitters holding a static `RequestKey`, an OIDC JWT, or a per-request `ResultToken`**:
    - Request submission and polling routes: `POST /v2/request/{encrypt,decrypt,sign}`, `GET /v2/request/{pubkey,signing-pubkey}`, `GET /v2/request/result/:state`.
-   - OIDC bearer tokens (`Authorization: Bearer <jwt>` + `X-Revaulter-User` header) validated in `internal/requestjwt` and `internal/server/request_oidc.go`: JWT headers (`kid`, `alg`), claims (`iss`, `aud`, `sub` matched against user-configured `*` wildcard patterns, `exp`, `nbf`, `iat`, `jti`), and JWKS refresh triggers.
+   - OIDC bearer tokens (`Authorization: Bearer <jwt>` + `X-Revaulter-User` header) validated in `internal/requestjwt` and `internal/server/request_oidc.go`: JWT headers (`kid`, `alg`), claims (`iss`, `aud`, `sub` matched against user-configured `*` wildcard patterns, `exp`, `nbf`, `iat`), and JWKS refresh triggers.
    - Untrusted request metadata (key labels, algorithm identifiers, requester notes, envelope bytes, timeouts) stored in `internal/db`, forwarded to webhook payloads (`internal/server/webhook.go`), and rendered in the browser approval UI (`client/web/src/`).
 3. **Authenticated browser users and cross-site web attackers**:
    - Browser API routes (`/v2/api/*` and `/v2/auth/*`) protected by CSRF middleware, session JWTs (`internal/server/session_jwt.go`), `requireReady` signup-finalization checks, re-authentication ceremonies (`routes-reauth.go`), and per-user IP allowlists (`util-ipallowlist.go`).
@@ -31,7 +31,7 @@ Treat all of the following as attacker-controlled entry points:
 5. **Compromised or malicious Revaulter server / network MITM facing clients**:
    - `cmd/cli` (`revaulter-cli`), `cmd/edit` (`revaulter-edit`), `pkg/revaulter`, `internal/clientcore`, `internal/clientlib`, and `client/web`: verification of hybrid anchor signatures on public key bundles, envelope authenticity/binding, downgrade or algorithm-confusion attacks, and `revaulter-cli check` verification of Sigstore keyless bundles (Fulcio root, Rekor SET, CT log, workflow OIDC identity regex) and required security headers (`internal/integrity`, `internal/server/integrity`).
 6. **Local unprivileged users on CLI machines**:
-   - `revaulter-cli ssh-agent` (`cmd/cli/cmd/ssh_agent_unix.go`, `ssh_agent_pam_unix.go`): Unix domain socket permissions and UID verification, enforcement that the agent signs only SSH authentication challenges and Git signatures, and `--note` bounds.
+   - `revaulter-cli ssh-agent` (`cmd/cli/cmd/ssh_agent_unix.go`, `ssh_agent_pam_unix.go`): Unix domain socket permissions and UID verification, enforcement that the agent signs only SSH authentication challenges and Git signatures (and PAM authentications with `--allow-pam`), and `--note` bounds.
    - `revaulter-edit` (`cmd/edit/cmd/`): temporary plaintext directory permissions, UID ownership checks, `flock` locking, and atomic encrypted file writes.
 
 Trusted: the operator's `config.yaml` (`secretKey`, `sessionSigningKey`, `trustedProxies`, TLS keys), the backing SQLite/PostgreSQL database, the internal Francis UDP peer port (`francisPeerAddress`, documented as never publicly exposed), and the end user's local browser/OS/authenticator once unaltered web assets are served.
@@ -55,27 +55,44 @@ Out of scope:
 
 ## How to exercise it
 
-The scanner image places the full checkout at `/src` with Go `1.27.5`, Node `24.24`, pinned `pnpm`, `golangci-lint`, prebuilt binaries in `/src/.bin` (`revaulter`, `revaulter-cli`, `revaulter-edit`, all on `PATH`), the production web client built in `/src/client/web/dist`, warmed Go module and build caches, and offline Go environment variables (`GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`). Remember to keep `/src/.oss-scanner/` out of any proposed patch.
+The scanner image has the full checkout at `/src`, the prebuilt `revaulter`, `revaulter-cli`, and `revaulter-edit` binaries in `/src/.bin` (on `PATH`), the production web client in `/src/client/web/dist`, PostgreSQL, and every tool and dependency that the commands below need offline.
 
-- **Go unit tests** (`-tags unit` is mandatory because test helpers use `//go:build unit` and tests will not compile without it):
+- **Go unit tests** (`-tags unit` is required):
   ```sh
-  go test -tags unit ./...
+  make test
   CGO_ENABLED=1 go test -race -tags unit ./internal/server/... ./internal/protocolv2/... ./internal/requestjwt/...
+  ```
+- **PostgreSQL**: tests use SQLite by default, and those that need PostgreSQL are skipped. Start the server in the image and set these variables to run them, and the server's tests, against PostgreSQL:
+  ```sh
+  service postgresql start
+  export TEST_POSTGRES_DSN="postgres://postgres:postgres@localhost:5432/revaulter_test?sslmode=disable"
+  export TEST_DATABASE_DSN="$TEST_POSTGRES_DSN"
   ```
 - **Web client unit tests and static checks**:
   ```sh
-  cd /src/client/web && pnpm run test
-  cd /src/client/web && pnpm run lint
+  make test-client
+  make client-lint
   ```
-- **Go linter**:
+- **Rebuilding the binaries**: the server embeds the web client, so build that first if you changed it (never with `--mode e2e`):
   ```sh
-  make lint
+  (cd client/web && pnpm run build)
+  CGO_ENABLED=0 go build -o /src/.bin/revaulter ./cmd/revaulter
+  CGO_ENABLED=0 go build -o /src/.bin/revaulter-cli ./cmd/cli
+  CGO_ENABLED=0 go build -o /src/.bin/revaulter-edit ./cmd/edit
   ```
-- **Rebuilding after source changes**:
-  - If you modify `client/web/src/`, rebuild `/src/client/web/dist` with `cd /src/client/web && pnpm run build` (never `--mode e2e`) before rebuilding `./cmd/revaulter`, because `client/web/client.go` embeds `dist`.
-  - Rebuild binaries with `CGO_ENABLED=0 go build -o /src/.bin/revaulter ./cmd/revaulter` (and `./cmd/cli`, `./cmd/edit`).
-- **Running a live local server for HTTP/CLI probing**:
-  Create a temporary directory with a minimal `config.yaml` (`bind: "127.0.0.1"`, `port: 18080`, `databaseDSN: "/tmp/rev-test/revaulter.db"`, `secretKey: "0123456789abcdef0123456789abcdef0123456789abcdef"`, `baseUrl: "http://127.0.0.1:18080"`) and run `revaulter -c /tmp/rev-test/config.yaml`, then exercise routes over loopback with `curl --path-as-is`, `revaulter-cli`, or Go tests. Clean up temporary directories before generating diffs.
+- **Running a live local server for HTTP/CLI probing**: `baseUrl` must use `localhost` rather than an IP address, because passkeys are registered for its host.
+  ```sh
+  mkdir -p /tmp/rev-test
+  cat > /tmp/rev-test/config.yaml <<'EOF'
+  bind: "127.0.0.1"
+  port: 18080
+  baseUrl: "http://localhost:18080"
+  databaseDSN: "/tmp/rev-test/revaulter.db"
+  secretKey: "0123456789abcdef0123456789abcdef0123456789abcdef"
+  EOF
+  REVAULTER_CONFIG=/tmp/rev-test/config.yaml revaulter
+  ```
+  Then exercise its routes with `curl --path-as-is` or `revaulter-cli --server http://localhost:18080`.
 
 ## How you rate severity
 
@@ -92,7 +109,7 @@ Always evaluate findings against documented contracts in `docs/content/` and def
   - CSRF bypass on state-changing browser routes (`/v2/api/*`, `/v2/auth/*`).
   - Bypass of default SSRF protections (`oidcAllowPrivateAddresses: false` or `webhookAllowPrivateAddresses: false`) allowing connections to loopback, private, link-local, or cloud metadata IPs (including via redirects, IPv6 transition/mapped encodings, or DNS rebinding).
   - Bypass of `revaulter-cli check` Sigstore signature, workflow identity, manifest hash, or security-header verification.
-  - `revaulter-cli ssh-agent` signing payloads outside its documented SSH login / Git signature restrictions, or allowing unauthorized local UIDs to use the agent socket; `revaulter-edit` exposing plaintext temporary files to other local users.
+  - `revaulter-cli ssh-agent` signing payloads outside its documented restrictions (SSH logins and Git signatures, plus PAM authentications only with `--allow-pam`), or allowing unauthorized local UIDs to use the agent socket; `revaulter-edit` exposing plaintext temporary files to other local users.
   - Unauthenticated server crash/panic (escaping recovery or killing background actors) or sustained denial of service from small unauthenticated inputs despite body limits and rate limiters.
 - **Medium**:
   - Vulnerabilities requiring non-default operator configuration (state the exact non-default options required).
@@ -108,7 +125,12 @@ When a finding sits between two severity tiers, choose the lower tier and state 
 
 - **Compromised client browser, browser extensions, or endpoint OS**: because cryptography runs in the browser and CLIs run on the user's host, malware or hostile extensions in an already-compromised client runtime are documented limitations (`docs/content/docs/crypto-architecture.md`, `docs/content/advanced/web-client-integrity.md`), not vulnerabilities in Revaulter.
 - **First-account bootstrap when `disableSignup` is unset**: on an empty database with `disableSignup` left unset, the first account can register without pre-authentication, after which signup is automatically disabled (`config.sample.yaml`, `README.md`).
-- **Operator opt-in flags**: reaching private IPs when `oidcAllowPrivateAddresses: true` or `webhookAllowPrivateAddresses: true`, trusting `X-Forwarded-*` from ranges explicitly configured in `trustedProxies`, or passing `--insecure` to `revaulter-cli` are documented operator choices. Only report bypasses of the default protections or of the configured CIDR/origin boundaries.
+- **A compromised server that serves a modified web client**: a server, or a proxy in front of it, that replaces the web client's files can steal keys and plaintext in the browser. This is a documented limitation, and `revaulter-cli check` only detects it when it runs: it can't tell whether browsers get different files, and it accepts an older signed release with a warning unless `--min-version` is set (`docs/content/advanced/web-client-integrity.md`). Attacks by a compromised server are in scope when the web client is genuine, or when they target the CLIs or the Go library.
+- **Requests forged by the server**: a compromised server can create requests and choose the note, client IP, and OIDC claims shown with them. Users are expected to approve a request only if its verification code matches the one shown by the requester (`docs/content/docs/crypto-architecture.md`).
+- **Trust on first use of the anchor**: when no anchor is pinned, the CLIs pin the one that the server presents after the user confirms its fingerprint, or without asking with `revaulter-cli trust --yes` (`docs/content/cli/revaulter-cli.md`). Report ways to pin an anchor without that confirmation, or to replace or bypass one that is already pinned.
+- **Reuse of an OIDC token until it expires**: the server records the `jti` claim in the audit log and does not enforce single use. The token only lets its holder ask for an approval (`docs/content/docs/oidc-authentication.md`).
+- **Operator and user opt-ins**: reaching private IPs when `oidcAllowPrivateAddresses: true` or `webhookAllowPrivateAddresses: true`, trusting `X-Forwarded-*` from ranges explicitly configured in `trustedProxies`, and passing `--insecure`, `--no-trust-store`, or `--allow-pam` to the CLIs are documented choices. Only report bypasses of the default protections or of the configured CIDR/origin boundaries.
+- **`auditStreamUrl` pointing at a private address**: it is set by the operator and can be an internal address without any opt-in, and redirects are never followed (`docs/content/advanced/audit-events.md`).
 - **Development builds reporting `hasIntegrity: false`**: unsigned local/PR builds intentionally omit the embedded cosign web-client manifest, and `revaulter-cli check` intentionally fails on them (`docs/content/advanced/web-client-integrity.md`).
-- **Fail-open behavior on non-auth rate limiters during internal actor errors**: `authRateLimiter` explicitly uses `actors.WithFailClosed()`, whereas other rate limiters fail open if the actor subsystem errors; only report an externally triggerable bypass against a healthy server.
+- **Fail-open behavior of some rate limiters during internal actor errors**: the limiters for authentication and for the delivery of wrapped keys use `actors.WithFailClosed()`, whereas the others fail open if the actor subsystem errors. Only report an externally triggerable bypass against a healthy server.
 - **E2E-only test hooks**: `internal/server/e2e_routes_testbuild.go` (`-tags e2e`), `--mode e2e` reduced Argon2id cost in `client/web`, and `tools/e2e-ssh-server` never ship in production binaries (`scripts/build-binaries.sh` enforces this).
