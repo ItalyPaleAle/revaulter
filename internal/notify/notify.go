@@ -107,7 +107,6 @@ func truncateRunes(s string, maxRunes int) string {
 }
 
 // FormatApprovalMessage builds the desktop notification for an approval request
-// When hideNote is true or note is empty after sanitization, only the verification code is shown
 func FormatApprovalMessage(note string, verificationCode string, hideNote bool) Message {
 	code := SanitizeNote(verificationCode)
 

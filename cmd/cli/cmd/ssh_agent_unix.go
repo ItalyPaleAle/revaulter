@@ -357,11 +357,10 @@ func ensurePrivateDir(dir string) error {
 
 // revaulterSSHAgent implements agent.Agent, routing all sign requests through Revaulter
 type revaulterSSHAgent struct {
-	shutdown <-chan struct{}
-	client   *clientcore.Client
-	flags    *sshAgentFlags
-	log      *slog.Logger
-	// notifications is nil unless --notify is set
+	shutdown      <-chan struct{}
+	client        *clientcore.Client
+	flags         *sshAgentFlags
+	log           *slog.Logger
 	notifications *notify.Sender
 }
 
