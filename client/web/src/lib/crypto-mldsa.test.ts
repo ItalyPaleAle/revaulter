@@ -1,4 +1,4 @@
-import { shake256 } from '@awasm/noble/noble.js'
+import { shake256 } from '@awasm/noble'
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
 import { describe, expect, it } from 'vitest'
 
