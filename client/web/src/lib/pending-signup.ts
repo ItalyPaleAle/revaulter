@@ -6,7 +6,7 @@ export function savePendingSignup(credentialId: string, publicKeyHash: string): 
     try {
         localStorage.setItem(storageKey, JSON.stringify({ credentialId, publicKeyHash }))
     } catch {
-        // Without storage, the signup can still be completed if it isn't interrupted
+        // Without storage, the sign-in that follows reports that the signup can't be finished
     }
 }
 

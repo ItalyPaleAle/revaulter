@@ -936,6 +936,12 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 			return
 		}
 
+		// The session must be for the passkey registered with the signup
+		if signup.Credential == nil || signup.Credential.ID != c.GetString(contextKeyCredentialID) || c.GetString(contextKeyCredentialType) != protocolv2.CredentialTypePasskey {
+			AbortWithErrorJSON(c, noSessionResponseError)
+			return
+		}
+
 		c.JSON(http.StatusOK, v2AuthSessionResponse{
 			Authenticated:     true,
 			v2AuthSessionInfo: *sessionInfoFromSignup(signup, ttl),

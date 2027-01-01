@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import {
     clearSiteStorage,
     completePasswordSetup,
+    createPasskeyManager,
     installSessionCookie,
     loginToPasswordPrompt,
     registerThroughUI,
@@ -292,8 +293,53 @@ test('interrupted signup can not be resumed without the passkey hash saved by th
         await page.getByRole('button', { name: 'Continue account setup' }).click()
         await expect(page.getByText('can only be finished in the browser where it was started')).toBeVisible()
         await expect(page.getByRole('heading', { name: 'Finish setting up your account' })).toBeVisible()
+
+        // The same happens when signing in from the sign-in page, and a reload must not offer to resume the setup
+        await page.getByRole('button', { name: 'Back to sign in' }).click()
+        await page.getByRole('button', { name: 'Continue with passkey' }).click()
+        await expect(page.getByText('can only be finished in the browser where it was started')).toBeVisible()
+        await page.reload()
+        await expect(page.getByRole('heading', { name: 'Sign in to Revaulter' })).toBeVisible()
     } finally {
         await passkey.dispose()
+    }
+})
+
+test('signup is rejected when the sign-in uses the passkey of another interrupted signup', async ({ page }) => {
+    const manager = await createPasskeyManager(page)
+
+    try {
+        // Leave the signup of a first passkey unfinished
+        const first = await manager.addAuthenticator({ active: true })
+        await manager.setActive(first)
+        await page.route('**/v2/auth/login/begin', (route) => route.abort(), { times: 1 })
+        await page.goto('/')
+        await page.getByRole('button', { name: 'Create a new account' }).click()
+        await page.getByRole('button', { name: 'Create account with passkey' }).click()
+        await page.getByRole('button', { name: 'Back to sign in' }).click()
+
+        // Register a second passkey, then sign in with the first one
+        const second = await manager.addAuthenticator()
+        await manager.setActive(second)
+        await page.route(
+            '**/v2/auth/login/begin',
+            async (route) => {
+                await manager.setActive(first)
+                await route.continue()
+            },
+            { times: 1 }
+        )
+        await page.getByRole('button', { name: 'Create a new account' }).click()
+        await page.getByRole('button', { name: 'Create account with passkey' }).click()
+        await expect(page.getByText('can only be finished in the browser where it was started')).toBeVisible()
+
+        // The second signup can still be finished with its own passkey
+        await manager.setActive(second)
+        await page.getByRole('button', { name: 'Continue account setup' }).click()
+        await expect(page.getByRole('heading', { name: 'Add a password' })).toBeVisible()
+        await skipPasswordSetup(page)
+    } finally {
+        await manager.dispose()
     }
 })
 

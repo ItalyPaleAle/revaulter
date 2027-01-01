@@ -427,6 +427,25 @@ async function beginPasskeyLoginStep(): Promise<PasskeyLoginOutcome> {
         throw new Error(missingPrfError)
     }
 
+    // If the signup isn't finalized yet, the anchor will sign the public key hash of this passkey
+    // The hash must be the one this browser saved for the same passkey, and never come from the server
+    let pendingPublicKeyHash: string | null = null
+    if (!finish.session.ready) {
+        pendingPublicKeyHash = loadPendingSignup(assertion.id)
+        if (!pendingPublicKeyHash) {
+            // End the session, or reloading the page would offer to resume a setup that this browser can't finish
+            // Wait for the response, so it can't clear the cookie of a later sign-in
+            try {
+                await v2Logout()
+            } catch {
+                // The sign-in is rejected even if the session can't be ended
+            }
+            throw new Error(
+                'This account setup can only be finished in the browser where it was started. Create a new account instead.'
+            )
+        }
+    }
+
     session = toSessionResponse(finish.session)
     setPrfSecret(assertion.prfSecret)
     sessionCredentialId = assertion.id
@@ -436,13 +455,7 @@ async function beginPasskeyLoginStep(): Promise<PasskeyLoginOutcome> {
 
     // The signup isn't finalized yet, so there are no keys to unwrap
     if (!finish.session.ready) {
-        // The anchor signs this hash, so it must come from this browser and never from the server
-        pendingCredentialPublicKeyHash = loadPendingSignup(assertion.id) ?? pendingCredentialPublicKeyHash
-        if (!pendingCredentialPublicKeyHash) {
-            throw new Error(
-                'This account setup can only be finished in the browser where it was started. Create a new account instead.'
-            )
-        }
+        pendingCredentialPublicKeyHash = pendingPublicKeyHash
         hasPassword = false
         return 'setup-required'
     }
@@ -540,10 +553,14 @@ async function doResumeSetup() {
     authBusy = true
     authError = null
     pageError = null
+    const signupSession = session
 
     try {
         continueAfterPasskeyLogin(await beginPasskeyLoginStep())
     } catch (err) {
+        // The sign-in may have failed after storing key material so clear everything except the session of the signup
+        clearLocalAuthState()
+        session = signupSession
         // Stay on this view so the user can retry, for example after dismissing the passkey prompt
         authError = err instanceof Error ? err.message : String(err)
     } finally {
@@ -563,13 +580,12 @@ async function doRegister() {
             options: begin.options,
         })
 
-        // Stash the credential public key hash so we can sign it into the attestation after password setup
-        pendingCredentialPublicKeyHash = cred.publicKeyHash
         const registered = await v2RegisterFinish({
             challengeId: begin.challengeId,
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
         })
 
+        // Save the public key hash of the passkey, which the sign-in below loads so the anchor can sign it after password setup
         savePendingSignup(cred.id, cred.publicKeyHash)
         registeredSession = registered.session ? toSessionResponse(registered.session) : null
 

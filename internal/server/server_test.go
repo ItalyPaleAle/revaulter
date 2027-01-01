@@ -643,6 +643,58 @@ func TestServerV2SessionEndpointAllowsNonreadyUsers(t *testing.T) {
 	require.Equal(t, "user-nonready-session", body["userId"])
 }
 
+func TestServerV2SessionEndpointChecksSignupCredential(t *testing.T) {
+	setTestConfig(t, "v2-session-signup-credential.db")
+
+	srv := newTestServer(t, nil, nil, nil)
+	require.NotNil(t, srv)
+
+	startTestServer(t, srv)
+	client := clientForListener(srv.appListener)
+
+	// Register a passkey for a signup, without finalizing it
+	signupID := base64.RawURLEncoding.EncodeToString([]byte("webauthn-signup-credential"))
+	signupClient := srv.actors.Signup(signupID)
+	err := signupClient.Begin(t.Context(), actors.Signup{
+		UserID:         "user-signup-credential",
+		DisplayName:    "Signup Credential",
+		WebAuthnUserID: signupID,
+		ExpiresAt:      time.Now().Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	signup, err := signupClient.Register(t.Context(), actors.SignupCredential{
+		ID:        "cred-signup",
+		PublicKey: `{}`,
+		SignCount: 1,
+	}, nil)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name           string
+		credentialID   string
+		credentialType string
+		wantStatus     int
+	}{
+		{name: "registered passkey", credentialID: "cred-signup", credentialType: protocolv2.CredentialTypePasskey, wantStatus: http.StatusOK},
+		{name: "different passkey", credentialID: "cred-other", credentialType: protocolv2.CredentialTypePasskey, wantStatus: http.StatusUnauthorized},
+		{name: "device credential", credentialID: "cred-signup", credentialType: protocolv2.CredentialTypeDevice, wantStatus: http.StatusUnauthorized},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newSignupSessionToken(signup, tc.credentialID, config.Get().SessionTimeout)
+			sess.CredentialType = tc.credentialType
+			sess.Transport = sessionTransportCookie
+			token, err := signAuthSessionToken(sess)
+			require.NoError(t, err)
+
+			//#nosec G124 -- test code
+			cookie := &http.Cookie{Name: sessionCookieNameSecure, Value: token, Path: "/"}
+			res := doSignupTestRequest(t, client, http.MethodGet, "/v2/auth/session", nil, cookie)
+			require.Equal(t, tc.wantStatus, res.StatusCode)
+		})
+	}
+}
+
 func TestServerV2DisableSignup(t *testing.T) {
 	setTestConfig(t, "v2-disable-signup.db", map[string]any{"disableSignup": true})
 
