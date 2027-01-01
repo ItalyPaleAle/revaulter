@@ -73,6 +73,7 @@ type v2AuthSessionInfo struct {
 	CredentialWrappedKeyEpoch int64                  `json:"credentialWrappedKeyEpoch"`
 	PubkeyBundleVersion       int64                  `json:"pubkeyBundleVersion"`
 	AllowedIPs                []string               `json:"allowedIps"`
+	Ready                     bool                   `json:"ready"`
 	TTL                       int                    `json:"ttl"`
 }
 
@@ -918,6 +919,36 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 		return
 	}
 
+	// Get the TTL
+	ttl := c.GetInt(contextKeySessionTTL)
+
+	// Users that haven't finalized their signup aren't in the database yet
+	signupID := c.GetString(contextKeySignupID)
+	if signupID != "" {
+		signup, err := s.actors.Signup(signupID).Get(c.Request.Context())
+		if err != nil {
+			AbortWithErrorJSON(c, err)
+			return
+		}
+
+		if signup == nil || signup.Phase != actors.SignupPhaseRegistered || signup.UserID != userID {
+			AbortWithErrorJSON(c, noSessionResponseError)
+			return
+		}
+
+		// The session must be for the passkey registered with the signup
+		if signup.Credential == nil || signup.Credential.ID != c.GetString(contextKeyCredentialID) || c.GetString(contextKeyCredentialType) != protocolv2.CredentialTypePasskey {
+			AbortWithErrorJSON(c, noSessionResponseError)
+			return
+		}
+
+		c.JSON(http.StatusOK, v2AuthSessionResponse{
+			Authenticated:     true,
+			v2AuthSessionInfo: *sessionInfoFromSignup(signup, ttl),
+		})
+		return
+	}
+
 	// Load the user, making sure it's in active status
 	user, err := s.db.AuthStore().GetUserByID(c.Request.Context(), userID)
 	if err != nil {
@@ -927,16 +958,6 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 	if user == nil || user.Status != "active" {
 		AbortWithErrorJSON(c, noSessionResponseError)
 		return
-	}
-
-	// Get the TTL
-	var ttl int
-	ttlVal, ok := c.Get(contextKeySessionTTL)
-	if ok {
-		ttlInt, ok := ttlVal.(int)
-		if ok && ttlInt > 0 {
-			ttl = ttlInt
-		}
 	}
 
 	info := sessionInfoFromUser(user, ttl)

@@ -20,6 +20,7 @@ import {
     unwrapKeysWithPrf,
     wrapKeysForPasswordChange,
 } from '$lib/key-ceremonies'
+import { clearPendingSignup, loadPendingSignup, savePendingSignup } from '$lib/pending-signup'
 import { ResponseNotOkError } from '$lib/request'
 import { findStoredKeyMismatches, type StoredKeysCheck, signRequestEncKeyBundle } from '$lib/stored-keys'
 import { base64UrlToBytes, bytesToBase64Url } from '$lib/utils'
@@ -66,7 +67,9 @@ import type {
 } from '$lib/v2-types'
 import { PrfUnavailableError, webauthnLoginWithPrf, webauthnReauthenticate, webauthnRegister } from '$lib/webauthn'
 
-type UIState = 'boot' | 'signin' | 'signup' | 'password-login' | 'password-setup' | 'ready'
+type UIState = 'boot' | 'signin' | 'signup' | 'resume-setup' | 'password-login' | 'password-setup' | 'ready'
+
+type PasskeyLoginOutcome = 'authenticated' | 'password-required' | 'setup-required'
 
 const missingPrfError = 'Authenticator did not return PRF output'
 const signupMissingPrfError =
@@ -166,7 +169,15 @@ async function initialize() {
             return
         }
 
-        await v2Session()
+        const existingSession = await v2Session()
+
+        // The signup was interrupted before it was finalized, so let the user resume it
+        if (!existingSession.ready) {
+            clearLocalAuthState()
+            session = existingSession
+            uiState = 'resume-setup'
+            return
+        }
 
         // While sessions could survive page reloads, but the PRF secret is intentionally kept in memory only
         // We remove the session state too
@@ -208,6 +219,7 @@ function toSessionResponse(authSession: V2AuthSessionInfo): V2SessionResponse {
         credentialWrappedKeyEpoch: authSession.credentialWrappedKeyEpoch,
         pubkeyBundleVersion: authSession.pubkeyBundleVersion,
         allowedIps: authSession.allowedIps,
+        ready: authSession.ready,
         ttl: authSession.ttl,
     }
 }
@@ -391,7 +403,7 @@ async function signInWithPasskey() {
     }
 }
 
-async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-required'> {
+async function beginPasskeyLoginStep(): Promise<PasskeyLoginOutcome> {
     primaryKey = null
     sessionAnchor = null
     sessionPassword = null
@@ -415,12 +427,38 @@ async function beginPasskeyLoginStep(): Promise<'authenticated' | 'password-requ
         throw new Error(missingPrfError)
     }
 
+    // If the signup isn't finalized yet, the anchor will sign the public key hash of this passkey
+    // The hash must be the one this browser saved for the same passkey, and never come from the server
+    let pendingPublicKeyHash: string | null = null
+    if (!finish.session.ready) {
+        pendingPublicKeyHash = loadPendingSignup(assertion.id)
+        if (!pendingPublicKeyHash) {
+            // End the session, or reloading the page would offer to resume a setup that this browser can't finish
+            // Wait for the response, so it can't clear the cookie of a later sign-in
+            try {
+                await v2Logout()
+            } catch {
+                // The sign-in is rejected even if the session can't be ended
+            }
+            throw new Error(
+                'This account setup can only be finished in the browser where it was started. Create a new account instead.'
+            )
+        }
+    }
+
     session = toSessionResponse(finish.session)
     setPrfSecret(assertion.prfSecret)
     sessionCredentialId = assertion.id
     loginWrappedPrimaryKey = finish.wrappedPrimaryKey ?? null
     loginWrappedAnchorKey = finish.wrappedAnchorKey ?? null
     loginWrappedKeyStale = finish.wrappedKeyStale
+
+    // The signup isn't finalized yet, so there are no keys to unwrap
+    if (!finish.session.ready) {
+        pendingCredentialPublicKeyHash = pendingPublicKeyHash
+        hasPassword = false
+        return 'setup-required'
+    }
 
     if (finish.wrappedPrimaryKey) {
         // Parse the envelope to determine whether a password is needed
@@ -486,14 +524,7 @@ async function doLogin() {
     pageError = null
 
     try {
-        const outcome = await beginPasskeyLoginStep()
-        if (outcome === 'password-required') {
-            passwordInput = ''
-            uiState = 'password-login'
-            return
-        }
-
-        enterReadyView()
+        continueAfterPasskeyLogin(await beginPasskeyLoginStep())
     } catch (err) {
         clearLocalAuthState()
         authError = err instanceof Error ? err.message : String(err)
@@ -503,10 +534,45 @@ async function doLogin() {
     }
 }
 
+function continueAfterPasskeyLogin(outcome: PasskeyLoginOutcome) {
+    passwordInput = ''
+    switch (outcome) {
+        case 'password-required':
+            uiState = 'password-login'
+            break
+        case 'setup-required':
+            uiState = 'password-setup'
+            break
+        default:
+            enterReadyView()
+    }
+}
+
+// Resumes a signup that was interrupted after the passkey was registered, by signing in with that passkey
+async function doResumeSetup() {
+    authBusy = true
+    authError = null
+    pageError = null
+    const signupSession = session
+
+    try {
+        continueAfterPasskeyLogin(await beginPasskeyLoginStep())
+    } catch (err) {
+        // The sign-in may have failed after storing key material so clear everything except the session of the signup
+        clearLocalAuthState()
+        session = signupSession
+        // Stay on this view so the user can retry, for example after dismissing the passkey prompt
+        authError = err instanceof Error ? err.message : String(err)
+    } finally {
+        authBusy = false
+    }
+}
+
 async function doRegister() {
     authBusy = true
     authError = null
     pageError = null
+    let registeredSession: V2SessionResponse | null = null
 
     try {
         const begin = await v2RegisterBegin(displayName)
@@ -514,28 +580,27 @@ async function doRegister() {
             options: begin.options,
         })
 
-        // Stash the credential public key hash so we can sign it into the attestation after password setup
-        pendingCredentialPublicKeyHash = cred.publicKeyHash
-        await v2RegisterFinish({
+        const registered = await v2RegisterFinish({
             challengeId: begin.challengeId,
             credential: (cred.raw as { credential?: unknown })?.credential ?? cred,
         })
 
+        // Save the public key hash of the passkey, which the sign-in below loads so the anchor can sign it after password setup
+        savePendingSignup(cred.id, cred.publicKeyHash)
+        registeredSession = registered.session ? toSessionResponse(registered.session) : null
+
         // Clear the field after the account is created
         displayName = ''
 
-        const outcome = await beginPasskeyLoginStep()
-        if (outcome === 'password-required') {
-            passwordInput = ''
-            uiState = 'password-login'
-            return
-        }
-
-        passwordInput = ''
-        uiState = 'password-setup'
+        continueAfterPasskeyLogin(await beginPasskeyLoginStep())
     } catch (err) {
         clearLocalAuthState()
-        if (err instanceof ResponseNotOkError && err.statusCode === 403) {
+        if (registeredSession) {
+            // The passkey is registered but signing in with it failed, for example because the prompt was dismissed
+            session = registeredSession
+            authError = err instanceof Error ? err.message : String(err)
+            uiState = 'resume-setup'
+        } else if (err instanceof ResponseNotOkError && err.statusCode === 403) {
             // Returning to sign-in checks again with the server, which hides the link to create an account
             authError = err.message || 'Account creation is disabled on this server.'
             uiState = 'signin'
@@ -613,6 +678,7 @@ async function doSetPassword() {
         sessionAnchor = anchor
         hasPassword = !!passwordInput
         pendingCredentialPublicKeyHash = null
+        clearPendingSignup()
 
         // Remember the password used during signup so subsequent add-passkey operations can wrap the new credential with the same password
         sessionPassword = passwordInput || null
@@ -1225,7 +1291,7 @@ function sortedItems() {
             {signingKeys}
             userId={session?.userId ?? ''}
         />
-    {:else if uiState === 'signup' || uiState === 'password-setup'}
+    {:else if uiState === 'signup' || uiState === 'resume-setup' || uiState === 'password-setup'}
         <AuthSetupView
             authBusy={authBusy}
             authError={authError}
@@ -1238,6 +1304,7 @@ function sortedItems() {
                 passwordInput = value
             }}
             onRegister={doRegister}
+            onResumeSetup={doResumeSetup}
             onReturnToSignIn={returnToSignIn}
             onSetPassword={doSetPassword}
             onSkipPassword={doSkipPassword}

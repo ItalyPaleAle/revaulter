@@ -62,10 +62,15 @@ func TestServerV2SignupFlow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, res.StatusCode)
 
 	// The user isn't in the database until the signup is finalized, and the session isn't ready
+	assert.Equal(t, false, session["ready"])
 	user, err := srv.db.AuthStore().GetUserByID(t.Context(), userID)
 	require.NoError(t, err)
 	require.Nil(t, user)
 	res = doSignupTestRequest(t, client, http.MethodGet, "/v2/auth/session", nil, registerCookie)
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Equal(t, userID, res.Body["userId"])
+	assert.Equal(t, false, res.Body["ready"])
+	res = doSignupTestRequest(t, client, http.MethodGet, "/v2/auth/credentials", nil, registerCookie)
 	require.Equal(t, http.StatusForbidden, res.StatusCode)
 
 	// Sign in with the passkey before the signup is finalized, as the browser does to derive the wrapping key
@@ -77,6 +82,7 @@ func TestServerV2SignupFlow(t *testing.T) {
 	session, _ = res.Body["session"].(map[string]any)
 	require.NotNil(t, session)
 	assert.Equal(t, userID, session["userId"])
+	assert.Equal(t, false, session["ready"])
 	loginCookie := sessionCookieFromResponse(t, res)
 
 	// The login challenge can be used once only
@@ -114,6 +120,11 @@ func TestServerV2SignupFlow(t *testing.T) {
 	// The ready session works, and the signup can't be finalized twice
 	res = doSignupTestRequest(t, client, http.MethodGet, "/v2/auth/session", nil, readyCookie)
 	require.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Equal(t, true, res.Body["ready"])
+
+	// Sessions from before the signup was finalized don't work anymore
+	res = doSignupTestRequest(t, client, http.MethodGet, "/v2/auth/session", nil, loginCookie)
+	require.Equal(t, http.StatusUnauthorized, res.StatusCode)
 	res = doSignupTestRequest(t, client, http.MethodPost, "/v2/auth/finalize-signup", newSignupTestFinalizeBody(t, userID, credentialID, credentialPublicKeyHash), loginCookie)
 	require.Equal(t, http.StatusConflict, res.StatusCode)
 
