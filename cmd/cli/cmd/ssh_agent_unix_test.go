@@ -11,11 +11,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +26,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/italypaleale/revaulter/internal/clienttest"
+	"github.com/italypaleale/revaulter/internal/cliutil"
+	"github.com/italypaleale/revaulter/internal/notify"
 	"github.com/italypaleale/revaulter/internal/protocolv2"
 )
 
@@ -475,4 +479,429 @@ func TestSSHAgentSignsECDSALogins(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestSSHAgentNotifyFlags(t *testing.T) {
+	t.Run("registers --notify with no default and removes --notify-hide-note", func(t *testing.T) {
+		cmd := newSshAgentCmd()
+		require.NotNil(t, cmd)
+
+		notifyFlag := cmd.Flags().Lookup("notify")
+		require.NotNil(t, notifyFlag)
+		require.Equal(t, "no", notifyFlag.DefValue)
+		require.Equal(t, "yes", notifyFlag.NoOptDefVal)
+
+		hideNoteFlag := cmd.Flags().Lookup("notify-hide-note")
+		require.Nil(t, hideNoteFlag)
+	})
+
+	t.Run("parses --notify flag values", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			args         []string
+			wantValue    string
+			wantEnabled  bool
+			wantHideNote bool
+			wantKeyLabel string
+		}{
+			{
+				name:         "unset defaults to no",
+				args:         []string{},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "bare --notify enables notifications",
+				args:         []string{"--notify"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "bare --notify before another flag does not consume the next flag",
+				args:         []string{"--notify", "--key-label", "main"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+				wantKeyLabel: "main",
+			},
+			{
+				name:         "empty string treats --notify= as yes",
+				args:         []string{"--notify="},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "whitespace-only value treats --notify as yes",
+				args:         []string{"--notify=   "},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "yes",
+				args:         []string{"--notify=yes"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "on",
+				args:         []string{"--notify=on"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "y",
+				args:         []string{"--notify=y"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "mixed-case YES",
+				args:         []string{"--notify=YES"},
+				wantValue:    "yes",
+				wantEnabled:  true,
+				wantHideNote: false,
+			},
+			{
+				name:         "without-note",
+				args:         []string{"--notify=without-note"},
+				wantValue:    "without-note",
+				wantEnabled:  true,
+				wantHideNote: true,
+			},
+			{
+				name:         "mixed-case Without-Note",
+				args:         []string{"--notify=Without-Note"},
+				wantValue:    "without-note",
+				wantEnabled:  true,
+				wantHideNote: true,
+			},
+			{
+				name:         "no",
+				args:         []string{"--notify=no"},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "off",
+				args:         []string{"--notify=off"},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "n",
+				args:         []string{"--notify=n"},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "mixed-case OFF",
+				args:         []string{"--notify=OFF"},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "later --notify=no overrides earlier --notify",
+				args:         []string{"--notify", "--notify=no"},
+				wantValue:    "no",
+				wantEnabled:  false,
+				wantHideNote: false,
+			},
+			{
+				name:         "later --notify=without-note overrides earlier --notify=no",
+				args:         []string{"--notify=no", "--notify=without-note"},
+				wantValue:    "without-note",
+				wantEnabled:  true,
+				wantHideNote: true,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				cmd := newSshAgentCmd()
+				err := cmd.Flags().Parse(tt.args)
+				require.NoError(t, err)
+
+				notifyFlag := cmd.Flags().Lookup("notify")
+				require.NotNil(t, notifyFlag)
+				require.Equal(t, tt.wantValue, notifyFlag.Value.String())
+
+				mode, ok := notifyFlag.Value.(*sshAgentNotifyMode)
+				require.True(t, ok)
+				require.Equal(t, tt.wantEnabled, mode.Enabled())
+				require.Equal(t, tt.wantHideNote, mode.HideNote())
+
+				if tt.wantKeyLabel != "" {
+					keyLabelFlag := cmd.Flags().Lookup("key-label")
+					require.NotNil(t, keyLabelFlag)
+					require.Equal(t, tt.wantKeyLabel, keyLabelFlag.Value.String())
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid --notify values", func(t *testing.T) {
+		for _, val := range []string{"invalid", "true", "false", "hide-note", "1", "0"} {
+			t.Run(val, func(t *testing.T) {
+				cmd := newSshAgentCmd()
+				err := cmd.Flags().Parse([]string{"--notify=" + val})
+				require.ErrorContains(t, err, "--notify")
+			})
+		}
+	})
+
+	t.Run("rejects removed --notify-hide-note flag", func(t *testing.T) {
+		cmd := newSshAgentCmd()
+		err := cmd.Flags().Parse([]string{"--notify-hide-note"})
+		require.ErrorContains(t, err, "unknown flag: --notify-hide-note")
+	})
+
+	t.Run("rejects space-separated --notify value with hint", func(t *testing.T) {
+		cmd := newSshAgentCmd()
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"--notify", "without-note"})
+		err := cmd.Execute()
+		require.ErrorContains(t, err, "--notify=without-note")
+	})
+
+	t.Run("rejects unexpected positional argument", func(t *testing.T) {
+		cmd := newSshAgentCmd()
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"extra"})
+		err := cmd.Execute()
+		require.ErrorContains(t, err, "unknown command")
+	})
+
+	t.Run("validates notify modes on flags struct", func(t *testing.T) {
+		for _, mode := range []sshAgentNotifyMode{sshAgentNotifyOff, sshAgentNotifyOn, sshAgentNotifyWithoutNote} {
+			f := newSSHAgentFlagsWithRequired(t)
+			f.Notify = mode
+			err := f.Validate()
+			require.NoError(t, err)
+		}
+
+		f := newSSHAgentFlagsWithRequired(t)
+		f.Notify = sshAgentNotifyMode(99)
+		err := f.Validate()
+		require.ErrorContains(t, err, "invalid --notify mode")
+	})
+}
+
+type stubAgentNotifier struct {
+	mu       sync.Mutex
+	messages []notify.Message
+	notifyFn func(ctx context.Context, msg notify.Message) (notify.Handle, error)
+}
+
+func (n *stubAgentNotifier) Notify(ctx context.Context, msg notify.Message) (notify.Handle, error) {
+	n.mu.Lock()
+	n.messages = append(n.messages, msg)
+	n.mu.Unlock()
+
+	if n.notifyFn != nil {
+		return n.notifyFn(ctx, msg)
+	}
+	return nil, nil
+}
+
+func (n *stubAgentNotifier) Close() error {
+	return nil
+}
+
+type stubAgentNotifyHandle struct {
+	closedCh chan struct{}
+	once     sync.Once
+}
+
+func (h *stubAgentNotifyHandle) Close(_ context.Context) error {
+	h.once.Do(func() {
+		close(h.closedCh)
+	})
+	return nil
+}
+
+func TestSSHAgentSignNotifications(t *testing.T) {
+	newAgent := func(t *testing.T, notifier notify.Notifier, notifyMode sshAgentNotifyMode) (*revaulterSSHAgent, *clienttest.Server, ssh.PublicKey) {
+		t.Helper()
+		srv := clienttest.NewServer(t)
+
+		flags := &sshAgentFlags{
+			Server:       srv.URL,
+			RequestKey:   clienttest.RequestKey,
+			UserID:       clienttest.UserID,
+			KeyLabel:     "ssh",
+			Algorithm:    protocolv2.SigningAlgES256,
+			NoTrustStore: true,
+			Notify:       notifyMode,
+		}
+		err := flags.Validate()
+		require.NoError(t, err)
+
+		client, err := newCoreClient(slog.New(slog.DiscardHandler), flags, nil)
+		require.NoError(t, err)
+
+		log := slog.New(slog.DiscardHandler)
+		notifications := notify.NewSender(notifier, log)
+		t.Cleanup(func() {
+			closeErr := notifications.Close()
+			require.NoError(t, closeErr)
+		})
+
+		a := &revaulterSSHAgent{
+			shutdown:      t.Context().Done(),
+			client:        client,
+			flags:         flags,
+			log:           log,
+			notifications: notifications,
+		}
+
+		keys, err := a.List()
+		require.NoError(t, err)
+		require.Len(t, keys, 1)
+		key, err := ssh.ParsePublicKey(keys[0].Blob)
+		require.NoError(t, err)
+
+		return a, srv, key
+	}
+
+	t.Run("notifies with note and verification code and dismisses on completion", func(t *testing.T) {
+		t.Setenv(cliutil.VerificationCodeFormatEnv, "")
+
+		notifiedCh := make(chan struct{})
+		handle := &stubAgentNotifyHandle{closedCh: make(chan struct{})}
+		notifier := &stubAgentNotifier{
+			notifyFn: func(_ context.Context, _ notify.Message) (notify.Handle, error) {
+				close(notifiedCh)
+				return handle, nil
+			},
+		}
+
+		a, srv, key := newAgent(t, notifier, sshAgentNotifyOn)
+		data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+		sig, err := a.Sign(key, data)
+		require.NoError(t, err)
+		err = key.Verify(data, sig)
+		require.NoError(t, err)
+
+		select {
+		case <-notifiedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop notification")
+		}
+
+		select {
+		case <-handle.closedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop notification dismissal")
+		}
+
+		notifier.mu.Lock()
+		msgs := append([]notify.Message(nil), notifier.messages...)
+		notifier.mu.Unlock()
+		require.Len(t, msgs, 1)
+		require.Equal(t, notify.ApprovalTitle, msgs[0].Title)
+		require.Contains(t, msgs[0].Body, "SSH auth as deploy")
+		require.Contains(t, msgs[0].Body, cliutil.FormatVerificationCode(srv.LastVerificationCode()))
+	})
+
+	t.Run("omits note when --notify=without-note is set", func(t *testing.T) {
+		t.Setenv(cliutil.VerificationCodeFormatEnv, "")
+
+		notifiedCh := make(chan struct{})
+		handle := &stubAgentNotifyHandle{closedCh: make(chan struct{})}
+		notifier := &stubAgentNotifier{
+			notifyFn: func(_ context.Context, _ notify.Message) (notify.Handle, error) {
+				close(notifiedCh)
+				return handle, nil
+			},
+		}
+
+		a, srv, key := newAgent(t, notifier, sshAgentNotifyWithoutNote)
+		data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+		_, err := a.Sign(key, data)
+		require.NoError(t, err)
+
+		select {
+		case <-notifiedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop notification")
+		}
+
+		select {
+		case <-handle.closedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop notification dismissal")
+		}
+
+		notifier.mu.Lock()
+		msgs := append([]notify.Message(nil), notifier.messages...)
+		notifier.mu.Unlock()
+		require.Len(t, msgs, 1)
+		require.NotContains(t, msgs[0].Body, "SSH auth")
+		require.NotContains(t, msgs[0].Body, "deploy")
+		require.Contains(t, msgs[0].Body, cliutil.FormatVerificationCode(srv.LastVerificationCode()))
+	})
+
+	t.Run("failing notifier does not block or fail signing", func(t *testing.T) {
+		notifiedCh := make(chan struct{})
+		notifier := &stubAgentNotifier{
+			notifyFn: func(_ context.Context, _ notify.Message) (notify.Handle, error) {
+				close(notifiedCh)
+				return nil, errors.New("dbus unavailable")
+			},
+		}
+
+		a, _, key := newAgent(t, notifier, sshAgentNotifyOn)
+		data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+		sig, err := a.Sign(key, data)
+		require.NoError(t, err)
+		err = key.Verify(data, sig)
+		require.NoError(t, err)
+
+		select {
+		case <-notifiedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for desktop notification attempt")
+		}
+	})
+
+	t.Run("slow notifier does not block signing and is dismissed once Notify completes", func(t *testing.T) {
+		releaseNotify := make(chan struct{})
+		handle := &stubAgentNotifyHandle{closedCh: make(chan struct{})}
+		notifier := &stubAgentNotifier{
+			notifyFn: func(_ context.Context, _ notify.Message) (notify.Handle, error) {
+				<-releaseNotify
+				return handle, nil
+			},
+		}
+
+		a, _, key := newAgent(t, notifier, sshAgentNotifyOn)
+		data := ssh.Marshal(newTestSSHUserAuthRequest(key, "deploy"))
+
+		// Sign must succeed immediately even while Notify is blocked waiting on releaseNotify
+		sig, err := a.Sign(key, data)
+		require.NoError(t, err)
+		err = key.Verify(data, sig)
+		require.NoError(t, err)
+
+		close(releaseNotify)
+
+		select {
+		case <-handle.closedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for in-flight desktop notification dismissal")
+		}
+	})
 }

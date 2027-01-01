@@ -825,6 +825,10 @@ test('audit log can be filtered by date range', async ({ page }) => {
         await expect(panel.getByRole('button', { name: /^Apply/ })).toBeDisabled()
 
         // Clicking a day in the calendar selects the whole day
+        // The calendar opens on the month of the end date, which on the 1st is the month before today's
+        if (yesterday.slice(0, 7) !== today.slice(0, 7)) {
+            await panel.getByRole('button', { name: 'Next month' }).click()
+        }
         await panel.locator('[aria-current="date"]').click()
         await expect(panel.getByLabel('Start date')).toHaveValue(today)
         await expect(panel.getByLabel('Start time')).toHaveValue('00:00')
