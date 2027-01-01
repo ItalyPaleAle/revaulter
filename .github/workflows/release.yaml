@@ -35,24 +35,24 @@ jobs:
     steps:
 
       - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
 
       - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: 'go.mod'
           # Do not cache in release workflows
           cache: false
 
       - name: Setup Node.js and pnpm
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        uses: pnpm/setup@v3.2.0
         with:
           package-json-file: 'client/web/package.json'
           # Do not cache in release workflows
           cache: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: docker/setup-buildx-action@v4.4.1
         with:
           # Do not cache in release workflows
           cache-binary: false
@@ -65,7 +65,7 @@ jobs:
 
       - name: Generate Container tags and labels
         id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/${{ env.REPO_OWNER }}/revaulter
           tags: |
@@ -77,7 +77,7 @@ jobs:
 
       - name: Generate Container tags and labels for CLI
         id: meta-cli
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/${{ env.REPO_OWNER }}/revaulter-cli
           tags: |
@@ -89,7 +89,7 @@ jobs:
 
       - name: Generate Container tags and labels for revaulter-edit
         id: meta-edit
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        uses: docker/metadata-action@v6.2.0
         with:
           images: ghcr.io/${{ env.REPO_OWNER }}/revaulter-edit
           tags: |
@@ -152,7 +152,7 @@ jobs:
           echo "CONTAINER_PLATFORMS: '$container_platforms'"
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
@@ -203,7 +203,7 @@ jobs:
 
       - name: Install cosign
         if: steps.sign_gate.outputs.should_sign == 'true'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Build integrity manifest
         if: steps.sign_gate.outputs.should_sign == 'true'
@@ -293,7 +293,7 @@ jobs:
           cat checksums.txt
 
       - name: Build and push Container images
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: docker/build-push-action@v7.4.0
         id: docker-build-push
         with:
           tags: ${{ steps.meta.outputs.tags }}
@@ -304,7 +304,7 @@ jobs:
           push: true
 
       - name: Build and push Container images for CLI
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: docker/build-push-action@v7.4.0
         id: docker-build-push-cli
         with:
           tags: ${{ steps.meta-cli.outputs.tags }}
@@ -315,7 +315,7 @@ jobs:
           push: true
 
       - name: Build and push Container images for revaulter-edit
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: docker/build-push-action@v7.4.0
         id: docker-build-push-edit
         with:
           tags: ${{ steps.meta-edit.outputs.tags }}
@@ -328,7 +328,7 @@ jobs:
       # A single attestation covering every file attached to the release: the archives, their SBOMs, and checksums.txt
       - name: Attestation for release archives
         id: attest-archives
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # 4.2.2
+        uses: actions/attest@v4.2.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           subject-path: '.out/*'
@@ -344,7 +344,7 @@ jobs:
           echo "Attestations: $(wc -l < .out/attestations.json)"
 
       - name: Publish binaries as Actions Artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: artifacts
           path: .out
@@ -352,7 +352,7 @@ jobs:
           compression-level: 0
 
       - name: Container image attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # 4.2.2
+        uses: actions/attest@v4.2.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           subject-name: 'ghcr.io/${{ env.REPO_OWNER }}/revaulter'
@@ -360,7 +360,7 @@ jobs:
           push-to-registry: true
 
       - name: Container image attestation for CLI
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # 4.2.2
+        uses: actions/attest@v4.2.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           subject-name: 'ghcr.io/${{ env.REPO_OWNER }}/revaulter-cli'
@@ -368,7 +368,7 @@ jobs:
           push-to-registry: true
 
       - name: Container image attestation for revaulter-edit
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # 4.2.2
+        uses: actions/attest@v4.2.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
           subject-name: 'ghcr.io/${{ env.REPO_OWNER }}/revaulter-edit'
@@ -392,13 +392,13 @@ jobs:
     steps:
 
       - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           # Fetch the tag so its annotation message is available for release notes
           fetch-tags: true
 
       - name: Download build artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: artifacts
           path: .out
