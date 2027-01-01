@@ -59,7 +59,7 @@ func TestSanitizeNote(t *testing.T) {
 		{
 			name: "over max length is truncated with ellipsis",
 			in:   strings.Repeat("a", MaxNoteLength+25),
-			want: strings.Repeat("a", MaxNoteLength-3) + "...",
+			want: strings.Repeat("a", MaxNoteLength-1) + "…",
 		},
 	}
 
@@ -74,8 +74,31 @@ func TestSanitizeNote(t *testing.T) {
 		got := SanitizeNote(in)
 		require.True(t, utf8.ValidString(got))
 		require.Equal(t, MaxNoteLength, utf8.RuneCountInString(got))
-		require.True(t, strings.HasSuffix(got, "..."))
+		require.True(t, strings.HasSuffix(got, "…"))
 	})
+}
+
+func TestTruncateRunes(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		maxRunes int
+		want     string
+	}{
+		{name: "zero max returns empty", in: "hello", maxRunes: 0, want: ""},
+		{name: "negative max returns empty", in: "hello", maxRunes: -1, want: ""},
+		{name: "shorter than max unchanged", in: "hello", maxRunes: 10, want: "hello"},
+		{name: "exact rune length unchanged", in: "ééé", maxRunes: 3, want: "ééé"},
+		{name: "max 1 keeps first rune without ellipsis", in: "éé", maxRunes: 1, want: "é"},
+		{name: "max 2 keeps first rune and ellipsis", in: "ééé", maxRunes: 2, want: "é…"},
+		{name: "ascii truncated with single-rune ellipsis", in: "abcdef", maxRunes: 4, want: "abc…"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, truncateRunes(tc.in, tc.maxRunes))
+		})
+	}
 }
 
 func TestFormatApprovalMessage(t *testing.T) {

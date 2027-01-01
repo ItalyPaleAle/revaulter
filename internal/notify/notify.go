@@ -88,22 +88,31 @@ func isBidiControl(r rune) bool {
 		r == 0x061C
 }
 
-// truncateRunes caps s to maxRunes runes, ending with "..." when truncated
+// truncateRunes caps s to maxRunes runes, ending with "…" when truncated
 func truncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
 	}
-
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
+	if len(s) <= maxRunes {
 		return s
 	}
 
-	if maxRunes <= 3 {
-		return string(runes[:maxRunes])
+	count := 0
+	cutIdx := 0
+	for i := range s {
+		if count == maxRunes-1 {
+			cutIdx = i
+		}
+		if count == maxRunes {
+			if maxRunes == 1 {
+				return s[:i]
+			}
+			return s[:cutIdx] + "…"
+		}
+		count++
 	}
 
-	return string(runes[:maxRunes-3]) + "..."
+	return s
 }
 
 // FormatApprovalMessage builds the desktop notification for an approval request
@@ -131,7 +140,7 @@ func FormatApprovalMessage(note string, verificationCode string, hideNote bool) 
 	}
 }
 
-// Sender sends notifications in the background, and dismisses them once their request completes or the sender is closed
+// Sender sends notifications in the background and dismisses them once their request completes or the sender is closed
 type Sender struct {
 	notifier Notifier
 	log      *slog.Logger
@@ -143,7 +152,6 @@ type Sender struct {
 }
 
 // NewSender returns a Sender that delivers notifications with notifier
-// The Sender owns notifier, and closes it in Close
 func NewSender(notifier Notifier, log *slog.Logger) *Sender {
 	return &Sender{
 		notifier: notifier,
@@ -190,7 +198,9 @@ func (s *Sender) deliver(p *Pending, msg Message) {
 
 	select {
 	case <-p.dismissed:
+		// Fallthrough
 	case <-s.closing:
+		// Fallthrough
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), dismissTimeout)
@@ -202,7 +212,6 @@ func (s *Sender) deliver(p *Pending, msg Message) {
 }
 
 // Close dismisses the notifications that are still open, then closes the notifier
-// It gives up after closeTimeout, even if the notifier is stuck
 func (s *Sender) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -219,6 +228,7 @@ func (s *Sender) Close() error {
 		done <- s.notifier.Close()
 	}()
 
+	// Give up after closeTimeout
 	timer := time.NewTimer(closeTimeout)
 	defer timer.Stop()
 
@@ -237,7 +247,7 @@ type Pending struct {
 }
 
 // Dismiss removes the notification from the screen if the platform supports it, or as soon as it's delivered if it's still being sent
-// It never blocks, and is safe to call multiple times and on a nil receiver
+// It never blocks and is safe to call multiple times and on a nil receiver
 func (p *Pending) Dismiss() {
 	if p == nil {
 		return

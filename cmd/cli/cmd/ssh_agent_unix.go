@@ -35,14 +35,62 @@ import (
 	"github.com/italypaleale/revaulter/internal/utils/logging"
 )
 
+// sshAgentNotifyMode controls desktop notifications for ssh-agent approval requests
+// Implements pflag.Value
+type sshAgentNotifyMode uint8
+
+const (
+	sshAgentNotifyOff sshAgentNotifyMode = iota
+	sshAgentNotifyOn
+	sshAgentNotifyWithoutNote
+)
+
+func (m *sshAgentNotifyMode) Set(s string) error {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "yes", "on", "y":
+		*m = sshAgentNotifyOn
+		return nil
+	case "without-note":
+		*m = sshAgentNotifyWithoutNote
+		return nil
+	case "no", "off", "n":
+		*m = sshAgentNotifyOff
+		return nil
+	default:
+		return errors.New("must be 'yes' ('on', 'y'), 'without-note', or 'no' ('off', 'n')")
+	}
+}
+
+func (m sshAgentNotifyMode) String() string {
+	switch m {
+	case sshAgentNotifyOn:
+		return "yes"
+	case sshAgentNotifyWithoutNote:
+		return "without-note"
+	default:
+		return "no"
+	}
+}
+
+func (m sshAgentNotifyMode) Type() string {
+	return "string"
+}
+
+func (m sshAgentNotifyMode) Enabled() bool {
+	return m == sshAgentNotifyOn || m == sshAgentNotifyWithoutNote
+}
+
+func (m sshAgentNotifyMode) HideNote() bool {
+	return m == sshAgentNotifyWithoutNote
+}
+
 type sshAgentFlags struct {
 	v2OperationFlagsBase
 
-	SocketPath     string
-	Comment        string
-	AllowPAM       bool
-	Notify         bool
-	NotifyHideNote bool
+	SocketPath string
+	Comment    string
+	AllowPAM   bool
+	Notify     sshAgentNotifyMode
 }
 
 func newSshAgentCmd() *cobra.Command {
@@ -58,6 +106,22 @@ The agent signs only SSH logins and git signatures (as git does when gpg.format 
 With --allow-pam, it also signs PAM authentications (pam_ssh_agent_auth format), such as sudo over a forwarded agent.
 
 Note: The signing key must be published from the Revaulter web interface before the agent will advertise it. Publishing attaches an anchor-signed proof that binds the key to your pinned anchor, which is what stops a compromised server from substituting a key of its own. Run "revaulter-cli trust" (or any other revaulter-cli command) at least once with a TTY to pin the server anchor before running the agent in a non-interactive environment.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return nil
+			}
+
+			// Because --notify has an optional value, "--notify without-note" leaves "without-note" as a positional argument instead of setting the flag value
+			if cmd.Flags().Changed("notify") && strings.TrimSpace(args[0]) != "" {
+				var mode sshAgentNotifyMode
+				err := mode.Set(args[0])
+				if err == nil {
+					return fmt.Errorf("unexpected argument %q: pass the value with \"=\" (for example, --notify=%s)", args[0], args[0])
+				}
+			}
+
+			return cobra.NoArgs(cmd, args)
+		},
 		RunE: f.Run,
 	}
 
@@ -76,8 +140,8 @@ Note: The signing key must be published from the Revaulter web interface before 
 	cmd.Flags().StringVar(&f.SocketPath, "socket", "", "Path for the Unix socket (defaults to "+defaultSocketPath+")")
 	cmd.Flags().StringVar(&f.Comment, "comment", "", `Comment attached to the key (default: "revaulter/<key-label>")`)
 	cmd.Flags().BoolVar(&f.AllowPAM, "allow-pam", false, "Also sign PAM authentications (pam_ssh_agent_auth format, or pam_rssh with challenge=pam_ssh_agent_auth)")
-	cmd.Flags().BoolVar(&f.Notify, "notify", false, "Show a desktop notification with the verification code when an approval request is submitted")
-	cmd.Flags().BoolVar(&f.NotifyHideNote, "notify-hide-note", false, "Omit the approval note from desktop notifications, showing only the verification code (requires --notify)")
+	notifyFlag := cmd.Flags().VarPF(&f.Notify, "notify", "", "Show a desktop notification with the verification code when an approval request is submitted, set `--notify=without-note` to omit the approval note")
+	notifyFlag.NoOptDefVal = "yes"
 
 	return cmd
 }
@@ -114,8 +178,10 @@ func (f *sshAgentFlags) Validate() error {
 		)
 	}
 
-	if f.NotifyHideNote && !f.Notify {
-		return errors.New("--notify-hide-note requires --notify")
+	switch f.Notify {
+	case sshAgentNotifyOff, sshAgentNotifyOn, sshAgentNotifyWithoutNote:
+	default:
+		return fmt.Errorf("invalid --notify mode %d", f.Notify)
 	}
 
 	return nil
@@ -170,7 +236,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 	defer stop()
 
 	var notifications *notify.Sender
-	if f.Notify {
+	if f.Notify.Enabled() {
 		notifications = notify.NewSender(notify.New(log), log)
 		defer func() {
 			// Dismisses the notifications of requests that are still waiting for approval
@@ -194,7 +260,7 @@ func (f *sshAgentFlags) Run(cmd *cobra.Command, _ []string) error {
 		slog.String("keyLabel", f.KeyLabel),
 		slog.String("comment", f.Comment),
 		slog.Bool("allowPam", f.AllowPAM),
-		slog.Bool("notify", f.Notify),
+		slog.String("notify", f.Notify.String()),
 	)
 	fmt.Fprintf(os.Stderr, "export SSH_AUTH_SOCK=%s\n", shellQuote(f.SocketPath))
 
@@ -442,7 +508,7 @@ func (a *revaulterSSHAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature
 			a.log.Info("Waiting for browser confirmation", append(attrs, pamLogAttrs(pamReq)...)...)
 
 			if a.notifications != nil {
-				msg := notify.FormatApprovalMessage(note, formattedCode, a.flags.NotifyHideNote)
+				msg := notify.FormatApprovalMessage(note, formattedCode, a.flags.Notify.HideNote())
 				pendingNotification = a.notifications.Send(msg)
 			}
 		},
