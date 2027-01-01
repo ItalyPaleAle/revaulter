@@ -77,24 +77,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Fails when actions.lock is out of sync with the workflows, or a locked commit no longer verifies upstream
-  # After changing any `uses:` line, update the lockfile with `gh actions-lock`
-  actions-lock:
-    name: GitHub Actions lockfile check
-    runs-on: ubuntu-26.04
-
-    steps:
-      - name: Check out code
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify the lockfile
-        uses: github/gh-actions-lock@verify/v0.5.1
-
   # Runs in parallel with the build and tests
-  go-checks:
-    name: Go dependency and lint checks
+  checks:
+    name: Dependency and lint checks
     runs-on: ubuntu-26.04
 
     env:
@@ -131,6 +116,11 @@ jobs:
       - name: Check for known vulnerabilities
         run: |
           make vulncheck
+
+      # Validates that actions.lock is correct
+      # Update it with `gh actions-lock`
+      - name: Verify the lockfile
+        uses: github/gh-actions-lock@verify/v0.5.1
 
   test:
     name: Tests (${{ matrix.db }})

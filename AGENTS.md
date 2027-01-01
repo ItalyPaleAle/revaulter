@@ -143,12 +143,6 @@ make lint
 
 `scripts/build-binaries.sh <target>` builds every binary for one release target and packages it, so the release pipeline invokes it once per platform. A new binary under `cmd/` must be added to the `BINARIES` list in that script to ship in releases.
 
-## GitHub Actions
-
-Workflows reference actions by exact version tag, such as `actions/checkout@v7.0.1`, and `.github/workflows/actions.lock` records the commit for each.
-After adding a workflow or changing any `uses:` line, run `gh actions-lock` (from the `github/gh-actions-lock` extension) and commit the lockfile with the change.
-Never edit the lockfile by hand.
-
 ## Git
 
 Do not stage or unstage changes unless the user explicitly asks you to.
