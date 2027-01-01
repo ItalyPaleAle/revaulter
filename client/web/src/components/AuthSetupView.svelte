@@ -53,23 +53,25 @@ function handleSetPassword() {
 }
 
 function authHeadline() {
-    if (uiState === 'signup') {
-        return 'Create a new account'
+    switch (uiState) {
+        case 'signup':
+            return 'Create a new account'
+        case 'resume-setup':
+            return 'Finish setting up your account'
+        default:
+            return 'Add a password'
     }
-    if (uiState === 'resume-setup') {
-        return 'Finish setting up your account'
-    }
-    return 'Add a password'
 }
 
 function authBodyCopy() {
-    if (uiState === 'signup') {
-        return 'Register a new Revaulter user with a resident passkey. You can add an optional password after registration.'
+    switch (uiState) {
+        case 'signup':
+            return 'Register a new Revaulter user with a resident passkey. You can add an optional password after registration.'
+        case 'resume-setup':
+            return "Your passkey is registered, but the account isn't ready yet. Continue with the same passkey to finish the setup."
+        default:
+            return 'Passwords are optional. If you set one now, Revaulter will ask for it after future passkey sign-ins before unlocking local keys.'
     }
-    if (uiState === 'resume-setup') {
-        return "Your passkey is registered, but the account isn't ready yet. Continue with the same passkey to finish the setup."
-    }
-    return 'Passwords are optional. If you set one now, Revaulter will ask for it after future passkey sign-ins before unlocking local keys.'
 }
 </script>
 

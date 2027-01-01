@@ -174,7 +174,6 @@ export type V2AuthSessionInfo = {
     anchorFingerprint: string
     wrappedKeyEpoch: number
     allowedIps: string[]
-    // False until the signup is finalized
     ready: boolean
     ttl: number
     credentialWrappedKeyEpoch: number
@@ -223,7 +222,6 @@ export type V2SessionResponse = {
     anchorFingerprint: string
     wrappedKeyEpoch: number
     allowedIps: string[]
-    // False until the signup is finalized
     ready: boolean
     ttl: number
     credentialWrappedKeyEpoch: number

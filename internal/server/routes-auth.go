@@ -920,14 +920,7 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 	}
 
 	// Get the TTL
-	var ttl int
-	ttlVal, ok := c.Get(contextKeySessionTTL)
-	if ok {
-		ttlInt, ok := ttlVal.(int)
-		if ok && ttlInt > 0 {
-			ttl = ttlInt
-		}
-	}
+	ttl := c.GetInt(contextKeySessionTTL)
 
 	// Users that haven't finalized their signup aren't in the database yet
 	signupID := c.GetString(contextKeySignupID)
@@ -937,6 +930,7 @@ func (s *Server) RouteV2AuthSession(c *gin.Context) {
 			AbortWithErrorJSON(c, err)
 			return
 		}
+
 		if signup == nil || signup.Phase != actors.SignupPhaseRegistered || signup.UserID != userID {
 			AbortWithErrorJSON(c, noSessionResponseError)
 			return
